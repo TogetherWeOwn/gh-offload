@@ -88,6 +88,10 @@ fn run_with_progress(
                 .into_cancel()
         }
         #[cfg(unix)]
+        Ok(cli::Invocation::Batch(request)) => {
+            return actions::batch::run(request, format, stdout, _progress);
+        }
+        #[cfg(unix)]
         Ok(cli::Invocation::Dispatch(request)) => actions::public_run::run(request, _progress)?,
         #[cfg(unix)]
         Ok(cli::Invocation::AgentTool(task)) => {

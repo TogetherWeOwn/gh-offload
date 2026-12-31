@@ -41,8 +41,8 @@ pub(crate) fn run_with_clock(
     report(format, stdout, progress, |update| {
         observe(
             id,
-            timeout,
-            clock,
+            &Timing::new(clock, timeout),
+            Mode::Follow,
             || status::load(id),
             |record, initial| {
                 if initial && !matches!(format, Format::Terminal) {
@@ -63,17 +63,38 @@ pub(crate) fn for_agent(
     let Some(signal) = Interrupt::install() else {
         return Ok(Record::status_error(id, None, Error::WaitSignalUnavailable, None).into_wait());
     };
-    observe(id, timeout, &signal, || Ok((journal, claim)), |_, _| Ok(()))
+    observe(
+        id,
+        &Timing::new(&signal, timeout),
+        Mode::Follow,
+        || Ok((journal, claim)),
+        |_, _| Ok(()),
+    )
+}
+
+#[derive(Clone, Copy)]
+enum Mode {
+    Follow,
+    Poll { initial: bool },
+}
+
+/// Read one attempt and collect its receipt if terminal. The batch owns the poll interval.
+pub(crate) fn poll(
+    id: Id,
+    timing: &Timing<'_, impl Clock>,
+    initial: bool,
+    load: impl FnOnce() -> Result<(Journal, Claim), Error>,
+) -> io::Result<Record> {
+    observe(id, timing, Mode::Poll { initial }, load, |_, _| Ok(()))
 }
 
 fn observe(
     id: Id,
-    timeout: Duration,
-    clock: &impl Clock,
+    timing: &Timing<'_, impl Clock>,
+    mode: Mode,
     load: impl FnOnce() -> Result<(Journal, Claim), Error>,
     mut progress: impl FnMut(&Record, bool) -> io::Result<()>,
 ) -> io::Result<Record> {
-    let timing = Timing::new(clock, timeout);
     let record = match load() {
         Ok((journal, claim)) => match status::saved_binding(&journal, &claim) {
             Ok(binding) => {
@@ -84,10 +105,10 @@ fn observe(
                 });
                 let end = match timing.remaining().and(observer) {
                     Ok(observer) => {
-                        let end = follow(&observer, &timing, &mut record, |record| {
+                        let end = follow(&observer, timing, mode, &mut record, |record| {
                             progress(record, false)
                         })?;
-                        match end {
+                        let end = match end {
                             WaitEnd::Terminal(Terminal::Completed) => {
                                 let budget = || {
                                     timing
@@ -114,7 +135,9 @@ fn observe(
                                 }
                             }
                             _ => end,
-                        }
+                        };
+                        record.quota_exhausted = observer.exhausted();
+                        end
                     }
                     Err(reason) => WaitEnd::Read(reason),
                 };
@@ -159,15 +182,33 @@ pub(crate) fn report(
 fn follow(
     observer: &Observer<'_>,
     timing: &Timing<'_, impl Clock>,
+    mode: Mode,
     record: &mut Record,
     mut progress: impl FnMut(&Record) -> io::Result<()>,
 ) -> io::Result<WaitEnd> {
+    // A dispatch acknowledgement can precede visibility of the run and its jobs.
+    // Retry only those reads, and only before the first verified timeline.
+    let mut visibility_delays: &[u64] = match mode {
+        Mode::Poll { initial: false } => &[],
+        _ => &[1, 2, 4],
+    };
     loop {
         let reply = observer.read(|| timing.remaining().map(Some));
         let mut timeline = match timing.remaining().and(reply) {
             Ok(timeline) => timeline,
+            Err(ReadIssue::MissingOrInaccessible) if !observer.exhausted() => {
+                let Some((&seconds, rest)) = visibility_delays.split_first() else {
+                    return Ok(WaitEnd::Read(ReadIssue::MissingOrInaccessible));
+                };
+                visibility_delays = rest;
+                if let Err(reason) = timing.pause_for(Duration::from_secs(seconds)) {
+                    return Ok(WaitEnd::Read(reason));
+                }
+                continue;
+            }
             Err(reason) => return Ok(WaitEnd::Read(reason)),
         };
+        visibility_delays = &[];
         let terminal = match timeline.terminal() {
             Ok(terminal) => terminal,
             Err(reason) => return Ok(WaitEnd::Read(reason)),
@@ -181,6 +222,9 @@ fn follow(
         }
         if observer.exhausted() {
             return Ok(WaitEnd::Read(ReadIssue::RateLimited));
+        }
+        if matches!(mode, Mode::Poll { .. }) {
+            return Ok(WaitEnd::Pending);
         }
         if let Err(reason) = timing.pause() {
             return Ok(WaitEnd::Read(reason));

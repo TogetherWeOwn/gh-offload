@@ -17,6 +17,7 @@ use crate::github::transport::fixture::{self, Endpoint, TOKEN};
 use crate::github::transport::observe::JOBS_PER_PAGE;
 use crate::journal::{Id, Journal};
 
+mod batch;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod codex;
 mod combined_controls;

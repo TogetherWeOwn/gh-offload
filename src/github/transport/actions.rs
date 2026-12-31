@@ -41,6 +41,9 @@ impl Http {
         budget: Option<std::time::Duration>,
     ) -> Result<(Response, super::PageLinks), ReadIssue> {
         let mut response = self.get_response_with_budget(&query.path(page), JSON, budget)?;
+        if self.exhausted() {
+            return Err(ReadIssue::RateLimited);
+        }
         let links = super::page_links(response.headers(), page, |target| link_page(target, query))?;
         let response = Response {
             status: response.status().as_u16(),
