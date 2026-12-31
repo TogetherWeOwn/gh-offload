@@ -31,23 +31,25 @@ and the second job verifies the restored bytes.
 
 If the acknowledgement is lost, keep the same recorded intent and use GET
 requests only. Page through the expected workflow's runs in the submission
-window and match the exact title. Also confirm the repository and head
-repository, workflow ID and path, event, branch, expected SHA, actor, and UTC
-creation time before adopting an ID. The workflow path and expected SHA together
-identify the fixture revision. Use the first attempt even if the run has since
-been rerun.
+window and match the exact title. Check the full candidate set before filtering
+by actor, branch or commit. Filtering first can hide a conflicting marker.
+Require exactly one match. Confirm the repository and head repository, workflow
+ID and path, dispatch event, branch, expected SHA, actor, triggering actor, first
+attempt and UTC creation time. A rerun cannot establish the original binding.
+If the run was already bound before a rerun, inspect the saved first attempt.
 
 ```bash
 gh api --paginate -X GET -H 'X-GitHub-Api-Version: 2026-03-10' \
   "repos/$repo/actions/workflows/checkpoint.yml/runs" \
-  -f event=workflow_dispatch -f branch="$ref" -f head_sha="$expected_sha" \
-  -f actor="$actor" -f created="$from..$to" -f per_page=100 |
+  -f created="$from..$to" -f per_page=100 |
   jq --arg title "P0 checkpoint $marker" '.workflow_runs[] | select(.display_title == $title)'
 ```
 
-Set `from` and `to` to UTC bounds around the submission. Repeat the GET within
-the approved observation window if listing lags. Zero, conflicting, or multiple
-matches leave the dispatch unresolved. Keep the receipt and do not resubmit it.
+Set `from` and `to` to UTC bounds around the submission. The command displays
+candidates only. Repeat the GET within the approved observation window if the
+listing lags. A failed, incomplete or capped listing leaves the dispatch
+unresolved, as do zero, conflicting or multiple matches. Keep the receipt and
+do not resubmit it.
 For a lost-acknowledgement trial, withhold the response from the operator doing
 the lookup and compare their recovered ID with the retained response afterward.
 
