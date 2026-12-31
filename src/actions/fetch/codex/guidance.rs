@@ -31,17 +31,7 @@ impl Guidance {
             .unwrap_or("")
             .to_ascii_lowercase();
 
-        let reason = if [
-            "you’ve hit your usage limit",
-            "you've hit your usage limit",
-            "quota exceeded.",
-            "insufficient_quota",
-            "usage_limit_reached",
-            "credit_balance_exhausted",
-        ]
-        .iter()
-        .any(|prefix| message.starts_with(prefix))
-        {
+        let reason = if usage_limit(&message) {
             Reason::UsageLimit
         } else if [
             "rate limit exceeded",
@@ -81,6 +71,46 @@ impl Guidance {
         }
         action
     }
+}
+
+// A 429 can carry an account limit instead of temporary throttling. Inspect
+// the provider's error fields, never incidental mentions in logs or metadata.
+fn usage_limit(message: &str) -> bool {
+    let body = [
+        "unexpected status 429 too many requests: ",
+        "unexpected status 429: ",
+        "429 too many requests: ",
+    ]
+    .iter()
+    .find_map(|prefix| message.strip_prefix(prefix));
+    let detail = body.unwrap_or(message).trim();
+    const CODES: [&str; 3] = [
+        "insufficient_quota",
+        "usage_limit_reached",
+        "credit_balance_exhausted",
+    ];
+    if detail.starts_with("you’ve hit your usage limit")
+        || detail.starts_with("you've hit your usage limit")
+        || detail.starts_with("you exceeded your current quota")
+        || detail == "quota exceeded"
+        || detail.starts_with("quota exceeded.")
+        || CODES.iter().any(|code| detail.starts_with(code))
+    {
+        return true;
+    }
+    if body.is_none() || !detail.starts_with('{') {
+        return false;
+    }
+    // Codex can append a URL and request ID after the JSON object.
+    let mut values = serde_json::Deserializer::from_str(detail).into_iter::<serde_json::Value>();
+    let Some(Ok(value)) = values.next() else {
+        return false;
+    };
+    ["code", "type"].into_iter().any(|key| {
+        value["error"][key]
+            .as_str()
+            .is_some_and(|code| CODES.contains(&code))
+    })
 }
 
 // Use only explicit, integral seconds. Local clock times may lack a date or zone.
@@ -167,6 +197,33 @@ mod tests {
             assert_eq!(hint.retry_after_seconds, seconds);
             assert!(hint.action().contains("changes.patch"));
             assert!(Guidance::from_exit(0, input.as_bytes(), true).is_none());
+        }
+    }
+
+    #[test]
+    fn account_limits_take_precedence_over_the_http_status() {
+        for detail in [
+            r#"{"error":{"code":"insufficient_quota","message":"try again in 9s"}}, url: redacted"#,
+            r#"{"error":{"type":"credit_balance_exhausted","code":null}}"#,
+            r#"{"error":{"code":"usage_limit_reached"}}"#,
+            "You exceeded your current quota, please check your plan and billing details.",
+            "You’ve hit your usage limit. Try again in 40s.",
+        ] {
+            let input = format!("ERROR: unexpected status 429 Too Many Requests: {detail}\n");
+            let hint = Guidance::from_exit(1, input.as_bytes(), true).unwrap();
+            assert_eq!(hint.reason, Reason::UsageLimit);
+            assert_eq!(hint.retry_after_seconds, None);
+            assert!(hint.patch_available);
+        }
+        for detail in [
+            r#"{"error":{"code":"rate_limit_exceeded","message":"inspect insufficient_quota"}}"#,
+            r#"{"code":"insufficient_quota"}"#,
+            r#"{"error":{"code":"insufficient_quota""#,
+            "check your request, url: insufficient_quota",
+        ] {
+            let input = format!("ERROR: unexpected status 429: {detail}\n");
+            let hint = Guidance::from_exit(1, input.as_bytes(), false).unwrap();
+            assert_eq!(hint.reason, Reason::RateLimited);
         }
     }
 

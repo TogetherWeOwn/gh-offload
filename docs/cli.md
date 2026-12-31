@@ -67,7 +67,7 @@ For attached runs or `fetch`, capture JSON even on a nonzero exit. A verified no
 {"codex_failure":{"reason":"rate_limited","retry_after_seconds":25,"patch_available":true}}
 ```
 
-The CLI checks the last Codex error line in `stderr.txt`. A message can be missing, misleading, or quoted from a tool. The receipt controls the exit code. The hint never starts a job.
+The CLI checks the last Codex error line in `stderr.txt`. HTTP 429 can indicate either throttling or an account limit. An explicit quota error such as `insufficient_quota` in the provider's error code or type takes precedence over the status. A message can be missing, misleading, or quoted from a tool. The receipt controls the exit code. The hint never starts a job.
 
 | Reason | Next step |
 | --- | --- |
