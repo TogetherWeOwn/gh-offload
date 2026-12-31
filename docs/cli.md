@@ -55,6 +55,27 @@ The files are `reply.md`, `changes.patch`, `transcript.txt`, `result.json`, and 
 
 Attached runs and `fetch` return `codex_exit` from `result.json`. Structured results report `command_exited`, the numeric `exit_code`, and saved paths in `outputs`. A completed workflow without a valid result artifact leaves the outcome unknown and returns 3.
 
+### When Codex hits a limit
+
+The runner starts Codex once. If Codex exits, the workflow attempts to upload the result, diagnostics, and any partial patch. A cancelled job or hard timeout can leave no result. A local wait timeout only detaches the client.
+
+For attached runs or `fetch`, capture JSON even on a nonzero exit. A verified nonzero Codex exit includes an advisory `codex_failure` object and `next_action`. For example, a provider that reports a delay in seconds can produce this field.
+
+```json
+{"codex_failure":{"reason":"rate_limited","retry_after_seconds":25,"patch_available":true}}
+```
+
+The CLI checks the last Codex error line in `stderr.txt`. A message can be missing, misleading, or quoted from a tool. The receipt controls the exit code. The hint never starts a job.
+
+| Reason | Next step |
+| --- | --- |
+| `rate_limited` | Pause submissions. Honor the provider's delay. A null delay means the CLI has no reliable number of seconds. |
+| `usage_limit` | Check the account's reset time or available capacity before starting more work. |
+| `unknown` | Inspect the transcript and diagnostics before deciding whether to retry. |
+
+If `patch_available` is true, inspect the saved patch first. A new dispatch starts a fresh job. Reconnect with the same ID for GitHub read errors, missing acknowledgements, or an unfinished run. A GitHub API rate limit is separate from a Codex failure.
+
+
 ## Preview repository setup
 
 1. Run `gh-offload init --repo OWNER/PROJECT`. GitHub Actions needs a workflow file to define the job the repository will allow. The command checks the repository and its default branch for `.github/workflows/gh-offload.yml`. Add `--dry-run` for the same read-only check.

@@ -202,7 +202,10 @@ fn archive(job: &str, escape: bool) -> Vec<u8> {
         ("reply.md", "Fixed ✓\n"),
         ("changes.patch", "diff"),
         ("transcript.txt", "transcript"),
-        (if escape { "../escaped" } else { "stderr.txt" }, "error"),
+        (
+            if escape { "../escaped" } else { "stderr.txt" },
+            "ERROR: rate limit exceeded: try again in 25s. synthetic-private-detail",
+        ),
     ] {
         writer.start_file(name, options).unwrap();
         writer.write_all(value.as_bytes()).unwrap();
@@ -308,6 +311,19 @@ fn attached_and_detached_runs_verify_the_archive_before_returning_codex_exit() {
                             assert_eq!(result["event"], "result");
                             assert_eq!(result["sequence"], 2);
                             assert_eq!(result["exit_code"], 17);
+                            assert_eq!(
+                                result["codex_failure"],
+                                json!({
+                                    "reason":"rate_limited","retry_after_seconds":25,"patch_available":true
+                                })
+                            );
+                            assert!(
+                                result["next_action"]
+                                    .as_str()
+                                    .unwrap()
+                                    .contains("25 seconds")
+                            );
+                            assert!(!output.contains("synthetic-private-detail"));
                             assert_eq!(result["outputs"].as_array().unwrap().len(), 5);
                             let dir = endpoint
                                 .setup_home
@@ -316,6 +332,8 @@ fn attached_and_detached_runs_verify_the_archive_before_returning_codex_exit() {
                             assert_eq!(fs::read(dir.join("changes.patch")).unwrap(), b"diff");
                         } else {
                             assert!(output.contains("Fixed ✓"));
+                            assert!(output.contains("25 seconds"));
+                            assert!(!output.contains("synthetic-private-detail"));
                             assert!(output.contains("retrieved/changes.patch"));
                         }
                     },

@@ -16,6 +16,9 @@ use crate::github::transport::artifacts::ArtifactTransport;
 use crate::request::CommitSha;
 use crate::result::deserialize_object;
 
+mod guidance;
+pub(crate) use guidance::Guidance;
+
 const REPLY_LIMIT: u64 = 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -38,6 +41,7 @@ pub(crate) struct Report {
     pub(crate) exit_code: u8,
     pub(crate) reply: String,
     pub(crate) paths: Vec<String>,
+    pub(crate) guidance: Option<Guidance>,
 }
 
 pub(crate) fn select<'a>(
@@ -130,9 +134,10 @@ fn publish(
     } else {
         String::new()
     };
-    for name in ["changes.patch", "transcript.txt", "stderr.txt"] {
-        save(name, FILE_LIMIT)?;
-    }
+    let patch_available = !save("changes.patch", FILE_LIMIT)?.is_empty();
+    save("transcript.txt", FILE_LIMIT)?;
+    let stderr = save("stderr.txt", FILE_LIMIT)?;
+    let guidance = Guidance::from_exit(receipt.codex_exit, &stderr, patch_available);
     stage.verify_layout(&files, budget)?;
     budget()?;
     if !destination.publish(&stage)? {
@@ -140,6 +145,7 @@ fn publish(
     }
     Ok(Report {
         exit_code: receipt.codex_exit,
+        guidance,
         reply,
         paths: files
             .iter()
