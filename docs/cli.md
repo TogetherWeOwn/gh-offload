@@ -74,6 +74,7 @@ The CLI checks the last Codex error line in `stderr.txt`. HTTP 429 can indicate 
 | --- | --- |
 | `rate_limited` | Pause submissions. Honor the provider's delay. A null delay means the CLI has no reliable number of seconds. |
 | `usage_limit` | Check the account's reset time or available capacity before starting more work. |
+| `provider_refusal` | Stop and report the refusal. Do not retry the task or bypass safeguards. |
 | `unknown` | Inspect the transcript and diagnostics before deciding whether to retry. |
 
 If `patch_available` is true, inspect the saved patch first. A new dispatch starts a fresh job. Reconnect with the same ID for GitHub read errors, missing acknowledgements, or an unfinished run. A GitHub API rate limit is separate from a Codex failure.

@@ -57,6 +57,7 @@ For a verified nonzero Codex exit, inspect `codex_failure.reason`, `next_action`
 
 - `rate_limited` means Codex reported throttling. Pause additional jobs on the same account. Honor any `retry_after_seconds` and provider guidance. Without a reliable delay, check availability before retrying.
 - `usage_limit` means Codex reported a usage or quota limit. Leave the runner stopped. Tell the caller when usage resets if the provider gives a clear time and time zone. Continue eligible local work within the existing rules.
+- `provider_refusal` means the provider declined the task. Stop and report it. Do not resubmit or bypass safeguards.
 - `unknown` means the diagnostic was inconclusive. Inspect the failure before deciding what to do.
 
 Save and review any partial patch against its base. Report the request ID, known exit, progress, and what remains. An explicit new attempt creates a new request. Only retry authorized, repeatable work after the previous run has ended. Keep the requested provider, model, and effort. Never switch accounts or use paid API credits as a fallback.

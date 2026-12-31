@@ -6,6 +6,7 @@ use serde::Serialize;
 #[derive(Clone, Copy, PartialEq, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Reason {
+    ProviderRefusal,
     RateLimited,
     UsageLimit,
     Unknown,
@@ -31,7 +32,9 @@ impl Guidance {
             .unwrap_or("")
             .to_ascii_lowercase();
 
-        let reason = if usage_limit(&message) {
+        let reason = if message.starts_with("this content was flagged for possible cybersecurity") {
+            Reason::ProviderRefusal
+        } else if usage_limit(&message) {
             Reason::UsageLimit
         } else if [
             "rate limit exceeded",
@@ -61,6 +64,7 @@ impl Guidance {
 
     pub(crate) fn action(&self) -> String {
         let mut action = match (self.reason, self.retry_after_seconds) {
+            (Reason::ProviderRefusal, _) => "Codex reported a provider refusal. Stop this task and report the refusal. Do not retry or bypass safeguards.".to_owned(),
             (Reason::UsageLimit, _) => "Codex reported a usage limit. Pause new jobs until the account has capacity. Check stderr.txt for a reset time.".to_owned(),
             (Reason::RateLimited, Some(seconds)) => format!("Codex reported throttling. Wait at least {seconds} seconds and check availability before retrying."),
             (Reason::RateLimited, None) => "Codex reported throttling. Check stderr.txt and honor the provider's retry delay before retrying.".to_owned(),
@@ -139,6 +143,34 @@ fn delay(message: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refusal_stops_the_task_without_echoing_diagnostics() {
+        let error =
+            "ERROR: This content was flagged for possible cybersecurity risk. PRIVATE_MARKER";
+        let hint = Guidance::from_exit(1, error.as_bytes(), true).unwrap();
+        assert_eq!(hint.reason, Reason::ProviderRefusal);
+        assert!(hint.action().contains("Do not retry"));
+        assert!(hint.retry_after_seconds.is_none());
+        assert!(!hint.action().contains("PRIVATE_MARKER"));
+        assert!(
+            !serde_json::to_string(&hint)
+                .unwrap()
+                .contains("PRIVATE_MARKER")
+        );
+        assert!(Guidance::from_exit(0, error.as_bytes(), true).is_none());
+        for text in [
+            format!("quoted {error}"),
+            format!("{error}\nERROR: unrelated"),
+        ] {
+            assert_eq!(
+                Guidance::from_exit(1, text.as_bytes(), false)
+                    .unwrap()
+                    .reason,
+                Reason::Unknown
+            );
+        }
+    }
 
     #[test]
     fn temporary_and_account_limits_are_distinct() {

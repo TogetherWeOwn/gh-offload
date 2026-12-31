@@ -211,7 +211,7 @@ jobs:
           MODEL: ${{ inputs.model }}
           EFFORT: ${{ inputs.effort }}
         run: |
-          set -uo pipefail
+          set -euo pipefail
           home="$RUNNER_TEMP/codex-home"
           out="$RUNNER_TEMP/result"
           mkdir -p "$home" "$out"
@@ -230,9 +230,9 @@ jobs:
           [[ -n "$MODEL" ]] && args+=(--model "$MODEL")
           [[ -n "$EFFORT" ]] && args+=(-c "model_reasoning_effort=\"$EFFORT\"")
           started=$(date -u +%s)
+          code=0
           CODEX_HOME="$home" "$TOOLS/codex/bin/codex" "${args[@]}" "$PROMPT" \
-            > "$out/transcript.txt" 2> "$out/stderr.txt" < /dev/null
-          code=$?
+            > "$out/transcript.txt" 2> "$out/stderr.txt" < /dev/null || code=$?
           finished=$(date -u +%s)
           git add -A > /dev/null 2>&1
           git diff --cached --binary "$base" > "$out/changes.patch"
@@ -244,8 +244,10 @@ jobs:
               codex_exit: $exit, changed_files: $changed, seconds: $seconds}' > "$out/result.json"
           printf 'exit=%s\n' "$code" >> "$GITHUB_OUTPUT"
           echo "Codex exit code: $code. Changed files: $changed. Seconds: $((finished - started))."
-          echo "Codex reply:"
-          cat "$out/reply.md" 2> /dev/null || echo "(none)"
+          if (( code == 0 )); then
+            echo "Codex reply:"
+            cat "$out/reply.md" 2> /dev/null || echo "(none)"
+          fi
 
       - name: Upload the result
         if: always()
