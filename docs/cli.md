@@ -84,6 +84,18 @@ Status uses the repository recorded in the claim. It returns a saved run and att
 
 Status returns `bound` with `remote.run_id`, `remote.attempt`, and `remote.url` when it identifies the original attempt. The task exit remains unknown. Exit 3 means the submission is unresolved. Use `error.code` to distinguish a missing claim, conflicting evidence, and an uncertain submission. For uncertain submissions, `error.reason` describes limits such as delayed visibility, inaccessible runs, incomplete pages, or rate limiting. An empty listing leaves submission uncertain. Repeat status with the original ID to check for delayed visibility. A conflicting match stays on hold in the journal.
 
+### Refresh a saved run attempt
+
+```sh
+gh-offload status req_0123456789abcdef0123456789abcdef --refresh --json
+```
+
+Use plain `status` first if the request has no saved binding. `--refresh` reads the saved attempt and its jobs with GitHub Actions HTTPS GET requests. It keeps the original attempt even after a rerun. `--offline` and `--refresh` are mutually exclusive. [Get a workflow run attempt](https://docs.github.com/en/rest/actions/workflow-runs#get-a-workflow-run-attempt), [List jobs for a workflow run attempt](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt).
+
+The human report shows GitHub's workflow, job, and step progress. JSON and JSONL put those states and conclusions in `provider` with job IDs, step numbers, known step names, and available timestamps. Refresh reads up to 100 jobs and 100 steps per job. A successful read returns `bound` and CLI exit 0. Even when GitHub reports `success`, the task's `exit_code` is null and `outputs` is empty.
+
+If GitHub denies access, rate-limits the read, or returns missing or inconsistent data, refresh returns exit 3 with a reason and the saved binding. Open that attempt in GitHub or repeat `status --refresh` with the original request ID. For rate limits, wait until GitHub allows reads again.
+
 ## Result contract
 
 `--json` writes one object with `schema_version: 1`. `--jsonl` adds `sequence: 1` and `event: "result"` to the same object. Both formats cover parse errors and refusals. Place format flags before the command delimiter `--`.
@@ -92,7 +104,7 @@ Status returns `bound` with `remote.run_id`, `remote.attempt`, and `remote.url` 
 | --- | --- |
 | 0 | `diagnosed`, `previewed`, `snapshot`, `bound`, `setup_pull_verified`, `help`, or `version` |
 | 2 | `refused` |
-| 3 | `unknown` when the selected GitHub metadata, setup status, or a submission binding could not be verified |
+| 3 | `unknown` when GitHub metadata, setup status, a submission binding, or a run attempt refresh could not be verified |
 | 4 | `infrastructure_failure` for a local request ID, journal, or snapshot store failure. Output failure also exits 4. |
 
 The result includes `request_id`, `backend`, `repo_id`, `source`, `snapshot_digest`, `remote`, `phase`, `outcome`, `exit_code`, `outputs`, `error`, and `next_action`. Provider IDs are strings. An available dry run includes authentication, repository and workflow observations, and a plan. Its request ID is for correlation. All results leave the task `exit_code` null. Only a bound submission reports a `remote` run and attempt.

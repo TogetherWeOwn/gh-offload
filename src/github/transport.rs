@@ -14,6 +14,8 @@ pub(super) const JSON: &str = "application/vnd.github+json";
 #[cfg(unix)]
 mod actions;
 #[cfg(unix)]
+pub(crate) mod observe;
+#[cfg(unix)]
 pub(crate) use actions::RunReader;
 
 pub(super) struct Credential(HeaderValue);

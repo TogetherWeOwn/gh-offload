@@ -52,6 +52,10 @@ pub(crate) enum Error {
     #[cfg(unix)]
     SubmissionUncertain,
     #[cfg(unix)]
+    RefreshNeedsBinding,
+    #[cfg(unix)]
+    RefreshUnavailable,
+    #[cfg(unix)]
     JournalUnavailable,
     #[cfg(not(unix))]
     JournalUnsupported,
@@ -122,6 +126,10 @@ impl Error {
             #[cfg(unix)]
             Self::SubmissionUncertain => "The submission could not be bound to a run attempt.",
             #[cfg(unix)]
+            Self::RefreshNeedsBinding => "This request has no saved run attempt to refresh.",
+            #[cfg(unix)]
+            Self::RefreshUnavailable => "The saved GitHub Actions attempt could not be refreshed.",
+            #[cfg(unix)]
             Self::JournalUnavailable => {
                 "The private submission journal could not be read or updated."
             }
@@ -158,6 +166,14 @@ impl Error {
             #[cfg(unix)]
             Self::SubmissionUncertain => {
                 "Keep the original request ID and repeat status when GitHub is reachable and the run may be visible."
+            }
+            #[cfg(unix)]
+            Self::RefreshNeedsBinding => {
+                "Run gh-offload status with the original request ID to recover its binding."
+            }
+            #[cfg(unix)]
+            Self::RefreshUnavailable => {
+                "Open the saved attempt in GitHub or repeat status --refresh with the original request ID."
             }
             #[cfg(unix)]
             Self::JournalUnavailable => {
@@ -237,6 +253,9 @@ pub(crate) struct Record {
     setup: Option<init::Report>,
     #[serde(skip_serializing_if = "Option::is_none")]
     snapshot: Option<snapshot::Report>,
+    #[cfg(unix)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider: Option<crate::actions::observe::Timeline>,
 }
 
 impl Record {
@@ -262,6 +281,8 @@ impl Record {
             message: None,
             setup: None,
             snapshot: None,
+            #[cfg(unix)]
+            provider: None,
         }
     }
 
@@ -390,6 +411,44 @@ impl Record {
     }
 
     #[cfg(unix)]
+    pub(crate) fn with_refresh(
+        mut self,
+        result: Result<crate::actions::observe::Timeline, ReadIssue>,
+    ) -> Self {
+        if let Some(remote) = &mut self.remote {
+            remote
+                .url
+                .push_str(&format!("/attempts/{}", remote.attempt));
+        }
+        match result {
+            Ok(provider) => {
+                self.provider = Some(provider);
+                self.next_action = Some(
+                    "Repeat status --refresh with the original request ID to update the GitHub timeline.",
+                );
+                self
+            }
+            Err(reason) => {
+                self.outcome = Outcome::Unknown;
+                let mut record = self.with_error(Some(Error::RefreshUnavailable), Some(reason));
+                record.next_action = match reason {
+                    ReadIssue::RateLimited => Some(
+                        "Wait until GitHub's rate limit resets, then repeat status --refresh with the original request ID.",
+                    ),
+                    ReadIssue::InvalidCredential
+                    | ReadIssue::AuthenticationRequired
+                    | ReadIssue::Forbidden
+                    | ReadIssue::MissingOrInaccessible => Some(
+                        "Check access to the saved attempt. Use an approved Actions read token or unset GH_OFFLOAD_GITHUB_TOKEN for public reads, then repeat status --refresh.",
+                    ),
+                    _ => record.next_action,
+                };
+                record
+            }
+        }
+    }
+
+    #[cfg(unix)]
     pub(crate) fn dispatch_refusal(id: Id, error: Error, reason: Option<ReadIssue>) -> Self {
         let mut result = Self::error(error);
         result.request_id = Some(format!("req_{id}"));
@@ -485,6 +544,23 @@ fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
             remote.run_id, remote.attempt
         )?;
         writeln!(out, "{}", remote.url)?;
+        #[cfg(unix)]
+        if let Some(provider) = &record.provider {
+            writeln!(out, "GitHub Actions workflow {}", provider.run)?;
+            if provider.jobs.is_empty() {
+                writeln!(out, "GitHub Actions returned no jobs for this attempt.")?;
+            }
+            for job in &provider.jobs {
+                writeln!(out, "  Job {} {}", job.id, job.progress)?;
+                for step in &job.steps {
+                    write!(out, "    Step {}", step.number)?;
+                    if let Some(name) = step.name {
+                        write!(out, " ({name})")?;
+                    }
+                    writeln!(out, " {}", step.progress)?;
+                }
+            }
+        }
         writeln!(out, "Task execution result is unknown.")?;
     }
     if let Some(plan) = &record.plan {

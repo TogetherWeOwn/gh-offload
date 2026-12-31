@@ -26,10 +26,11 @@ Usage
   gh-offload snapshot show NAME|sha256:DIGEST [--repo OWNER/PROJECT]
   gh-offload snapshot remove NAME [--repo OWNER/PROJECT]
   gh-offload agent --provider PROVIDER --repo OWNER/PROJECT [--sha FULL_COMMIT]
-  gh-offload status REQUEST_ID [--offline]  (Unix)
+  gh-offload status REQUEST_ID [--offline | --refresh]  (Unix)
 
 Options
   --offline          Skip GitHub and all credential reads
+  --refresh          Read the saved Actions attempt and its jobs
   --open-pr          Request a draft setup PR. GitHub writes are disabled in this preview.
   --approve          Approve the exact setup preview for a draft PR
   --setup-status     Read the recorded setup request and check GitHub for its PR
@@ -53,7 +54,7 @@ pub(crate) enum Invocation {
     Init(init::Request),
     Status {
         request_id: Id,
-        mode: ReadMode,
+        mode: crate::status::Mode,
     },
     Snapshot {
         operation: snapshot::Operation,
@@ -89,6 +90,7 @@ struct Options {
     provider: Option<Provider>,
     snapshot: Option<Selector>,
     offline: bool,
+    refresh: bool,
     dry_run: bool,
     open_pr: bool,
     approve: Option<String>,
@@ -146,6 +148,7 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
                 options.provider = Some(once(options.provider, provider)?);
             }
             "--offline" => set_flag(&mut options.offline, inline)?,
+            "--refresh" => set_flag(&mut options.refresh, inline)?,
             "--dry-run" => set_flag(&mut options.dry_run, inline)?,
             "--open-pr" => set_flag(&mut options.open_pr, inline)?,
             "--approve" => {
@@ -195,6 +198,9 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
         Publication::Protected
     };
     let command = command.as_deref().and_then(OsStr::to_str);
+    if options.refresh && (command != Some("status") || options.offline) {
+        return Err(Error::InvalidOption);
+    }
     if options.detach || options.disposable || options.dispatch_id.is_some() {
         if command != Some("run") || options.dry_run {
             return Err(Error::InvalidOption);
@@ -220,7 +226,13 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
         {
             return Ok(Invocation::Status {
                 request_id: request_id.ok_or(Error::InvalidRequestId)?,
-                mode,
+                mode: if options.refresh {
+                    crate::status::Mode::Refresh
+                } else if options.offline {
+                    crate::status::Mode::Offline
+                } else {
+                    crate::status::Mode::Online
+                },
             });
         }
         Some("doctor")
