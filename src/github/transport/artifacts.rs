@@ -1,6 +1,6 @@
 use std::io::{Read, Write};
 use std::num::NonZeroU64;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256, digest::Output};
 use time::OffsetDateTime;
@@ -184,7 +184,10 @@ fn single_header(
 fn check_status(response: &Response<Body>, expected: StatusCode) -> Result<(), ArtifactError> {
     let status = response.status();
     let headers = response.headers();
-    if status == expected {
+    // Retry-After on a valid redirect applies before following Location.
+    // A final unit of API quota alone still permits the separate storage read.
+    if status == expected && !(status.is_redirection() && headers.contains_key(header::RETRY_AFTER))
+    {
         return Ok(());
     }
     if super::backoff_requested(status, headers) {
@@ -200,29 +203,46 @@ fn check_status(response: &Response<Body>, expected: StatusCode) -> Result<(), A
 }
 
 fn limit_error(headers: &HeaderMap) -> ArtifactError {
-    let seconds = |name| {
+    let now = OffsetDateTime::now_utc().unix_timestamp().max(0) as u64;
+    limit_error_at(headers, now)
+}
+
+fn limit_error_at(headers: &HeaderMap, now: u64) -> ArtifactError {
+    let date = |text| {
+        httpdate::parse_http_date(text)
+            .ok()?
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .map(|value| value.as_secs())
+    };
+    // Round down the reference time so callers never reconnect a fraction
+    // of a second early. A fast local clock must not shorten a server delay.
+    let now = headers
+        .get(header::DATE)
+        .and_then(|value| date(value.to_str().ok()?))
+        .map_or(now, |server| server.min(now));
+    let delays = headers
+        .get_all(header::RETRY_AFTER)
+        .iter()
+        .filter_map(|value| {
+            let value = value.to_str().ok()?.trim();
+            value
+                .parse::<u64>()
+                .ok()
+                .or_else(|| date(value).map(|due| due.saturating_sub(now)))
+        });
+    let reset = if exhausted(headers) {
         headers
-            .get_all(name)
+            .get_all("x-ratelimit-reset")
             .iter()
             .filter_map(|value| value.to_str().ok()?.parse::<u64>().ok())
             .max()
-    };
-    let reset = if exhausted(headers) {
-        seconds("x-ratelimit-reset").map(|reset| {
-            let now = OffsetDateTime::now_utc().unix_timestamp().max(0) as u64;
-            reset.saturating_sub(now)
-        })
+            .map(|reset| reset.saturating_sub(now))
     } else {
         None
     };
     ArtifactError::RateLimited {
-        retry_after: Duration::from_secs(
-            seconds("retry-after")
-                .into_iter()
-                .chain(reset)
-                .max()
-                .unwrap_or(60),
-        ),
+        retry_after: Duration::from_secs(delays.chain(reset).max().unwrap_or(60)),
     }
 }
 
