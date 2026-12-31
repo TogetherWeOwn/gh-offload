@@ -64,10 +64,12 @@ def probe(new_client):
             "expected_object_bytes": None if expected_body is None else len(expected_body),
             "bytes_match": matches,
         })
+        return result == "as_expected"
 
     writer = new_client()
-    observe("save", writer.put_if_absent, "complete/edit", 200, body=small)
-    observe("save", writer.put_if_absent, "complete/payload", 200, body=large)
+    for key, body in (("complete/edit", small), ("complete/payload", large)):
+        if not observe("save", writer.put_if_absent, key, 200, body=body):
+            return rows
     observe("save", writer.put_if_absent, "complete/marker", 200, body=marker)
     observe("duplicate", writer.put_if_absent, "complete/edit", 412, body=b"!" * len(small))
     observe("interrupt", writer.put_if_absent, "partial/payload", 200, body=large)

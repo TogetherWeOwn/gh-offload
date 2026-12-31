@@ -20,6 +20,10 @@ on unexpected status, missing response, missing object body, or unequal bytes.
 The tests deny socket creation, DNS lookup, and subprocess creation on the
 default path. They also inject a timeout, access denial, missing object, missing
 body, truncated payload, same-length corruption, and failed marker write.
+If either data write fails or its reply is lost, the probe stops before
+publishing the completion marker. It records only the operations attempted.
+The tests cover a rejected write and a successful write whose reply never
+reaches the caller, for both the edit and the larger payload.
 
 ## Same sequence for both providers
 

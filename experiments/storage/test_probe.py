@@ -75,6 +75,34 @@ class ProbeTest(unittest.TestCase):
                     self.assertEqual(row["result"], result)
                     self.assertEqual(row["received_object_bytes"], received_bytes)
 
+    def test_unconfirmed_save_never_publishes_a_completion_marker(self):
+        for failed_key in ("complete/edit", "complete/payload"):
+            for lost_reply in (False, True):
+                with self.subTest(key=failed_key, lost_reply=lost_reply):
+                    writes = []
+
+                    class FaultyClient(MemoryClient):
+                        def put_if_absent(self, key, body):
+                            writes.append(key)
+                            if key != failed_key:
+                                return super().put_if_absent(key, body)
+                            if lost_reply:
+                                super().put_if_absent(key, body)
+                                raise TimeoutError("synthetic lost reply")
+                            return 503, None
+
+                    objects = {}
+                    report = offline_report(lambda: FaultyClient(objects))
+                    self.assertFalse(report["passed"])
+                    self.assertEqual(failed_key in objects, lost_reply)
+                    self.assertEqual(writes[-1], failed_key)
+                    self.assertEqual(writes.count(failed_key), 1)
+                    self.assertNotIn("complete/marker", writes)
+                    self.assertNotIn("complete/marker", objects)
+                    last = report["observations"][-1]
+                    self.assertEqual(last["key"], failed_key)
+                    self.assertEqual(last["result"], "unobserved" if lost_reply else "unexpected_status")
+
     def test_failed_marker_write_and_denied_partial_read_remain_visible(self):
         class FaultyClient(MemoryClient):
             def put_if_absent(self, key, body):
