@@ -1,6 +1,6 @@
 # What to ask the CLI to do
 
-A developer should be able to say "run this on GitHub again" without first rebuilding a machine or explaining the project to an agent. The important distinction is what "again" preserves. For a build, keep the setup and choose a commit. For an investigation, keep the workspace too. For a replay, identify the previous inputs and check which ones are still available.
+A person or coding agent should be able to say "run this on GitHub again" and choose what carries over. For a build, keep the setup and choose a commit. For an investigation, restore the saved files too. Every new command runs on a fresh standard GitHub Actions runner in the project repository.
 
 ## Words that change the design
 
@@ -9,15 +9,15 @@ Ranked by how much they affect the first release. Each example is an instruction
 | Term and source | What it means here | Example instruction |
 | --- | --- | --- |
 | 1. [GitHub-hosted runner](https://docs.github.com/en/actions/concepts/runners/github-hosted-runners) | A fresh execution environment runs one job for a repository. | Run this commit's tests and return their exit code. |
-| 2. [Codespace](https://docs.github.com/en/codespaces/about-codespaces/understanding-the-codespace-lifecycle) | A saved development workspace lets later commands see earlier edits. | Reconnect to my existing workspace and inspect the failing test. |
+| 2. [Workflow artifact](https://docs.github.com/en/actions/concepts/workflows-and-actions/workflow-artifacts) | A job can leave files for retrieval before they expire. | Restore the last verified project changes on a fresh runner. |
 | 3. [Snapshot](https://docs.boat.dev/snapshots) | Boat captures disk state, which differs from the reusable setup recipe proposed here. | Tell me which files would survive a restart and which setup details transfer to another host. |
 | 4. [Image digest](https://docs.docker.com/dhi/core-concepts/digests/) | A content identifier selects the same image even if a tag moves. | Reuse the compiler image from the last successful build. |
-| 5. [Dev container](https://docs.github.com/en/codespaces/setting-up-your-project-for-codespaces/adding-a-dev-container-configuration/introduction-to-dev-containers) | A project configuration describes how to create a development environment. | Check whether this project's existing setup supports SSH and Docker. |
+| 5. [Job matrix](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/run-job-variations) | A workflow can start several jobs from a set of inputs. | Split the test suite into independent groups and collect each result. |
 | 6. [Workflow dispatch](https://docs.github.com/en/rest/actions/workflows?apiVersion=2026-03-10) | An API request starts a specific workflow with declared inputs. | Dispatch the reviewed workflow and save the exact run ID. |
 | 7. [Idempotency key](https://docs.boat.dev/api/v1) | A service can use a caller's key to recognize repeated requests and avoid duplicate work. | Recover the original request before considering another submission. |
-| 8. [Artifact](https://docs.github.com/en/actions/concepts/workflows-and-actions/workflow-artifacts) | A file kept after a job can carry a report, patch or binary back to the caller. | Download only the test report for this attempt and verify it. |
+| 8. [Retention period](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts) | GitHub removes artifacts after a configured interval. | Tell me when each saved file expires and whether another copy exists. |
 | 9. [Cache](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching) | A disposable copy speeds up setup when its key matches. | Repeat with an empty cache and compare the results. |
-| 10. [Prebuild](https://docs.github.com/en/codespaces/prebuilding-your-codespaces/about-github-codespaces-prebuilds) | GitHub prepares a particular branch and container configuration before someone creates a codespace. | Measure whether preparation saves more time than it costs for this project. |
+| 10. [Job concurrency](https://docs.github.com/en/actions/reference/limits) | GitHub limits the number of jobs running at once. | Show which jobs are queued and leave capacity for CI. |
 | 11. [Headless mode](https://antigravity.google/docs/cli/headless/) | An agent takes a prompt and exits without an interactive terminal. | Return one structured result or a specific approval error. |
 
 ## Three useful comparisons
@@ -26,7 +26,7 @@ Ranked by how much they affect the first release. Each example is an instruction
 
 **Container distribution.** Borrow the digest from an [image registry](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry) and service readiness from [Compose](https://docs.docker.com/compose/how-tos/startup-order/). The image fixes tool files. It cannot preserve a database's contents or a running debugger.
 
-**Cloud development.** Borrow the distinction between disconnecting, stopping and deleting from [Codespaces](https://docs.github.com/en/codespaces/about-codespaces/understanding-the-codespace-lifecycle). A retained disk makes repeated editing convenient. It also introduces drift and storage costs. Use a fresh checkout for a repeatable verification run.
+**Backup and restore.** Borrow the separate save and restore operations from [Boat snapshots](https://docs.boat.dev/snapshots). Actions can reconstruct a project from a commit, recorded changes and approved outputs. A runner disappearing before the upload finishes can lose the latest edits.
 
 ## What a professional would check first
 
@@ -36,10 +36,12 @@ Use the versioned API schemas, actual run and attempt records, raw process statu
 
 ## Revised request for implementation after approval
 
-> Build `gh offload` in Rust for people and agents using GitHub.com public and private software repositories. Give one-shot jobs an exact run identity and persistent workspaces an explicit lifecycle. Let callers run their own programs, including unattended Codex, Claude Code, and Antigravity. Save minimal task templates per repository and reuse them independently of source and credentials.
+> Build a standalone Rust program called `gh-offload` with an optional `gh offload` invocation for people and agents using GitHub.com public and private software repositories. Dispatch every job to standard GitHub Actions runners in the target project. Design for up to 500 simultaneous jobs where the plan permits. Let callers run their own programs. Offer one guided setup pull request per project and use the exact code on GitHub unless the caller chooses otherwise. Explain any missing local work in plain language. Save minimal task templates. Preserve work automatically through failures and restore the last verified checkpoint on a new runner. Report any unsaved interval.
+>
+> Support Codex, Claude Code and Antigravity only where the official agent can use the owner’s subscription and protect it from other code. Evaluate Harness Switch as an optional launcher. Never substitute paid API usage or another execution host.
 >
 > Let authorized work use Git, GitHub CLI and the API directly, including creating branches, pushing commits and opening pull requests. Design an optional way for a remote agent to dispatch another job with its own setup and permissions. Distinguish the files sent at startup from what the running task may publish.
 >
-> Before remote work, show what is sent, who can see it, which account can be charged, and how to stop it. Return a verifiable command result or explain why the result remains unknown. Preserve existing work on reconnect and prevent silent replays.
+> Before remote work, show what is sent, who can see it, which account can be charged, and how to stop it. Provide detailed private progress to authorized callers and safe public status. Return a verifiable command result or explain why the result remains unknown. Preserve existing work on reconnect and prevent silent replays.
 >
-> Prototype each choice an experiment can settle within approved access and cost. Recommend the simplest option that passes the same correctness, privacy, and recovery cases. Report cold and warm time to a usable result with the raw observations. Leave publication, spend, write authority, and other product choices to the owner. Use the approved [plan](plan.md) for scope.
+> Prototype each choice an experiment can settle within approved access and cost. Recommend the simplest option that passes the same correctness, privacy, and recovery cases. Report cold and warm time to a usable result with the raw observations. Give repeat builds, tests with services and agent sessions equal priority. Recommend engineering defaults in plain language. Respect owner authorization for publication, spending and write access. Use the approved [plan](plan.md) for scope.
