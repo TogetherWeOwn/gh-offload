@@ -6,6 +6,8 @@ import http.client
 import json
 import os
 import runpy
+import select
+import signal
 import subprocess
 import sys
 import tempfile
@@ -55,6 +57,10 @@ class OfflineConnection:
             time.sleep(4)
         if route == responses.get("inflight"):
             time.sleep(4)
+        if route == responses.get("after_alarm"):
+            assert select.select([alarm_read], [], [], 3)[0]
+            assert os.read(alarm_read, 1) == bytes([signal.SIGALRM])
+            time.sleep(0.001)
         if route == responses.get("slow_ack"):
             # Confirm the direct process already exited before delaying the upload.
             result = os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOWAIT)
@@ -326,6 +332,17 @@ raise SystemExit(9)
         self.assertTrue(receipt["delivery_incomplete"])
         self.assertEqual(self.events[-1], {"stream": "system", "data": "output_incomplete"})
 
+    def test_response_arriving_in_the_same_wait_as_timeout(self):
+        for action, process, delivery in [("exit 0", 0, 74), ("exec sleep 8", 124, 124)]:
+            with self.subTest(action=action):
+                self.task.update(timeout_seconds=1, argv=["sh", "-c", "echo ready; " + action])
+                self.launch(responses={"after_alarm": "events/1", "events/1": [[503, {}]]})
+                self.assertEqual(self.completed, {"state": "failed", "exit_code": delivery})
+                receipt = json.loads(self.outputs["receipt.json"])
+                self.assertEqual(receipt["process"]["code"], process)
+                self.assertTrue(receipt["delivery_incomplete"])
+                self.assertIn({"stream": "system", "data": "output_incomplete"}, self.events)
+
     def test_late_checkpoint_failure_is_reported_without_replacing_exit(self):
         self.task.update(
             timeout_seconds=1, outputs=["tracked"],
@@ -534,7 +551,7 @@ time.sleep(0.5)
 
     def test_lost_periodic_upload_preserves_baseline_and_final_collection(self):
         self.task.update(
-            argv=["sh", "-c", "printf state > tracked; echo ready; sleep 6"],
+            argv=["sh", "-c", "printf state > tracked; echo ready; exec sleep 6"],
             outputs=["tracked"],
         )
         key = "outputs/blob-" + hashlib.sha256(b"state").hexdigest()
@@ -844,6 +861,10 @@ open('big','wb').truncate(64 * 1024 * 1024 + 1)
 if __name__ == "__main__":
     if sys.argv[1:] == ["--offline-fixture"]:
         task, responses = json.load(sys.stdin)
+        if responses.get("after_alarm"):
+            alarm_read, alarm_write = os.pipe()
+            os.set_blocking(alarm_write, False)
+            signal.set_wakeup_fd(alarm_write)
         http.client.HTTPSConnection = OfflineConnection
         runpy.run_path(str(LAUNCHER), run_name="__main__")
     else:

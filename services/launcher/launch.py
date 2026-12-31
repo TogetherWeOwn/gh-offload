@@ -282,12 +282,13 @@ class TaskUploads:
         if self.stopping:
             return False
         future = self.pool.submit(self.job.put, route, body)
-        while not future.done():
-            if self.stopping:
-                # The command must freeze before waiting for this response.
-                self.pending = (route, future)
-                return False
+        while not self.stopping and not future.done():
             wait([future], timeout=0.05)
+        # A signal and the response can arrive during the very same wait.
+        # Freeze the command before processing even a completed response.
+        if self.stopping:
+            self.pending = (route, future)
+            return False
         future.result()
         return True
 
