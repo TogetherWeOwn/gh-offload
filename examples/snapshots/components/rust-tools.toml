@@ -1,0 +1,21 @@
+version = 1
+
+[[tools]]
+name = "git"
+version = "2.51.0"
+
+[[tools]]
+name = "rustc"
+version = "1.90.0"
+
+[[tools]]
+name = "cargo"
+version = "1.90.0"
+
+[[checks]]
+argv = ["rustc", "--version"]
+expect_prefix = "rustc 1.90.0 "
+
+[[checks]]
+argv = ["cargo", "--version"]
+expect_prefix = "cargo 1.90.0 "

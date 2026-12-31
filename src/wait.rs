@@ -1,0 +1,269 @@
+use std::io::{self, Write};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use crate::actions::artifacts::ArtifactError;
+use crate::actions::collect;
+use crate::actions::observe::{Observer, Terminal};
+use crate::github::ReadIssue;
+use crate::journal::Id;
+use crate::output::{self, Error, Format, Record, WaitEnd};
+use crate::status;
+
+const POLL_INTERVAL: Duration = Duration::from_secs(12);
+const INTERRUPT_INTERVAL: Duration = Duration::from_millis(100);
+
+pub(crate) fn run(
+    id: Id,
+    timeout: Duration,
+    format: Format,
+    stdout: &mut impl Write,
+    progress: &mut impl Write,
+) -> io::Result<u8> {
+    let Some(signal) = Interrupt::install() else {
+        let record = Record::status_error(id, None, Error::WaitSignalUnavailable, None).into_wait();
+        output::write(stdout, format, &record)?;
+        return Ok(record.code());
+    };
+    run_with_clock(id, timeout, format, stdout, progress, &signal)
+}
+
+pub(crate) fn run_with_clock(
+    id: Id,
+    timeout: Duration,
+    format: Format,
+    stdout: &mut impl Write,
+    progress: &mut impl Write,
+    clock: &impl Clock,
+) -> io::Result<u8> {
+    let timing = Timing {
+        clock,
+        deadline: clock.now() + timeout,
+    };
+    let mut sequence = 1;
+    let record = match status::load(id) {
+        Ok((journal, claim)) => match status::saved_binding(&journal, &claim) {
+            Ok(binding) => {
+                let mut record = status::bound(id, &claim, binding).into_wait();
+                if matches!(format, Format::Terminal) {
+                    output::wait_progress(progress, &record)?;
+                    progress.flush()?;
+                }
+                let end = match timing
+                    .remaining()
+                    .and_then(|_| Observer::new(&claim, binding))
+                {
+                    Ok(observer) => {
+                        let end = follow(&observer, &timing, &mut record, |record| match format {
+                            Format::Terminal => {
+                                output::wait_progress(progress, record)?;
+                                progress.flush()
+                            }
+                            Format::Json => Ok(()),
+                            Format::Jsonl => {
+                                output::event(stdout, sequence, "progress", record)?;
+                                sequence += 1;
+                                stdout.flush()
+                            }
+                        })?;
+                        match end {
+                            WaitEnd::Terminal(Terminal::Completed) => {
+                                let budget = || {
+                                    timing
+                                        .remaining()
+                                        .map(Some)
+                                        .map_err(|_| ArtifactError::TransportFailure)
+                                };
+                                match timing.remaining() {
+                                    Ok(_) => {
+                                        let result = collect::read(
+                                            &journal,
+                                            &claim,
+                                            binding,
+                                            &observer,
+                                            record.receipt_producer(),
+                                            &budget,
+                                        );
+                                        match timing.remaining() {
+                                            Ok(_) => WaitEnd::Collected(result),
+                                            Err(reason) => WaitEnd::Read(reason),
+                                        }
+                                    }
+                                    Err(reason) => WaitEnd::Read(reason),
+                                }
+                            }
+                            _ => end,
+                        }
+                    }
+                    Err(reason) => WaitEnd::Read(reason),
+                };
+                record.finish_wait(end)
+            }
+            Err(error) => {
+                Record::status_error(id, Some(claim.repository().1.to_string()), error, None)
+                    .into_wait()
+            }
+        },
+        Err(error) => Record::status_error(id, None, error, None).into_wait(),
+    };
+    match format {
+        Format::Jsonl => output::event(stdout, sequence, "result", &record)?,
+        _ => output::write(stdout, format, &record)?,
+    }
+    Ok(record.code())
+}
+
+fn follow(
+    observer: &Observer<'_>,
+    timing: &Timing<'_, impl Clock>,
+    record: &mut Record,
+    mut progress: impl FnMut(&Record) -> io::Result<()>,
+) -> io::Result<WaitEnd> {
+    loop {
+        let reply = observer.read(|| timing.remaining().map(Some));
+        let mut timeline = match timing.remaining().and(reply) {
+            Ok(timeline) => timeline,
+            Err(reason) => return Ok(WaitEnd::Read(reason)),
+        };
+        let terminal = match timeline.terminal() {
+            Ok(terminal) => terminal,
+            Err(reason) => return Ok(WaitEnd::Read(reason)),
+        };
+        timeline.jobs.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        if record.update_timeline(timeline) {
+            progress(record)?;
+        }
+        if let Some(terminal) = terminal {
+            return Ok(WaitEnd::Terminal(terminal));
+        }
+        if observer.exhausted() {
+            return Ok(WaitEnd::Read(ReadIssue::RateLimited));
+        }
+        if let Err(reason) = timing.pause() {
+            return Ok(WaitEnd::Read(reason));
+        }
+    }
+}
+
+pub(crate) trait Clock {
+    fn now(&self) -> Instant;
+    fn interrupted(&self) -> bool;
+    fn sleep(&self, delay: Duration);
+}
+
+struct Timing<'a, C> {
+    clock: &'a C,
+    deadline: Instant,
+}
+
+impl<C: Clock> Timing<'_, C> {
+    fn remaining(&self) -> Result<Duration, ReadIssue> {
+        if self.clock.interrupted() {
+            return Err(ReadIssue::WaitInterrupted);
+        }
+        let remaining = self.deadline.saturating_duration_since(self.clock.now());
+        if remaining.is_zero() {
+            return Err(ReadIssue::WaitTimedOut);
+        }
+        Ok(remaining)
+    }
+
+    fn pause(&self) -> Result<(), ReadIssue> {
+        let mut jitter = [0; 1];
+        let _ = getrandom::fill(&mut jitter);
+        let next =
+            self.clock.now() + POLL_INTERVAL + Duration::from_millis(u64::from(jitter[0]) * 4);
+        loop {
+            let remaining = self.remaining()?;
+            let until_poll = next.saturating_duration_since(self.clock.now());
+            if until_poll.is_zero() {
+                return Ok(());
+            }
+            self.clock
+                .sleep(remaining.min(until_poll).min(INTERRUPT_INTERVAL));
+        }
+    }
+}
+
+static INTERRUPTS: AtomicUsize = AtomicUsize::new(0);
+static HANDLER: Mutex<Option<Handler>> = Mutex::new(None);
+
+pub(crate) struct Interrupt(usize);
+
+impl Clock for Interrupt {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn interrupted(&self) -> bool {
+        INTERRUPTS.load(Ordering::Relaxed) != self.0
+    }
+
+    fn sleep(&self, delay: Duration) {
+        std::thread::sleep(delay);
+    }
+}
+
+struct Handler {
+    previous: libc::sigaction,
+    waiters: usize,
+}
+
+extern "C" fn interrupt(_: libc::c_int) {
+    INTERRUPTS.fetch_add(1, Ordering::Relaxed);
+}
+
+impl Interrupt {
+    pub(crate) fn install() -> Option<Self> {
+        let mut handler = HANDLER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let start = INTERRUPTS.load(Ordering::Relaxed);
+        if let Some(active) = &mut *handler {
+            active.waiters += 1;
+        } else {
+            *handler = Some(Handler::install()?);
+        }
+        Some(Self(start))
+    }
+}
+
+impl Drop for Interrupt {
+    fn drop(&mut self) {
+        let mut handler = HANDLER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(active) = &mut *handler {
+            active.waiters -= 1;
+            if active.waiters == 0 {
+                *handler = None;
+            }
+        }
+    }
+}
+
+impl Handler {
+    fn install() -> Option<Self> {
+        // The handler only touches a lock-free atomic.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            libc::sigemptyset(&mut action.sa_mask);
+            action.sa_sigaction = interrupt as *const () as usize;
+            let mut previous = std::mem::MaybeUninit::uninit();
+            if libc::sigaction(libc::SIGINT, &action, previous.as_mut_ptr()) != 0 {
+                return None;
+            }
+            Some(Self {
+                previous: previous.assume_init(),
+                waiters: 1,
+            })
+        }
+    }
+}
+
+impl Drop for Handler {
+    fn drop(&mut self) {
+        unsafe { libc::sigaction(libc::SIGINT, &self.previous, std::ptr::null_mut()) };
+    }
+}

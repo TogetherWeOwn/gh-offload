@@ -1,0 +1,24 @@
+version = 1
+runtime = "native"
+platform = "linux/amd64"
+agent = "codex"
+
+[[tools]]
+name = "git"
+version = "2.51.0"
+
+[[tools]]
+name = "gh"
+version = "2.80.0"
+
+[[tools]]
+name = "ripgrep"
+version = "14.1.1"
+
+[[tools]]
+name = "codex"
+version = "0.101.0"
+
+[[checks]]
+argv = ["codex", "--version"]
+expect_prefix = "codex-cli 0.101.0"

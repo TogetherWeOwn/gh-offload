@@ -1,8 +1,8 @@
 # Release plan for gh offload
 
-**Review draft. Implementation has not started.** Build a standalone Rust CLI that sends project tasks to standard GitHub Actions runners. Reuse local task templates. Recover approved file changes and outputs on a new runner. Target up to 500 concurrent standard jobs on eligible Enterprise accounts. Keep detailed progress private on public projects.
+**P1 standalone preview and P3 public dispatch preview.** The Rust CLI can inspect GitHub metadata and preview setup. On Unix it can open an explicitly approved draft setup pull request and submit or recover an approved disposable public check against an installed workflow. P0 live proofs and owner review are pending.
 
-Start with [the command examples](design.md), [platform evidence](research.md), or [the revised engineering brief](brief.md). The labels below identify proposed pull requests. None has been opened.
+Start with [the preview commands](cli.md), [the planned command contract](design.md), [platform evidence](research.md), or [the revised engineering brief](brief.md).
 
 ## The experience to build
 
@@ -106,6 +106,8 @@ The thresholds below are **proposed review budgets**. No release benchmarks have
 - [ ] **Performance.** Compare with reading the same fixture on the base. For a 100 KiB manifest, investigate over 200 ms median local overhead or any unrequested network, Docker or registry call.
 
 ### P3. Dispatch a command once
+
+Local synthetic HTTPS tests exercise draft setup creation, dispatch to configured repositories, and recovery. The live and performance trials below are still open.
 
 - [ ] After P1, own `src/actions/{init,dispatch,reconcile}.rs`, `templates/actions/` and the small versioned remote executor in `src/worker/`.
 - [ ] Guide first use with a single setup PR. Detect a pending PR, missing rights, disabled Actions, merge or drift without overwriting existing files. Recheck approval before submitting the original job. Enforce the allowed workflow revision, actor, time bound, visibility, source and permissions remotely. Pass literal arguments and verify the checked-out SHA. Use a pinned helper with independently verified bytes.

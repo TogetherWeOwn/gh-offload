@@ -1,6 +1,6 @@
 # Proposed command and execution contract
 
-This is a review draft. None of the commands below are installed by this repository yet. The [plan](plan.md) records the release decisions. The [research](research.md) explains the platform limits.
+This is the proposed full contract. The [CLI reference](cli.md) covers the implemented commands, including opt-in detached public dispatch on Unix. The [plan](plan.md) records the release decisions. The [research](research.md) explains the platform limits.
 
 ## What a caller sees
 
@@ -13,7 +13,7 @@ gh-offload doctor
 gh-offload init
 gh-offload snapshot create rust-db --from ./rust-db.toml
 gh-offload run --snapshot rust-db --dry-run -- cargo test --locked
-gh-offload run --snapshot rust-db --public --detach --json -- cargo test --locked
+gh-offload run --public --disposable --detach --json --repo OWNER/PROJECT --sha FULL_COMMIT -- cargo test --locked
 gh-offload logs REQUEST --follow --verbose
 gh-offload wait REQUEST --json
 gh-offload fetch REQUEST --output ./results
@@ -24,6 +24,8 @@ gh-offload run --from-checkpoint CHECKPOINT -- cargo test parser
 On first use check whether the project already has a compatible workflow. If it is missing, offer `init`. Show the exact change, explain why GitHub needs it, and offer to open a setup PR. Display the review link and any missing permissions. Reuse an existing setup PR on subsequent attempts. Once merged, verify the installed revision and let the caller continue the original request after rechecking its source, cost and permissions. Never merge on the caller's behalf during setup.
 
 `--public` acknowledges that the displayed task inputs and outputs are suitable for public release. It cannot grant access to unpublished changes, provider credentials or private checkpoints. Omit it for protected work. A public project without private delivery can still run public checks that only produce reproducible outputs approved for publication. Mark these in the template. An editing job always needs a verified recovery destination.
+
+The detached public path also requires `--disposable`. The caller confirms that the job needs no secrets, lasting changes, or private recovery. This path uses an already installed workflow and a committed public source. Its live evidence is pending.
 
 `--dry-run` previews a request. The dry run may read GitHub metadata. It creates no resources, runs no project hooks and sends no command to GitHub. It reports the repository, source, runner label, setup revision, public fields, private destination, requested authority, billing category, timeout, retention and missing prerequisites.
 
@@ -43,7 +45,8 @@ On first use check whether the project already has a compatible workflow. If it 
 * The minimum record is `schema_version`, `request_id`, `backend`, `repo_id`, `source`, `snapshot_digest`, `remote`, `phase`, `outcome`, `exit_code`, `outputs`, `error`, and `next_action`. Use strings for provider IDs. A missing process exit is null. Include the Actions run, attempt, job, checkpoint state and any parent request in the record.
 * An attached command returns its known exit code when results are complete. A local usage or policy refusal returns 2, unresolved state 3, confirmed infrastructure failure 4, cancellation 130, and remote timeout 124. Commands can return these numbers too. Automation must inspect the typed outcome. Preserve a known child exit separately when result retrieval fails. A local wait timeout or Ctrl-C detaches and prints how to reconnect.
 * Show queue, runner startup, setup, command, upload and recovery status. Follow GitHub steps as available. Mark delayed output and distinguish a quiet command from lost contact.
-* `logs --follow --verbose` gives the authorized viewer the most detail the tools expose, including resolved versions, cache hits, timestamps, both output streams, retries, tool activity, published agent messages and checkpoint receipts. Keep credentials and undisclosed model reasoning out. Filters and the public reporter run independently. Higher verbosity never expands the public output.
+* `logs REQUEST_ID` retrieves delayed public logs on demand for the original completed disposable public check. It uses the saved attempt and reads the job by ID. When a dedicated token is configured, the CLI verifies the saved repository's public visibility before reading the attempt and before downloading the log. Storage requests are anonymous. [Read the public logs command reference](cli.md#read-delayed-public-job-logs)
+* Planned P5a `logs --follow --verbose` gives the authorized viewer the most detail the tools expose, including resolved versions, cache hits, timestamps, both output streams, retries, tool activity, published agent messages and checkpoint receipts. Keep credentials and undisclosed model reasoning out. Filters and the public reporter run independently. Higher verbosity never expands the public output.
 * For protected work, follow authenticated private output in numbered chunks. Reconnect from the last verified event, flag gaps and suppress duplicates. Preserve order within each stream. Offer the same events as `--jsonl`. Keep private output off unattended consoles unless the caller selected an approved destination. If private delivery fails, do not send the details to GitHub.
 
 Example of a lost reply, with unrelated fields omitted.
@@ -163,6 +166,8 @@ The proposed setup is one small file, `.github/workflows/gh-offload.yml`, per pa
 3. Persist the returned run ID and attempt. If the reply is lost, search the expected workflow's paginated runs for the request marker, time window, repository, actor and workflow revision. Match the precise request before adopting it. A missing, conflicting or multiple match stays unresolved. Never retry a submission because a lookup is empty.
 4. Record setup, command exit and collection separately. Send a result receipt and selected files to their approved destination even on ordinary command failure. Bound output size and retention. Keep the workflow conclusion consistent with failure. Verify run, attempt, request, commit, setup and artifact digests before extraction. Refuse path traversal, links, duplicate paths and oversized archives. A digest checks transfer integrity. It cannot prove a hostile job told the truth.
 5. Respect [rate-limit headers](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api), back off with jitter and reuse state when unchanged. [Cancel](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-cancellation) is a request. Wait for the observed outcome. A missing receipt after termination stays unknown unless independent evidence proves the command never started.
+
+The selected public file reader uses the saved request and original checked job. It verifies the upload and checks the archive against the saved selection before publishing into a fresh local directory. Immutable journal evidence supports verification of that directory on retry without a network read. The child exit remains available through the independent result receipt. [Fetch selected public files](cli.md#fetch-selected-public-files).
 
 ### Recover work on a fresh runner
 

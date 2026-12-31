@@ -1,0 +1,552 @@
+use std::ffi::{OsStr, OsString};
+use std::path::PathBuf;
+
+#[cfg(unix)]
+use crate::actions::public_run;
+use crate::actions::{PublicOutputs, init};
+use crate::journal::Id;
+use crate::output::{Error, Format};
+use crate::request::{
+    Argv, CommitSha, Operation, Provider, Publication, ReadMode, Repository, RepositoryError,
+    Request, Target,
+};
+use crate::snapshot::{self, Name, Selector};
+
+pub(crate) const HELP: &str =
+    "gh-offload previews and submits GitHub Actions requests and retrieves their results.
+
+Usage
+  gh-offload doctor [--repo OWNER/PROJECT [--sha FULL_COMMIT]]
+  gh-offload init --repo OWNER/PROJECT [--dry-run | --open-pr [--approve APPROVAL] | --setup-status]
+  gh-offload run --dry-run --repo OWNER/PROJECT --sha FULL_COMMIT [--public]
+    [--public-output RELATIVE_FILE]... [--snapshot NAME|sha256:DIGEST] -- PROGRAM [ARG...]
+  gh-offload run --public --disposable --detach --repo OWNER/PROJECT --sha FULL_COMMIT
+    [--public-output RELATIVE_FILE]... [--request-id REQUEST_ID] -- PROGRAM [ARG...]  (Unix)
+  gh-offload snapshot create NAME --from FILE [--repo OWNER/PROJECT]
+  gh-offload snapshot list [--repo OWNER/PROJECT]
+  gh-offload snapshot show NAME|sha256:DIGEST [--repo OWNER/PROJECT]
+  gh-offload snapshot remove NAME [--repo OWNER/PROJECT]
+  gh-offload agent --provider PROVIDER --repo OWNER/PROJECT [--sha FULL_COMMIT]
+  gh-offload status REQUEST_ID [--offline | --refresh]  (Unix)
+  gh-offload wait REQUEST_ID [--timeout SECONDS]  (Unix)
+  gh-offload cancel REQUEST_ID [--ack-run-scope]  (Unix)
+  gh-offload logs REQUEST_ID  (Unix, delayed public job logs)
+  gh-offload fetch REQUEST_ID --output DIRECTORY  (Linux and macOS)
+
+Options
+  --offline          Skip GitHub and all credential reads
+  --refresh          Read the saved Actions attempt and its jobs
+  --open-pr          Inspect setup or request a draft setup PR with --approve (Unix writes)
+  --approve          Approve the exact preview. Public setup can trigger ordinary CI.
+  --setup-status     Read the recorded setup request and check GitHub for its PR
+  --json             Write one versioned result
+  --jsonl            Write a result event and any wait progress
+  --public           Approve publication of the command, arguments, and all task output
+  --public-output    Publish one exact checkout file's name and contents. Repeat up to 8 times.
+  --disposable       Confirm the task needs no secrets, lasting changes, or private recovery
+  --detach           Return the submission state without waiting for the task
+  --request-id       Use a caller-supplied ID. An existing ID is only looked up.
+  --output           Publish selected public files to a fresh directory
+  --timeout          Wait locally for 1 to 3600 seconds (default 300)
+  --ack-run-scope    Authorize cancellation of the entire GitHub Actions run
+  --help             Show this help
+  --version          Show the version
+
+Snapshot commands and previews that select a snapshot are offline.
+Agent providers are codex, claude-code, and antigravity. All agent jobs are blocked.
+All other operations require a future release.";
+
+pub(crate) enum Invocation {
+    Inspect(Request),
+    #[cfg(unix)]
+    Dispatch(public_run::Request),
+    Init(init::Request),
+    Status {
+        request_id: Id,
+        mode: crate::status::Mode,
+    },
+    Wait {
+        request_id: Id,
+        #[cfg(unix)]
+        timeout: std::time::Duration,
+    },
+    Cancel {
+        request_id: Id,
+        #[cfg(unix)]
+        ack_run_scope: bool,
+    },
+    Logs {
+        request_id: Id,
+    },
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Fetch {
+        request_id: Id,
+        output: PathBuf,
+    },
+    Snapshot {
+        operation: snapshot::Operation,
+        repo: Option<Repository>,
+    },
+    Help,
+    Version,
+}
+
+pub(crate) fn parse(mut args: Vec<OsString>) -> (Format, Result<Invocation, Error>) {
+    let tail = args.iter().position(|arg| arg == "--").map(|index| {
+        let tail = args.split_off(index + 1);
+        args.pop();
+        tail
+    });
+    let mut formats = args.iter().filter_map(|arg| match arg.to_str() {
+        Some("--json") => Some(Format::Json),
+        Some("--jsonl") => Some(Format::Jsonl),
+        _ => None,
+    });
+    let format = formats.next().unwrap_or(Format::Terminal);
+    if formats.next().is_some() {
+        return (format, Err(Error::OutputFormatConflict));
+    }
+    args.retain(|arg| arg != "--json" && arg != "--jsonl");
+    (format, parse_request(args, tail))
+}
+
+#[derive(Default)]
+struct Options {
+    repo: Option<Repository>,
+    sha: Option<CommitSha>,
+    provider: Option<Provider>,
+    snapshot: Option<Selector>,
+    offline: bool,
+    refresh: bool,
+    dry_run: bool,
+    open_pr: bool,
+    approve: Option<String>,
+    setup_status: bool,
+    public: bool,
+    public_outputs: Vec<String>,
+    disposable: bool,
+    detach: bool,
+    dispatch_id: Option<Id>,
+    prompt_stdin: bool,
+    timeout: Option<u64>,
+    ack_run_scope: bool,
+    output: Option<PathBuf>,
+}
+
+fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Invocation, Error> {
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") || (args.is_empty() && tail.is_none())
+    {
+        return Ok(Invocation::Help);
+    }
+    if args.iter().any(|arg| arg == "--version" || arg == "-V") {
+        return Ok(Invocation::Version);
+    }
+    if let Some(index) = args.iter().position(|arg| arg != "--offline")
+        && args[index] == "snapshot"
+    {
+        if tail.is_some() {
+            return Err(Error::InvalidOption);
+        }
+        if index > 1 {
+            return Err(Error::DuplicateOption);
+        }
+        return parse_snapshot(args.into_iter().skip(index + 1), index == 1);
+    }
+    let mut options = Options::default();
+    let mut command = None;
+    let mut request_id = None;
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        let text = arg.to_str().ok_or(Error::InvalidOption)?;
+        let (flag, inline) = match text.split_once('=') {
+            Some(parts) if text.starts_with("--") => (parts.0, Some(parts.1)),
+            _ => (text, None),
+        };
+        match flag {
+            "--repo" => {
+                let value = inline_or_next(inline, &mut args)?;
+                let repo = repository(&value)?;
+                options.repo = Some(once(options.repo, repo)?);
+            }
+            "--sha" => {
+                let value = inline_or_next(inline, &mut args)?;
+                let sha = CommitSha::parse(&value).ok_or(Error::FullCommitRequired)?;
+                options.sha = Some(once(options.sha, sha)?);
+            }
+            "--provider" => {
+                let value = inline_or_next(inline, &mut args)?;
+                let provider = Provider::parse(&value).ok_or(Error::ProviderRequired)?;
+                options.provider = Some(once(options.provider, provider)?);
+            }
+            "--offline" => set_flag(&mut options.offline, inline)?,
+            "--refresh" => set_flag(&mut options.refresh, inline)?,
+            "--ack-run-scope" => set_flag(&mut options.ack_run_scope, inline)?,
+            "--output" => {
+                let value = inline
+                    .map(OsString::from)
+                    .or_else(|| args.next())
+                    .filter(|value| {
+                        !value.is_empty()
+                            && (inline.is_some() || !value.to_string_lossy().starts_with('-'))
+                    })
+                    .ok_or(Error::OptionValueRequired)?;
+                options.output = Some(once(options.output, PathBuf::from(value))?);
+            }
+            "--timeout" => {
+                let value = inline_or_next(inline, &mut args)?;
+                let seconds = value
+                    .parse::<u64>()
+                    .map_err(|_| Error::InvalidWaitTimeout)?;
+                if !value.bytes().all(|byte| byte.is_ascii_digit())
+                    || !(1..=3600).contains(&seconds)
+                {
+                    return Err(Error::InvalidWaitTimeout);
+                }
+                options.timeout = Some(once(options.timeout, seconds)?);
+            }
+            "--dry-run" => set_flag(&mut options.dry_run, inline)?,
+            "--open-pr" => set_flag(&mut options.open_pr, inline)?,
+            "--approve" => {
+                let value = inline_or_next(inline, &mut args)?;
+                options.approve = Some(once(options.approve, value)?);
+            }
+            "--setup-status" => set_flag(&mut options.setup_status, inline)?,
+            "--public" => set_flag(&mut options.public, inline)?,
+            "--public-output" => options
+                .public_outputs
+                .push(inline_or_next(inline, &mut args)?),
+            "--disposable" => set_flag(&mut options.disposable, inline)?,
+            "--detach" => set_flag(&mut options.detach, inline)?,
+            "--request-id" => {
+                let value = inline_or_next(inline, &mut args)?;
+                options.dispatch_id = Some(once(options.dispatch_id, parse_id(&value)?)?);
+            }
+            "--prompt-stdin" => set_flag(&mut options.prompt_stdin, inline)?,
+            "--snapshot" => {
+                let value = inline_or_next(inline, &mut args)?;
+                options.snapshot = Some(once(options.snapshot, Selector::parse(&value)?)?);
+            }
+            "--from-checkpoint" => return Err(Error::Unavailable),
+            "doctor" | "init" | "run" | "agent" | "status" | "wait" | "cancel" | "logs"
+            | "fetch"
+                if command.is_none() =>
+            {
+                command = Some(arg);
+            }
+            "snapshot" | "checkpoint" | "fetch" | "recover" | "batch" if command.is_none() => {
+                return Err(Error::Unavailable);
+            }
+            value
+                if matches!(
+                    command.as_deref().and_then(OsStr::to_str),
+                    Some("status" | "wait" | "cancel" | "logs" | "fetch")
+                ) && !value.starts_with('-') =>
+            {
+                request_id = Some(once(request_id, parse_id(value)?)?);
+            }
+            _ => return Err(Error::InvalidOption),
+        }
+    }
+
+    let mode = if options.offline {
+        ReadMode::Offline
+    } else {
+        ReadMode::Online
+    };
+    let publication = if options.public {
+        Publication::PublicAcknowledged
+    } else {
+        Publication::Protected
+    };
+    let command = command.as_deref().and_then(OsStr::to_str);
+    if !options.public_outputs.is_empty()
+        && (command != Some("run") || !options.public || options.snapshot.is_some())
+    {
+        return Err(Error::PublicOutputOptInRequired);
+    }
+    if options.refresh && (command != Some("status") || options.offline) {
+        return Err(Error::InvalidOption);
+    }
+    if options.output.is_some() && command != Some("fetch") {
+        return Err(Error::InvalidOption);
+    }
+    if options.timeout.is_some() && command != Some("wait") {
+        return Err(Error::InvalidOption);
+    }
+    if options.ack_run_scope && command != Some("cancel") {
+        return Err(Error::InvalidOption);
+    }
+    if options.detach || options.disposable || options.dispatch_id.is_some() {
+        if command != Some("run") || options.dry_run {
+            return Err(Error::InvalidOption);
+        }
+        return parse_dispatch(options, mode, tail);
+    }
+    if command == Some("init") {
+        return parse_init(options, mode, tail.is_none());
+    }
+    if options.open_pr || options.approve.is_some() || options.setup_status {
+        return Err(Error::InvalidOption);
+    }
+    let operation = match command {
+        Some(command @ ("status" | "wait" | "cancel" | "logs" | "fetch"))
+            if tail.is_none()
+                && !options.dry_run
+                && !options.public
+                && !options.prompt_stdin
+                && options.provider.is_none()
+                && options.repo.is_none()
+                && options.sha.is_none()
+                && options.snapshot.is_none() =>
+        {
+            let request_id = request_id.ok_or(Error::InvalidRequestId)?;
+            if options.offline && command != "status" {
+                return Err(Error::InvalidOption);
+            }
+            return match command {
+                "cancel" => Ok(Invocation::Cancel {
+                    request_id,
+                    #[cfg(unix)]
+                    ack_run_scope: options.ack_run_scope,
+                }),
+                "logs" => Ok(Invocation::Logs { request_id }),
+                "fetch" => {
+                    let output = options.output.ok_or(Error::OptionValueRequired)?;
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    {
+                        Ok(Invocation::Fetch { request_id, output })
+                    }
+                    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                    {
+                        let _ = output;
+                        Err(Error::Unavailable)
+                    }
+                }
+                "wait" => Ok(Invocation::Wait {
+                    request_id,
+                    #[cfg(unix)]
+                    timeout: std::time::Duration::from_secs(options.timeout.unwrap_or(300)),
+                }),
+                _ => Ok(Invocation::Status {
+                    request_id,
+                    mode: if options.refresh {
+                        crate::status::Mode::Refresh
+                    } else if options.offline {
+                        crate::status::Mode::Offline
+                    } else {
+                        crate::status::Mode::Online
+                    },
+                }),
+            };
+        }
+        Some("doctor")
+            if tail.is_none()
+                && !options.dry_run
+                && !options.public
+                && !options.prompt_stdin
+                && options.provider.is_none()
+                && options.snapshot.is_none() =>
+        {
+            if options.sha.is_some() && options.repo.is_none() {
+                return Err(Error::SourceDecisionRequired);
+            }
+            Operation::Doctor(options.repo.map(|repo| Target {
+                repo,
+                sha: options.sha,
+            }))
+        }
+        Some("run") if !options.dry_run => return Err(Error::Unavailable),
+        Some("run") if options.provider.is_none() && !options.prompt_stdin => Operation::Run {
+            repo: options.repo.ok_or(Error::SourceDecisionRequired)?,
+            sha: options.sha.ok_or(Error::FullCommitRequired)?,
+            argv: tail.and_then(Argv::new).ok_or(Error::CommandRequired)?,
+            publication,
+            snapshot: options.snapshot,
+            public_outputs: parse_public_outputs(options.public_outputs)?,
+        },
+        Some("agent") if options.snapshot.is_some() => return Err(Error::Unavailable),
+        Some("agent") if tail.is_none() => Operation::Agent {
+            provider: options.provider.ok_or(Error::ProviderRequired)?,
+            target: Target {
+                repo: options.repo.ok_or(Error::SourceDecisionRequired)?,
+                sha: options.sha,
+            },
+            publication,
+        },
+        _ => return Err(Error::InvalidOption),
+    };
+    Ok(Invocation::Inspect(Request { mode, operation }))
+}
+
+fn parse_dispatch(
+    options: Options,
+    mode: ReadMode,
+    tail: Option<Vec<OsString>>,
+) -> Result<Invocation, Error> {
+    if !(options.public && options.disposable && options.detach) {
+        return Err(Error::PublicDispatchOptInRequired);
+    }
+    if options.provider.is_some()
+        || options.snapshot.is_some()
+        || options.prompt_stdin
+        || options.open_pr
+        || options.approve.is_some()
+        || options.setup_status
+    {
+        return Err(Error::InvalidOption);
+    }
+    let repo = options.repo.ok_or(Error::SourceDecisionRequired)?;
+    let sha = options.sha.ok_or(Error::FullCommitRequired)?;
+    let argv = tail.and_then(Argv::new).ok_or(Error::CommandRequired)?;
+    let public_outputs = parse_public_outputs(options.public_outputs)?;
+    #[cfg(unix)]
+    return Ok(Invocation::Dispatch(public_run::Request {
+        repo,
+        sha,
+        argv,
+        id: options.dispatch_id,
+        mode,
+        public_outputs,
+    }));
+    #[cfg(not(unix))]
+    {
+        let _ = (repo, sha, argv, mode, public_outputs);
+        Err(Error::JournalUnsupported)
+    }
+}
+
+fn parse_public_outputs(paths: Vec<String>) -> Result<Option<PublicOutputs>, Error> {
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    PublicOutputs::new(paths)
+        .map(Some)
+        .map_err(|_| Error::InvalidPublicOutput)
+}
+
+fn parse_id(text: &str) -> Result<Id, Error> {
+    text.strip_prefix("req_")
+        .unwrap_or(text)
+        .parse()
+        .map_err(|_| Error::InvalidRequestId)
+}
+
+fn parse_init(options: Options, mode: ReadMode, no_tail: bool) -> Result<Invocation, Error> {
+    if !no_tail
+        || options.sha.is_some()
+        || options.provider.is_some()
+        || options.snapshot.is_some()
+        || options.public
+        || options.prompt_stdin
+        || ((options.open_pr || options.setup_status) && (options.offline || options.dry_run))
+        || (options.open_pr && options.setup_status)
+        || (options.approve.is_some() && !options.open_pr)
+    {
+        return Err(Error::InvalidOption);
+    }
+    Ok(Invocation::Init(init::Request {
+        repo: options.repo.ok_or(Error::SourceDecisionRequired)?,
+        mode,
+        intent: if let Some(approval) = options.approve {
+            if !init::valid_approval(&approval) {
+                return Err(Error::InvalidSetupApproval);
+            }
+            init::Intent::Approved(approval)
+        } else if options.setup_status {
+            init::Intent::Status
+        } else if options.open_pr {
+            init::Intent::OpenPullRequest
+        } else {
+            init::Intent::Preview
+        },
+    }))
+}
+
+fn repository(value: &str) -> Result<Repository, Error> {
+    Repository::parse(value).map_err(|error| match error {
+        RepositoryError::UnsupportedHost => Error::UnsupportedHost,
+        RepositoryError::InvalidName => Error::SourceDecisionRequired,
+    })
+}
+
+fn parse_snapshot(
+    mut args: impl Iterator<Item = OsString>,
+    mut offline: bool,
+) -> Result<Invocation, Error> {
+    let verb = args.next().ok_or(Error::InvalidOption)?;
+    let mut repo = None;
+    let mut from = None;
+    let mut selector = None;
+    while let Some(arg) = args.next() {
+        let text = arg.to_str().ok_or(Error::InvalidOption)?;
+        let (flag, inline) = text
+            .split_once('=')
+            .map_or((text, None), |(flag, value)| (flag, Some(value)));
+        match flag {
+            "--repo" => {
+                let value = inline_or_next(inline, &mut args)?;
+                repo = Some(once(repo, repository(&value)?)?);
+            }
+            "--from" => {
+                let value = if let Some(value) = inline {
+                    OsString::from(value)
+                } else {
+                    args.next()
+                        .filter(|value| !value.to_string_lossy().starts_with("--"))
+                        .ok_or(Error::OptionValueRequired)?
+                };
+                if value.is_empty() {
+                    return Err(Error::OptionValueRequired);
+                }
+                from = Some(once(from, PathBuf::from(value))?);
+            }
+            "--offline" => set_flag(&mut offline, inline)?,
+            _ if !text.starts_with('-') => selector = Some(once(selector, text.to_owned())?),
+            _ => return Err(Error::InvalidOption),
+        }
+    }
+    let operation = match (verb.to_str(), selector, from) {
+        (Some("create"), Some(name), Some(from)) => snapshot::Operation::Create {
+            name: Name::parse(&name)?,
+            from,
+        },
+        (Some("create"), Some(_), None) => return Err(Error::OptionValueRequired),
+        (Some("list"), None, None) => snapshot::Operation::List,
+        (Some("show"), Some(selector), None) => {
+            snapshot::Operation::Show(Selector::parse(&selector)?)
+        }
+        (Some("remove"), Some(name), None) => snapshot::Operation::Remove(Name::parse(&name)?),
+        _ => return Err(Error::InvalidOption),
+    };
+    Ok(Invocation::Snapshot { operation, repo })
+}
+
+fn inline_or_next(
+    inline: Option<&str>,
+    args: &mut impl Iterator<Item = OsString>,
+) -> Result<String, Error> {
+    match inline {
+        Some(value) => Ok(value.to_owned()),
+        None => args
+            .next()
+            .and_then(|value| value.into_string().ok())
+            .filter(|value| !value.starts_with("--"))
+            .ok_or(Error::OptionValueRequired),
+    }
+}
+
+fn once<T>(previous: Option<T>, value: T) -> Result<T, Error> {
+    if previous.is_some() {
+        Err(Error::DuplicateOption)
+    } else {
+        Ok(value)
+    }
+}
+
+fn set_flag(flag: &mut bool, inline: Option<&str>) -> Result<(), Error> {
+    if inline.is_some() {
+        return Err(Error::InvalidOption);
+    }
+    *flag = once(flag.then_some(true), true)?;
+    Ok(())
+}
