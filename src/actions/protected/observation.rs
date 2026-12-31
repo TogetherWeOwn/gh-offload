@@ -14,6 +14,13 @@ enum Attempt {
     BillingBlocked,
 }
 
+pub(super) fn bound_state(status: &Value) -> Result<&str> {
+    match status["state"].as_str() {
+        Some(state @ ("bound" | "running" | "succeeded" | "failed" | "cancelled")) => Ok(state),
+        _ => Err(BAD_BINDING),
+    }
+}
+
 pub(super) fn status(
     saved: &Saved,
     run: u64,
@@ -48,9 +55,9 @@ fn report(
     // Completion may have reached storage during the GitHub reads.
     let latest = refresh()?;
     saved.verify(&latest, run)?;
-    let state = latest["state"].as_str().ok_or(BAD_BINDING)?;
+    let state = bound_state(&latest)?;
     record["state"] = json!(state);
-    if matches!(state, "succeeded" | "failed") {
+    if matches!(state, "succeeded" | "failed" | "cancelled") {
         return Ok("observed");
     }
     if state == "bound" && attempt == Some(Attempt::BillingBlocked) {
@@ -213,6 +220,26 @@ mod tests {
     }
 
     #[test]
+    fn rejects_unrecognized_worker_state_before_copying_it_to_the_record() {
+        let saved = saved();
+        let mut bound = json!(saved.identity);
+        bound["run_id"] = json!("9");
+        bound["run_attempt"] = json!("1");
+        for bad in [json!("private detail"), json!("pending"), Value::Null] {
+            let value = json!({"state":bad,"bound":bound});
+            assert_eq!(bound_state(&value), Err(BAD_BINDING));
+            let mut record = json!({"state":"running"});
+            assert_eq!(
+                report(Some(Attempt::Finished), &saved, 9, &mut record, || Ok(
+                    value
+                )),
+                Err(BAD_BINDING)
+            );
+            assert_eq!(record, json!({"state":"running"}));
+        }
+    }
+
+    #[test]
     fn late_completion_takes_precedence_and_no_diagnostic_escapes() {
         let saved = saved();
         let mut bound = json!(saved.identity);
@@ -221,6 +248,7 @@ mod tests {
         for (state, expected) in [
             ("bound", Err("github_billing_blocked")),
             ("running", Err("private_result_missing")),
+            ("cancelled", Ok("observed")),
             ("failed", Ok("observed")),
             ("succeeded", Ok("observed")),
         ] {

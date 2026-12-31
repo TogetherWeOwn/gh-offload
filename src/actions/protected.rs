@@ -163,7 +163,7 @@ fn perform(
     }
     let status = remote.get(&saved.worker)?;
     saved.verify(&status, run)?;
-    let state = status["state"].as_str().ok_or(BAD_BINDING)?;
+    let state = observation::bound_state(&status)?;
     record["state"] = json!(state);
     match command {
         Command::Status(_) if matches!(state, "bound" | "running") => {
