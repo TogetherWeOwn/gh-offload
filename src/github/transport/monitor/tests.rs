@@ -440,7 +440,8 @@ fn resetless_exhaustion_expires_without_inheriting_a_later_reset() {
                 fresh.merge(Some(active), 101),
             ] {
                 assert_eq!(combined.remaining, fresh.remaining);
-                assert_eq!(combined.reset_at, fresh.reset_at);
+                // An existing live primary window remains valid across the stop.
+                assert_eq!(combined.reset_at, fresh.reset_at.or(active.reset_at));
                 assert_eq!(combined.retry_at, None);
             }
         }
@@ -559,4 +560,113 @@ fn secondary_cooldown_does_not_discard_a_partial_primary_budget() {
             }
         }
     }
+}
+
+#[test]
+fn periodic_decision_combines_split_window_headers_before_reading() {
+    use std::num::NonZeroU64;
+    for left in [64, 65] {
+        for case in [
+            "sibling-reset",
+            "same-reader-reset",
+            "sibling-count",
+            "lost-write-and-throttle",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let shared = fixture(dir.path());
+            let lock = shared.lock("quota.lock").unwrap();
+            shared
+                .save(
+                    "feed.json",
+                    &json!({
+                        "events":[],"refresh_at":now()+60,"unavailable":false
+                    }),
+                )
+                .unwrap();
+            let monitor = Monitor {
+                active: true,
+                shared: Some(shared),
+                ..Monitor::default()
+            };
+            let shared = monitor.shared.as_ref().unwrap();
+            let mut count = HeaderMap::new();
+            count.insert("x-ratelimit-remaining", left.to_string().parse().unwrap());
+            let mut reset = HeaderMap::new();
+            reset.insert(
+                "x-ratelimit-reset",
+                (now() + 600).to_string().parse().unwrap(),
+            );
+            let cached = Quota {
+                remaining: Some(100),
+                reset_at: Some(now() + 600),
+                ..Default::default()
+            };
+            match case {
+                "sibling-reset" => {
+                    lock.lock().unwrap();
+                    monitor.observe(StatusCode::OK, &count, false);
+                    lock.unlock().unwrap();
+                    shared.record(cached).unwrap();
+                }
+                "same-reader-reset" => {
+                    monitor.observe(StatusCode::OK, &count, false);
+                    monitor.observe(StatusCode::OK, &reset, false);
+                }
+                "sibling-count" => {
+                    shared
+                        .record(Quota::sample(StatusCode::OK, &count, now()).unwrap())
+                        .unwrap();
+                    monitor.observe(StatusCode::OK, &reset, false);
+                }
+                _ => {
+                    shared.record(cached).unwrap();
+                    lock.lock().unwrap();
+                    monitor.observe(StatusCode::OK, &count, false);
+                    let mut exhausted = HeaderMap::new();
+                    exhausted.insert("x-ratelimit-remaining", "0".parse().unwrap());
+                    exhausted.insert("retry-after", "1".parse().unwrap());
+                    monitor.observe(StatusCode::TOO_MANY_REQUESTS, &exhausted, false);
+                    let mut expired = monitor.quota().unwrap();
+                    expired.retry_at = Some(now() - 1);
+                    monitor.quota.set(Some(expired));
+                    monitor.observe(StatusCode::OK, &HeaderMap::new(), false);
+                }
+            }
+            let clock = Timer {
+                instant: Cell::new(Instant::now()),
+                interrupt_after: None,
+            };
+            let timing = Timing::new(&clock, Duration::from_secs(330));
+            let result = monitor.wait_for_hint(
+                NonZeroU64::new(11).unwrap(),
+                NonZeroU64::new(421).unwrap(),
+                &timing,
+            );
+            assert_eq!(
+                result,
+                if left == 64 {
+                    Err(ReadIssue::WaitTimedOut)
+                } else {
+                    Ok(())
+                },
+                "{case}"
+            );
+            assert_eq!(monitor.quota().unwrap().remaining, Some(left));
+        }
+    }
+}
+
+#[test]
+fn unpaired_headers_expire_without_permanently_blocking_new_requests() {
+    let mut count = HeaderMap::new();
+    count.insert("x-ratelimit-remaining", "2".parse().unwrap());
+    let partial = Quota::sample(StatusCode::OK, &count, 1).unwrap();
+    let reset = Quota {
+        reset_at: Some(500),
+        remaining: Some(100),
+        ..Default::default()
+    };
+    assert_eq!(reset.merge(Some(partial), 300).remaining, Some(2));
+    assert_eq!(reset.merge(Some(partial), 301).remaining, Some(100));
+    assert_eq!(partial.merge(None, 301).remaining, None);
 }

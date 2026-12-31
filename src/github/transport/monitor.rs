@@ -129,11 +129,14 @@ impl Monitor {
     }
 
     fn refresh_quota(&self) {
-        if let Some(shared) = &self.shared {
-            // The cache is advisory. Retain the process' own cooldown if it is unavailable.
-            if let Ok(Some(recent)) = shared.load::<Option<Quota>>("quota.json") {
-                self.quota.set(Some(recent.merge(self.quota.get(), now())));
-            }
+        let recent = self
+            .shared
+            .as_ref()
+            .and_then(|shared| shared.load::<Option<Quota>>("quota.json").ok().flatten());
+        // Both readers and writers use the same merge rules. Even with a
+        // busy writer or an unavailable cache, retain local observations.
+        if let Some(sample) = recent.or(self.quota.get()) {
+            self.quota.set(Some(sample.merge(self.quota.get(), now())));
         }
     }
 

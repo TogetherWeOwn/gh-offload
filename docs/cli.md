@@ -87,7 +87,7 @@ Upgrade clients first. Each row of [the compatibility list](../scripts/codex-wor
 
 ### GitHub API capacity for Codex
 
-The Rust CLI reports GitHub's last known quota in `github_quota` when headers are available. `limit` and `remaining` count requests. `resource` names the budget. `reset_at` and `retry_at` are Unix seconds. Missing values are null. On a throttle, check `error.retry_after_seconds` before reconnecting. These fields describe GitHub API calls, separate from the model provider's usage.
+The Rust CLI reports GitHub's last known quota in `github_quota` when headers are available. `limit` and `remaining` count requests. `resource` names the budget. `reset_at` and `retry_at` are Unix seconds. Missing values are null. A positive count without a reset can be combined with a later reset from a sibling process. Until then, `partial_until` gives the local expiry of the partial reading in Unix seconds. On a throttle, check `error.retry_after_seconds` before reconnecting. These fields describe GitHub API calls, separate from the model provider's usage.
 
 For a secondary limit without server timing guidance, waiters back off for at least one minute. Repeated secondary limits increase the delay exponentially, with at most three retries per invocation.
 

@@ -116,17 +116,8 @@ impl Shared {
 
 impl Monitor {
     fn reserved(&self, time: u64) -> bool {
+        self.refresh_quota();
         self.quota().is_some_and(|q| q.preserve_dispatches(time))
-            || self
-                .shared
-                .as_ref()
-                .and_then(|shared| {
-                    shared
-                        .load::<Option<super::Quota>>("quota.json")
-                        .ok()
-                        .flatten()
-                })
-                .is_some_and(|q| q.preserve_dispatches(time))
     }
 
     // Only the periodic read and its retries use the reserve. Once GitHub
