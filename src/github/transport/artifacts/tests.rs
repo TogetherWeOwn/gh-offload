@@ -227,6 +227,21 @@ fn https_returns_backoff_and_consumes_only_one_download_location() {
         })
     );
     let zip = archive(&[("result.json", RESULT)]);
+    for (delay, seconds) in [("90", 90), ("invalid", 60)] {
+        assert_eq!(
+            read_fixture(
+                vec![
+                    listing(1, 1, vec![metadata(&zip)]),
+                    redirect().with("Retry-After", delay),
+                ],
+                vec![],
+            )
+            .err(),
+            Some(ArtifactError::RateLimited {
+                retry_after: Duration::from_secs(seconds),
+            }),
+        );
+    }
     for (status, error) in [
         (
             429,

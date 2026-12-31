@@ -393,7 +393,7 @@ fn quota_exhaustion_takes_precedence_over_a_preflight_http_error() {
 
 #[test]
 fn retry_after_on_a_receipt_request_holds_new_jobs() {
-    for fail_listing in [true, false] {
+    for (fail_listing, status) in [(true, 503), (false, 503), (false, 302)] {
         let ([listing, download], _) = verified_wait::transfer(&verified_wait::receipt(
             json!({"state":"exited","exit_code":0}),
         ));
@@ -420,7 +420,11 @@ fn retry_after_on_a_receipt_request_holds_new_jobs() {
                     ),
                     p if p == listing.path || p == download.path => {
                         stopped.store(true, Ordering::Release);
-                        ApiReply::Http(503, "Retry-After: 60\r\n".into(), vec![])
+                        let mut headers = "Retry-After: 60\r\n".to_string();
+                        if status == 302 {
+                            headers.push_str(&download.headers);
+                        }
+                        ApiReply::Http(status, headers, vec![])
                     }
                     _ => metadata(path, true),
                 }

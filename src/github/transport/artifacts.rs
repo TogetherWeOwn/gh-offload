@@ -184,7 +184,10 @@ fn single_header(
 fn check_status(response: &Response<Body>, expected: StatusCode) -> Result<(), ArtifactError> {
     let status = response.status();
     let headers = response.headers();
-    if status == expected {
+    // Retry-After on a valid redirect applies before following Location.
+    // A final unit of API quota alone still permits the separate storage read.
+    if status == expected && !(status.is_redirection() && headers.contains_key(header::RETRY_AFTER))
+    {
         return Ok(());
     }
     if super::backoff_requested(status, headers) {
