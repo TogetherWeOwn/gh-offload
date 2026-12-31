@@ -11,7 +11,7 @@ pub const WORKFLOW_PATH: &str = ".github/workflows/gh-offload.yml";
 
 const TEMPLATE: &str = include_str!("../../templates/actions/gh-offload.yml");
 const EMPTY_POLICY: &str = "          GH_OFFLOAD_POLICY: >-\n            {}";
-const MAX_REQUEST_BYTES: usize = 8192;
+pub(super) const MAX_REQUEST_BYTES: usize = 8192;
 const MAX_ARG_BYTES: usize = 4096;
 const MAX_ARGS: usize = 64;
 pub(super) const MAX_VALIDITY_SECONDS: u64 = 900;
@@ -190,14 +190,7 @@ impl WorkflowPolicy {
         {
             return Err(WorkflowError::Deadline);
         }
-        if !(1..=MAX_ARGS).contains(&request.argv.len())
-            || request.argv[0].is_empty()
-            || request.argv[0].starts_with('-')
-            || request
-                .argv
-                .iter()
-                .any(|arg| arg.len() > MAX_ARG_BYTES || arg.contains('\0'))
-        {
+        if !valid_argv(request.argv) {
             return Err(WorkflowError::Argv);
         }
         let marker = request.id.to_string();
@@ -227,6 +220,15 @@ impl WorkflowPolicy {
             },
         })
     }
+}
+
+pub(super) fn valid_argv(argv: &[String]) -> bool {
+    (1..=MAX_ARGS).contains(&argv.len())
+        && !argv[0].is_empty()
+        && !argv[0].starts_with('-')
+        && argv
+            .iter()
+            .all(|arg| arg.len() <= MAX_ARG_BYTES && !arg.contains('\0'))
 }
 
 pub(crate) fn valid_branch(branch: &str) -> bool {

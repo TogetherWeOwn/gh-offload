@@ -145,7 +145,7 @@ impl Error {
                 "Public dispatch requires --public, --disposable, and --detach."
             }
             Self::PublicOutputOptInRequired => {
-                "--public-output requires a public run or public dry run without a snapshot."
+                "--public-output requires a public run or a public preview without a snapshot."
             }
             Self::InvalidPublicOutput => {
                 "Choose up to eight distinct relative file paths, each at most 240 bytes. Use letters, digits, underscores, hyphens, and dots within non-hidden path segments."
@@ -580,6 +580,12 @@ impl Record {
         let mut record = Self::new("snapshot", Outcome::Snapshot).with_snapshot(report);
         record.backend = "local";
         record
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn with_snapshot_digest(mut self, digest: Option<&snapshot::Digest>) -> Self {
+        self.snapshot_digest = digest.cloned();
+        self
     }
 
     fn with_snapshot(mut self, report: snapshot::Report) -> Self {
@@ -1308,6 +1314,8 @@ fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
     }
     if let Some(snapshot) = &record.snapshot {
         snapshot.terminal(out)?;
+    } else if let Some(digest) = &record.snapshot_digest {
+        writeln!(out, "Snapshot {digest}")?;
     }
     if let Some(error) = &record.error {
         writeln!(out, "{}", error.message)?;

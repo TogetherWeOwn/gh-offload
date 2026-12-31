@@ -27,6 +27,7 @@ Usage
   gh-offload run --dry-run --repo OWNER/PROJECT --sha FULL_COMMIT [--public]
     [--public-output RELATIVE_FILE]... [--snapshot NAME|sha256:DIGEST] -- PROGRAM [ARG...]
   gh-offload run --public --disposable --detach --repo OWNER/PROJECT --sha FULL_COMMIT
+    [--snapshot NAME|sha256:DIGEST --approve-snapshot sha256:DIGEST]
     [--public-output RELATIVE_FILE]... [--github-app-installation] [--request-id REQUEST_ID] -- PROGRAM [ARG...]  (Unix)
   gh-offload snapshot create NAME --from FILE [--repo OWNER/PROJECT]
   gh-offload snapshot list [--repo OWNER/PROJECT]
@@ -52,6 +53,7 @@ Options
   --json             Write one versioned result
   --jsonl            Write a result event and any wait progress
   --public           Approve publication of the command, arguments, and all task output
+  --approve-snapshot Approve publication and execution of this exact resolved recipe
   --public-output    Publish one exact checkout file's name and contents. Repeat up to 8 times.
   --disposable       Confirm the task needs no secrets, lasting changes, or private recovery
   --detach           Return the submission state without waiting for the task
@@ -145,6 +147,7 @@ struct Options {
     sha: Option<CommitSha>,
     provider: Option<Provider>,
     snapshot: Option<Selector>,
+    approve_snapshot: Option<snapshot::Digest>,
     offline: bool,
     refresh: bool,
     dry_run: bool,
@@ -281,6 +284,12 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
                 let value = inline_or_next(inline, &mut args)?;
                 options.snapshot = Some(once(options.snapshot, Selector::parse(&value)?)?);
             }
+            "--approve-snapshot" => {
+                let value = inline_or_next(inline, &mut args)?;
+                let digest = snapshot::Digest::parse(&value)
+                    .ok_or(snapshot::Error::InvalidSnapshotDigest)?;
+                options.approve_snapshot = Some(once(options.approve_snapshot, digest)?);
+            }
             "--from-checkpoint" => return Err(Error::Unavailable),
             "doctor" | "init" | "run" | "agent" | "status" | "wait" | "cancel" | "logs"
             | "fetch"
@@ -314,8 +323,15 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
         Publication::Protected
     };
     let command = command.as_deref().and_then(OsStr::to_str);
+    if options.approve_snapshot.is_some()
+        && (command != Some("run") || options.snapshot.is_none() || !options.detach)
+    {
+        return Err(Error::InvalidOption);
+    }
     if !options.public_outputs.is_empty()
-        && (command != Some("run") || !options.public || options.snapshot.is_some())
+        && (command != Some("run")
+            || !options.public
+            || (options.snapshot.is_some() && !options.detach))
     {
         return Err(Error::PublicOutputOptInRequired);
     }
@@ -604,7 +620,6 @@ fn parse_dispatch(
         return Err(Error::PublicDispatchOptInRequired);
     }
     if options.provider.is_some()
-        || options.snapshot.is_some()
         || options.prompt_stdin
         || options.open_pr
         || options.approve.is_some()
@@ -616,6 +631,15 @@ fn parse_dispatch(
     let sha = options.sha.ok_or(Error::FullCommitRequired)?;
     let argv = tail.and_then(Argv::new).ok_or(Error::CommandRequired)?;
     let public_outputs = parse_public_outputs(options.public_outputs)?;
+    let snapshot = match options.snapshot {
+        Some(selector) => Some((
+            selector,
+            options
+                .approve_snapshot
+                .ok_or(snapshot::Error::SnapshotApprovalRequired)?,
+        )),
+        None => None,
+    };
     #[cfg(unix)]
     return Ok(Invocation::Dispatch(public_run::Request {
         repo,
@@ -624,11 +648,12 @@ fn parse_dispatch(
         id: options.dispatch_id,
         mode,
         public_outputs,
+        snapshot,
         github_app: options.github_app,
     }));
     #[cfg(not(unix))]
     {
-        let _ = (repo, sha, argv, mode, public_outputs);
+        let _ = (repo, sha, argv, mode, public_outputs, snapshot);
         Err(Error::JournalUnsupported)
     }
 }

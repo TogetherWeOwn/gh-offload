@@ -59,7 +59,8 @@ fn refresh(request_id: Id, journal: &Journal, claim: &ClaimRecord) -> Record {
             Some(claim.repository().1.to_string()),
             error,
             None,
-        ),
+        )
+        .with_snapshot_digest(claim.snapshot_digest()),
     }
 }
 
@@ -88,8 +89,10 @@ pub(crate) fn resolve(
         }
     });
     let (_, repo_id) = claim.repository();
-    let error =
-        |code, reason| Record::status_error(request_id, Some(repo_id.to_string()), code, reason);
+    let error = |code, reason| {
+        Record::status_error(request_id, Some(repo_id.to_string()), code, reason)
+            .with_snapshot_digest(claim.snapshot_digest())
+    };
     match result {
         Ok(Resolution::Bound(binding)) => bound(request_id, claim, binding),
         Ok(Resolution::Uncertain(reason)) => error(Error::SubmissionUncertain, Some(reason)),
@@ -113,6 +116,7 @@ pub(crate) fn bound(request_id: Id, claim: &ClaimRecord, binding: RunBinding) ->
             ),
         },
     )
+    .with_snapshot_digest(claim.snapshot_digest())
 }
 
 #[cfg(unix)]

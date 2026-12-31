@@ -20,7 +20,7 @@ Run the installed command from any directory. The explicit repository and full S
 
 Anonymous GitHub reads cover public repositories. Use an explicitly approved GitHub token for private metadata. [Read the CLI reference](docs/cli.md).
 
-Use `snapshot create` to save a local setup. Select an alias or exact digest with `run --dry-run --snapshot`. [Read the local snapshot reference](docs/snapshots.md).
+Use `snapshot create` to save a local setup. Select an alias or exact digest with `run --dry-run --snapshot`. For disposable public checks, review the native recipe and pass its exact digest with `--approve-snapshot`. [Read the snapshot reference](docs/snapshots.md).
 
 On Unix, use `run --public --disposable --detach` to submit an approved public check and `status REQUEST_ID` to look it up. Once you have a saved binding, use `wait REQUEST_ID` to follow that GitHub Actions attempt. The task result stays unknown. [Wait for a saved run attempt](docs/cli.md#wait-for-a-saved-run-attempt).
 
