@@ -251,7 +251,7 @@ def checkout(work, env, sha):
     )
 
 
-def run_task(job, task, work, env):
+def run_task(job, task, work, env, saves):
     try:
         child = subprocess.Popen(
             task["argv"],
@@ -293,6 +293,7 @@ def run_task(job, task, work, env):
             for name in ("stdout", "stderr"):
                 decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
                 streams.register(getattr(child, name), selectors.EVENT_READ, (name, decoder))
+
             def emit(key, block):
                 nonlocal seq
                 name, decoder = key.data
@@ -301,7 +302,9 @@ def run_task(job, task, work, env):
                     seq += 1
                     job.put(f"events/{seq}", {"stream": name, "data": text})
 
-            while streams.get_map():
+            while streams.get_map() or child.poll() is None:
+                if drain_until is None and child.poll() is None:
+                    saves.tick()
                 if drain_until is not None and time.monotonic() >= drain_until:
                     # Freeze both pipes before any more network I/O. A detached
                     # writer could otherwise refill them during every upload.
@@ -359,6 +362,85 @@ def changes(work, env, sha):
             diff.kill()
 
 
+def selected_bytes(root, path, remaining):
+    with regular_file(root, path) as file:
+        info = os.fstat(file.fileno())
+        require(info.st_size <= remaining)
+        data = file.read(info.st_size + 1)
+        require(
+            len(data) == info.st_size
+            and os.fstat(file.fileno()).st_ctime_ns == info.st_ctime_ns
+        )
+        return data
+
+
+class Checkpoints:
+    """Save tracked edits and declared outputs to the current job's private store."""
+
+    def __init__(self, job, task, root, work, env):
+        self.job = job
+        self.task = task
+        self.root = root
+        self.work = work
+        self.env = env
+        self.sent = set()
+        self.remaining = MAX_RECOVERY
+        self.generation = 0
+        self.next_save = 0
+
+    def capture(self):
+        require(os.path.samestat(os.fstat(self.root), os.stat(self.work, follow_symlinks=False)))
+        patch = changes(self.work, self.env, self.task["sha"])
+        files = [("changes.patch", "changes.patch", patch)]
+        remaining = MAX_RECOVERY - len(patch)
+        for index, path in enumerate(self.task["outputs"], 1):
+            try:
+                data = selected_bytes(self.root, path, remaining)
+            except (ValueError, OSError):
+                continue
+            files.append((f"file-{index}", path, data))
+            remaining -= len(data)
+        return files
+
+    def tick(self):
+        if time.monotonic() < self.next_save:
+            return
+        self.next_save = time.monotonic() + 60
+        self.generation += 1
+        require(self.generation <= 16)
+        captured_at = int(time.time())
+        try:
+            files = self.capture()
+            # Do not publish a generation if the observed bytes changed during capture.
+            require(files == self.capture())
+        except (ValueError, OSError):
+            if self.generation == 1:
+                raise
+            return
+        manifest = {
+            "version": 1,
+            "request_id": self.job.request_id,
+            "sha": self.task["sha"],
+            "generation": self.generation,
+            "captured_at": captured_at,
+            "files": [],
+        }
+        for name, path, data in files:
+            digest = hashlib.sha256(data).hexdigest()
+            if digest not in self.sent:
+                require(len(data) <= self.remaining)
+                self.job.put("outputs/blob-" + digest, data)
+                self.remaining -= len(data)
+                self.sent.add(digest)
+            manifest["files"].append(
+                {"name": name, "path": path, "size": len(data), "sha256": digest}
+            )
+        body = encode(manifest)
+        require(len(body) <= 16 * 1024)
+        checksum = hashlib.sha256(body).hexdigest()
+        self.job.put(f"outputs/save-{self.generation:02}-{checksum}", body)
+
+
 def collect(job, task, result, root, work, env):
     kind, code = result
     files = []
@@ -383,14 +465,7 @@ def collect(job, task, result, root, work, env):
     remaining = MAX_RECOVERY - len(patch)
     for index, path in enumerate(task["outputs"], 1):
         try:
-            with regular_file(root, path) as file:
-                info = os.fstat(file.fileno())
-                require(info.st_size <= remaining)
-                data = file.read(info.st_size + 1)
-                require(
-                    len(data) == info.st_size
-                    and os.fstat(file.fileno()).st_ctime_ns == info.st_ctime_ns
-                )
+            data = selected_bytes(root, path, remaining)
         except (ValueError, OSError):
             code = code or 74
             continue
@@ -442,7 +517,9 @@ def main():
         except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError):
             job.complete(78)
             return 78
-        result = run_task(job, task, work, env)
+        saves = Checkpoints(job, task, root, work, env)
+        saves.tick()
+        result = run_task(job, task, work, env, saves)
         return collect(job, task, result, root, work, env)
 
 
