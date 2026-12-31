@@ -93,6 +93,8 @@ For a secondary limit without server timing guidance, waiters back off for at le
 
 An attached submission can wait up to five minutes to restart the read-only preflight. Detached submissions return a refusal immediately if the known budget is too low. The client never automatically retries a dispatch POST. Keep the original request ID if submission is uncertain. Attached jobs and `wait` resume throttled GitHub reads when the delay fits the remaining local wait time. A longer delay, Ctrl-C or a timeout leaves the remote job alone. Reconnect with the original ID.
 
+If artifact storage throttles a download, the CLI stops and reports the longer of the storage and GitHub API delays in `error.retry_after_seconds`. Wait that long, then run `gh-offload fetch <request-id>` with the original ID. Other jobs can still use the available GitHub API quota.
+
 For multiple T3 Code threads on one machine, configure the [optional Rust completion monitor](../services/monitor/README.md). Use one private data directory for processes sharing a GitHub installation budget. With the monitor, prefer `wait` over loops of `status` calls. An event triggers another GitHub check. It cannot certify a result. The shell helper does its own polling.
 
 ### When Codex hits a limit

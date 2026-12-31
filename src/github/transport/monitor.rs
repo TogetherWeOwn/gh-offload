@@ -24,6 +24,7 @@ pub(crate) struct Monitor {
     follow_up: Cell<bool>,
     periodic: Cell<bool>,
     secondary_limits: Cell<u8>,
+    storage_delay: Cell<Option<u64>>,
     shared: Option<Shared>,
     quota: Cell<Option<Quota>>,
 }
@@ -159,6 +160,18 @@ impl Monitor {
         self.quota()
             .map(|q| q.delay(now(), dispatch))
             .filter(|n| *n > 0)
+    }
+
+    // The redirected download uses a different host and budget. Keep its
+    // cooldown local to this result, outside the shared GitHub quota.
+    pub(super) fn note_storage_limit(&self, delay: Duration) {
+        if self.active {
+            self.storage_delay.set(Some(delay.as_secs().max(1)));
+        }
+    }
+
+    pub(crate) fn storage_delay(&self) -> Option<u64> {
+        self.storage_delay.get()
     }
 
     pub(crate) fn retry(

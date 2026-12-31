@@ -253,6 +253,67 @@ fn assert_unverified(result: &Value, conclusion: &str, code: &str) {
     }
 }
 
+fn artifact_listing(job: &str, kind: Archive) -> ApiReply {
+    let zip = archive(job, kind);
+    ApiReply::json(json!({"total_count":1,"artifacts":[{
+        "id":732,"name":format!("codex-result-{job}"),"expired":false,
+        "expires_at":"2099-01-01T00:00:00Z","size_in_bytes":zip.len(),
+        "digest":format!("sha256:{}", crate::actions::artifacts::sha256_hex(&Sha256::digest(&zip))),
+        "workflow_run":{"id":421,"repository_id":11,"head_repository_id":11,"head_sha":SHA}
+    }]}))
+}
+
+#[test]
+fn storage_limit_stops_collection_and_reports_the_longer_cooldown() {
+    for (remaining, seconds) in [(100, 2), (0, 2), (0, 600)] {
+        let job = Mutex::new(String::new());
+        loopback_with_post(
+            POST,
+            || true,
+            |_, path, count, body| match path {
+                POST => {
+                    assert_eq!(count, 1);
+                    *job.lock().unwrap() = body["inputs"]["job_id"].as_str().unwrap().to_owned();
+                    crate::actions::public_run::tests::ack(421)
+                }
+                RUN_URL => ApiReply::json(workflow_run(&job.lock().unwrap(), 421, "completed")),
+                ARTIFACTS => artifact_listing(&job.lock().unwrap(), Archive::Valid),
+                "/repos/example/checks/actions/artifacts/732/zip" => {
+                    let reset = time::OffsetDateTime::now_utc().unix_timestamp() + seconds;
+                    ApiReply::Http(
+                        302,
+                        format!(
+                            "Location: https://{}{STORAGE}\r\nX-RateLimit-Remaining: {remaining}\r\nX-RateLimit-Reset: {reset}\r\n",
+                            fixture::STORAGE_HOST
+                        ),
+                        vec![],
+                    )
+                }
+                _ => ready(path),
+            },
+            |endpoint| {
+                serve_download(
+                    || Reply::new(STORAGE, 429, "Retry-After: 120\r\n", vec![]),
+                    |storage| {
+                        let args = [BASE, &["--json", "--", "test"]].concat();
+                        let result: Value =
+                            serde_json::from_str(&cli(endpoint, Some(storage), &args, 3)).unwrap();
+                        assert_eq!(result["outcome"], "unknown");
+                        assert_eq!(result["request_id"], *job.lock().unwrap());
+                        let delay = result["error"]["retry_after_seconds"].as_u64().unwrap();
+                        if seconds > 120 {
+                            assert!(delay > 590 && delay <= 601);
+                        } else {
+                            assert_eq!(delay, 120);
+                        }
+                        assert!(result["next_action"].as_str().unwrap().contains("fetch"));
+                    },
+                )
+            },
+        );
+    }
+}
+
 #[test]
 fn attached_and_detached_runs_verify_the_archive_before_returning_codex_exit() {
     for (attached, kind, conclusion) in [
@@ -289,16 +350,7 @@ fn attached_and_detached_runs_verify_the_archive_before_returning_codex_exit() {
                 }
                 LIST => listing(vec![completed()]),
                 RUN_URL => ApiReply::json(completed()),
-                ARTIFACTS => {
-                    let job = job.lock().unwrap();
-                    let zip = archive(&job, kind);
-                    ApiReply::json(json!({"total_count":1,"artifacts":[{
-                        "id":732,"name":format!("codex-result-{job}"),"expired":false,
-                        "expires_at":"2099-01-01T00:00:00Z","size_in_bytes":zip.len(),
-                        "digest":format!("sha256:{}", crate::actions::artifacts::sha256_hex(&Sha256::digest(&zip))),
-                        "workflow_run":{"id":421,"repository_id":11,"head_repository_id":11,"head_sha":SHA}
-                    }]}))
-                }
+                ARTIFACTS => artifact_listing(&job.lock().unwrap(), kind),
                 "/repos/example/checks/actions/artifacts/732/zip" => ApiReply::Http(
                     302,
                     format!("Location: https://{}{STORAGE}\r\n", fixture::STORAGE_HOST),

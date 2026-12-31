@@ -1043,8 +1043,15 @@ impl Record {
             && (error.reason == Some(ReadIssue::RateLimited)
                 || matches!(error.code, Error::Fetch(FetchFailure::OutputRateLimited)))
         {
-            error.retry_after_seconds = monitor.delay(self.phase == "dispatch");
-            if self.phase == "dispatch" && matches!(error.code, Error::AgentPreflight) {
+            error.retry_after_seconds = monitor
+                .delay(self.phase == "dispatch")
+                .max(monitor.storage_delay());
+            if monitor.storage_delay().is_some() {
+                error.message = "Artifact storage paused this download.";
+                self.next_action = Some(
+                    "Wait for the reported delay, then fetch with the original request ID.".into(),
+                );
+            } else if self.phase == "dispatch" && matches!(error.code, Error::AgentPreflight) {
                 error.message = "GitHub API capacity is temporarily unavailable.";
                 self.next_action =
                     Some("Wait for GitHub quota before starting a new dispatch.".into());

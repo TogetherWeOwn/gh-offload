@@ -494,7 +494,10 @@ impl Saved {
             }
             if let Ok(Some(terminal)) = terminal {
                 let result = self.collect(http, run, &sha, action, timing);
-                if matches!(result, Err(Failure::OutputRateLimited)) && waiting {
+                if matches!(result, Err(Failure::OutputRateLimited))
+                    && waiting
+                    && http.monitor.storage_delay().is_none()
+                {
                     match http.resume_after_limit(timing, false) {
                         Ok(true) => {
                             record = Some(current);

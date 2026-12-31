@@ -96,7 +96,12 @@ impl<'a> ArtifactTransport<'a> {
         let mut response = request
             .call()
             .map_err(|_| ArtifactError::TransportFailure)?;
-        check_status(&response, StatusCode::OK)?;
+        let status = check_status(&response, StatusCode::OK);
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Err(ArtifactError::RateLimited { retry_after }) = &status {
+            self.api.monitor.note_storage_limit(*retry_after);
+        }
+        status?;
         if single_header(response.headers(), header::CONTENT_ENCODING)?
             .is_some_and(|encoding| !encoding.eq_ignore_ascii_case("identity"))
         {
