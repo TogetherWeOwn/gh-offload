@@ -258,17 +258,20 @@ fn exhausted(headers: &HeaderMap) -> bool {
         .any(|value| value == "0")
 }
 
+fn backoff_requested(status: StatusCode, headers: &HeaderMap) -> bool {
+    status == StatusCode::TOO_MANY_REQUESTS
+        || exhausted(headers)
+        || headers.contains_key("retry-after")
+}
+
 fn check_status(status: StatusCode, headers: &HeaderMap) -> Result<(), ReadIssue> {
     match status.as_u16() {
         200 => Ok(()),
-        _ if exhausted(headers) || headers.contains_key("retry-after") => {
-            Err(ReadIssue::RateLimited)
-        }
+        _ if backoff_requested(status, headers) => Err(ReadIssue::RateLimited),
         300..=399 => Err(ReadIssue::Redirected),
         401 => Err(ReadIssue::AuthenticationRequired),
         403 => Err(ReadIssue::Forbidden),
         404 => Err(ReadIssue::MissingOrInaccessible),
-        429 => Err(ReadIssue::RateLimited),
         _ => Err(ReadIssue::UnexpectedStatus),
     }
 }

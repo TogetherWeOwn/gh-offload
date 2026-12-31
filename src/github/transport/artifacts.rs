@@ -187,13 +187,14 @@ fn check_status(response: &Response<Body>, expected: StatusCode) -> Result<(), A
     if status == expected {
         return Ok(());
     }
+    if super::backoff_requested(status, headers) {
+        return Err(limit_error(headers));
+    }
     Err(match status.as_u16() {
         401 => ArtifactError::AuthenticationRequired,
-        403 if exhausted(headers) || headers.contains_key("retry-after") => limit_error(headers),
         403 => ArtifactError::Forbidden,
         404 => ArtifactError::Missing,
         410 => ArtifactError::Expired,
-        429 => limit_error(headers),
         other => ArtifactError::UnexpectedStatus(other),
     })
 }

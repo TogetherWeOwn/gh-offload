@@ -390,3 +390,50 @@ fn quota_exhaustion_takes_precedence_over_a_preflight_http_error() {
         );
     }
 }
+
+#[test]
+fn retry_after_on_a_receipt_request_holds_new_jobs() {
+    for fail_listing in [true, false] {
+        let ([listing, download], _) = verified_wait::transfer(&verified_wait::receipt(
+            json!({"state":"exited","exit_code":0}),
+        ));
+        let stopped = AtomicBool::new(false);
+        server(
+            |_, path, count, _| {
+                assert!(
+                    !stopped.load(Ordering::Acquire),
+                    "unexpected request: {path}"
+                );
+                match path {
+                    DISPATCH => {
+                        assert_eq!(count, 1);
+                        ack(421)
+                    }
+                    RUN => attempt(ID, 421, "completed", Some("success")),
+                    p if p == jobs_path(1) => ApiReply::json(json!({
+                        "total_count":1,"jobs":[verified_wait::completed_job("success","success",None)]
+                    })),
+                    p if p == listing.path && !fail_listing => ApiReply::Http(
+                        listing.status,
+                        listing.headers.clone(),
+                        listing.body.clone(),
+                    ),
+                    p if p == listing.path || p == download.path => {
+                        stopped.store(true, Ordering::Release);
+                        ApiReply::Http(503, "Retry-After: 60\r\n".into(), vec![])
+                    }
+                    _ => metadata(path, true),
+                }
+            },
+            |endpoint| {
+                let report = batch(endpoint, &[spec(ID), spec(SECOND)], 1, 3);
+                assert!(stopped.load(Ordering::Acquire));
+                assert_eq!(report["stop_reason"], "rate_limited");
+                assert_eq!(report["tasks"][1]["state"], "pending");
+                let reason = &report["tasks"][0]["collection"]["reason"];
+                assert_eq!(reason["code"], "rate_limited");
+                assert_eq!(reason["retry_after_seconds"], 60);
+            },
+        );
+    }
+}
