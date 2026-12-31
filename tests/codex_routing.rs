@@ -1,5 +1,8 @@
 #![cfg(target_os = "linux")]
 
+#[path = "support/pre_fast.rs"]
+mod pre_fast;
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
@@ -47,6 +50,17 @@ esac
         cmd
     };
     let args = ["--repo", "team/project", "--detach", "synthetic"];
+    for flags in [
+        &["--fast"][..],
+        &["--fast", "--model", "custom"],
+        &["--fast", "--fast", "--model", "gpt-6.3-astra"],
+        &["--fast=true", "--model", "gpt-6.3-astra"],
+        &["wait", "codex-job", "--fast", "--model", "gpt-6.3-astra"],
+    ] {
+        let output = command().args(flags).args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{flags:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--fast"));
+    }
     for (name, value) in [
         ("GH_OFFLOAD_REPO", "other/project"),
         ("ENROLLED", "10"),
@@ -77,6 +91,38 @@ esac
     let posts = fs::read_to_string(dir.join("posted")).unwrap();
     assert!(posts.contains("--repo team/project --ref trunk"));
     assert!(posts.contains("repo=team/project"));
+    assert!(!posts.contains("fast="));
+    let fast = ["--model", "gpt-6.3-astra", "--effort", "high", "--fast"];
+    let output = command().args(fast).args(args).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let posts = fs::read_to_string(dir.join("posted")).unwrap();
+    let post = posts.lines().last().unwrap();
+    assert!(post.contains("-f fast=true "));
+    assert!(post.contains("-f model=gpt-6.3-astra -f effort=high "));
+    let legacy = dir.join("legacy.yml");
+    fs::write(
+        &legacy,
+        pre_fast::workflow(&fs::read_to_string(&file).unwrap()),
+    )
+    .unwrap();
+    let denied = command()
+        .env("FILE", &legacy)
+        .args(fast)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("before using --fast"));
+    assert_eq!(fs::read_to_string(dir.join("posted")).unwrap(), posts);
+    assert!(
+        command()
+            .env("FILE", &legacy)
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
     for host in ["TogetherWeOwn/gh-offload", "team/project"] {
         let mut cmd = command();
         cmd.args(["wait", "codex-job", "--json", "--out", "result"]);
@@ -98,6 +144,6 @@ esac
             .unwrap()
             .lines()
             .count(),
-        1
+        3
     );
 }

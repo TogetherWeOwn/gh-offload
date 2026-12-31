@@ -69,6 +69,8 @@ pub(crate) enum ReadIssue {
     MultipleMatchingRuns,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     AgentTargetNotPublic,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    FastWorkflowRequired,
     #[cfg(unix)]
     RepositoryIneligible,
     #[cfg(unix)]
@@ -178,6 +180,10 @@ impl ReadIssue {
             }
             #[cfg(unix)]
             Self::ActionsDisabled => "GitHub Actions is disabled for this repository.",
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::FastWorkflowRequired => {
+                "Update the target's codex-agent.yml before using --fast."
+            }
             #[cfg(unix)]
             Self::WorkflowInactive => "The gh-offload workflow is inactive.",
             #[cfg(unix)]

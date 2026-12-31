@@ -64,12 +64,25 @@ Attached runs and `fetch` return `codex_exit` from `result.json`. Structured res
 
 GitHub can upload a partial archive after a cancellation or timeout. If the artifact is missing or fails validation, the CLI names the interruption in `error.message`. Check `provider.conclusion` for `cancelled` or `timed_out`. The Codex exit stays unknown. Treat the task as incomplete and inspect the original run before starting another job.
 
+### Codex Fast mode
+
+Use `--model gpt-6.3-astra --fast` for one new remote Codex job. This works with either client. Effort remains independent. Omit `--fast` to leave the service tier unset. [Fast can use more plan allowance](https://developers.openai.com/codex/speed/).
+
+```sh
+gh-offload agent --provider codex --public --repo OWNER/NAME \
+  --sha FULL_SHA --model gpt-6.3-astra --fast --effort high -- Run the unit tests
+```
+
+The workflow passes `-c 'service_tier="fast"'` to that Codex process. [Codex sends `priority`](https://developers.openai.com/codex/config-reference/#service_tier) in its request. The runner log confirms the request. Actual service depends on the provider. The flag does not change saved settings or existing jobs.
+
+Upgrade clients first. Each row of [the compatibility list](../scripts/codex-workflows.sha256) pairs the bundled workflow SHA-256 with its approved predecessor. The previous workflow accepts ordinary jobs only. Fast requires the exact current workflow. If preflight reports `fast_workflow_required`, update the target workflow before submitting. To roll back, omit the flag and restore the previous workflow through a pull request. Keep the updated clients for recovery by request ID.
+
 ### Prepare a repository for Codex
 
 1. Open a reviewed pull request adding [codex-agent.yml](../.github/workflows/codex-agent.yml) unchanged under `.github/workflows/` on the target's default branch. Keep branch protections and existing review requests. If a workflow with that name already exists, stop and reconcile it with its owner.
 2. Protect the target's `codex-live` environment. Allow only the reviewed default branch and retain required reviewers. Review who can write workflows and dispatch jobs. The selected checkout and the prompt must be trusted. The agent has full access to the disposable runner.
 3. Set the environment secrets `NETBIRD_MANAGEMENT_URL`, `NETBIRD_SETUP_KEY` and `SWITCHER_CLIENT_JSON` through the operator's approved secret manager. Use a CI-only network key and a revocable pairing. Verify `SWITCHER_HOST` if the server address differs. Never put credentials in the workflow, prompt or dispatch inputs.
-4. After the merge and environment checks, set the repository Actions variable `GH_OFFLOAD_CODEX_REPO_ID` to the target's numeric GitHub repository ID. The workflow compares it with the running repository. Leave it unset until ready. Both clients require the workflow bytes shipped with their version. Review updates before upgrading.
+4. After the merge and environment checks, set the repository Actions variable `GH_OFFLOAD_CODEX_REPO_ID` to the target's numeric GitHub repository ID. The workflow compares it with the running repository. Leave it unset until ready. Both clients check exact workflow bytes. See [Fast mode](#codex-fast-mode) for rolling upgrades. Review updates before upgrading.
 5. Submit one approved public development check against a known commit in that project. Verify the run URL, receipt, base SHA and result. Fetch twice with the same ID. If anything is missing, hold new jobs and reconnect. Removing the variable disables new submissions without affecting saved requests.
 
 ### When Codex hits a limit

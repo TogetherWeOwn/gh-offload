@@ -29,6 +29,7 @@ pub(crate) struct Request {
     pub(crate) repo: Repository,
     pub(crate) reference: String,
     pub(crate) model: String,
+    pub(crate) fast: bool,
     pub(crate) effort: String,
     pub(crate) minutes: u64,
     pub(crate) prompt: Option<String>,
@@ -128,7 +129,7 @@ fn prepare(
         if project.metadata.visibility != Visibility::Public {
             return Err(ReadIssue::AgentTargetNotPublic);
         }
-        client.verify_codex_workflow(&project)?;
+        client.verify_codex_workflow(&project, request.fast)?;
         Ok(project.metadata)
     })
     .map_err(preflight)?;
@@ -161,7 +162,7 @@ fn prepare(
         job_id: format!("req_{id}"),
         prompt_sha256: sha256_hex(&Sha256::digest(prompt.as_bytes())),
     };
-    let body = json!({
+    let mut body = json!({
         "ref": target.default_branch,
         "inputs": {
             "job_id": claim.job_id, "prompt": prompt, "repo": claim.repo,
@@ -169,6 +170,9 @@ fn prepare(
             "timeout_minutes": request.minutes.to_string(),
         }
     });
+    if request.fast {
+        body["inputs"]["fast"] = json!("true");
+    }
     if body["inputs"].to_string().len() > MAX_INPUT_BYTES {
         return Err(too_large);
     }

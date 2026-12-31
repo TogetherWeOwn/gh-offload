@@ -41,9 +41,11 @@ To use it across repositories, copy the entire `.agents/skills/gh-offload` direc
 On Linux or macOS, set `GH_OFFLOAD_GITHUB_TOKEN` to an approved token with Actions write access to the dispatch repository. Use a public project with [its own reviewed workflow and protected environment](docs/cli.md#prepare-a-repository-for-codex). New jobs run in the target repository. **The prompt, reply, and patch are public** in the dispatch repository's Actions run.
 
 ```sh
-gh-offload agent --provider codex --repo OWNER/NAME --model gpt-6.2-sol --effort high --public -- \
+gh-offload agent --provider codex --repo OWNER/NAME --model gpt-6.3-astra --effort high --public -- \
   "Fix the failing test in src/lib.rs and run cargo test"
 ```
+
+Add `--fast` before `--` to request [Fast mode](docs/cli.md#codex-fast-mode) for this Astra job. It can use more of your plan allowance.
 
 The CLI waits for Codex, prints the reply, and saves the patch under `gh-offload-results/REQUEST_ID/`. Add `--detach` to get the request ID immediately. [Follow the run and fetch its files](docs/cli.md#run-codex-on-a-github-machine).
 

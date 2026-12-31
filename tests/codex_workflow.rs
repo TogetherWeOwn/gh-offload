@@ -24,6 +24,47 @@ fn step(name: &str) -> String {
 }
 
 #[test]
+fn fast_is_validated_before_checkout_or_network_setup() {
+    let check = step("Check the inputs");
+    for (model, fast, allowed) in [
+        ("", "false", true),
+        ("custom", "false", true),
+        ("gpt-6.3-astra", "true", true),
+        ("", "true", false),
+        ("custom", "true", false),
+        ("gpt-6.3-astra", "", false),
+        ("gpt-6.3-astra", "priority", false),
+        ("gpt-6.3-astra", "TRUE", false),
+    ] {
+        let result = Command::new("bash")
+            .env_clear()
+            .env("JOB_ID", "test_job")
+            .env("TARGET_REPO", "owner/project")
+            .env("GITHUB_REPOSITORY", "owner/project")
+            .env("TARGET_REF", "")
+            .env("GH_READ_TOKEN", "synthetic")
+            .env("MODEL", model)
+            .env("EFFORT", "")
+            .env("FAST", fast)
+            .env("TIMEOUT_MINUTES", "60")
+            .args([
+                "-ec",
+                &format!("curl() {{ echo '{{\"private\":false}}'; }}\n{check}"),
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(
+            result.status.success(),
+            allowed,
+            "{model} {fast} {result:?}"
+        );
+        if !allowed {
+            assert!(result.stdout.starts_with(b"::error::"));
+        }
+    }
+}
+
+#[test]
 fn actions_errexit_preserves_the_child_exit_and_partial_work() {
     for code in [17, 0, 1, 126, 127, 143, 17, -1, -2, -3] {
         let temp = tempfile::tempdir().unwrap();
@@ -61,6 +102,7 @@ fn actions_errexit_preserves_the_child_exit_and_partial_work() {
             r#"#!/bin/bash
 set -eu
 echo called >> "$RUNNER_TEMP/calls"
+printf '%s\n' "$@" > "$RUNNER_TEMP/args"
 echo work > partial
 echo diagnostic-marker >&2
 echo transcript-marker
@@ -86,9 +128,10 @@ exit "$STUB_EXIT"
             .env("TOOLS", root)
             .env("JOB_ID", "test_job")
             .env("TARGET_REPO", "owner/project")
-            .env("PROMPT", "prompt-marker")
-            .env("MODEL", "test")
+            .env("PROMPT", "--fast")
+            .env("MODEL", "gpt-6.3-astra")
             .env("EFFORT", "high")
+            .env("FAST", if code == 0 { "true" } else { "false" })
             .env("STUB_EXIT", code.to_string())
             .args([
                 "--noprofile",
@@ -115,6 +158,17 @@ exit "$STUB_EXIT"
             assert!(!String::from_utf8_lossy(stream).contains("-marker"));
         }
         let read = |file: &str| fs::read_to_string(root.join(file)).unwrap();
+        let args = read("args");
+        let model = args.split_once("--model\n").unwrap().1;
+        let tier = if code == 0 {
+            "-c\nservice_tier=\"fast\"\n"
+        } else {
+            ""
+        };
+        assert_eq!(
+            model,
+            format!("gpt-6.3-astra\n-c\nmodel_reasoning_effort=\"high\"\n{tier}--\n--fast\n")
+        );
         assert_eq!(read("calls"), "called\n");
         assert_eq!(read("outputs"), format!("exit={code}\n"));
         let receipt: serde_json::Value = serde_json::from_str(&read("result/result.json")).unwrap();
