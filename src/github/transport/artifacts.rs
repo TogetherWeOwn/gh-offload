@@ -6,10 +6,15 @@ use time::OffsetDateTime;
 use ureq::http::{HeaderMap, Response, StatusCode, Uri, header};
 use ureq::{Agent, Body, tls::TlsConfig};
 
-use super::{API, HTTP_TIMEOUT, Http, JSON, PageLinks, page_links, read_body};
+use super::{API, Credential, HTTP_TIMEOUT, Http, JSON, PageLinks, page_links, read_body};
 use crate::actions::artifacts::{ArtifactError, PAGE_SIZE, ZIP_LIMIT};
 
 const PAGE_LIMIT: usize = 128 * 1024;
+
+pub(crate) fn authenticated_api(token: &str) -> Result<Http, ArtifactError> {
+    let credential = Credential::parse(token).map_err(|_| ArtifactError::InvalidCredential)?;
+    Ok(Http::new(Some(credential)))
+}
 
 pub(crate) struct ArtifactTransport<'a> {
     api: &'a Http,

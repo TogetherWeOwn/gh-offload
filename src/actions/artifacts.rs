@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use zip::{CompressionMethod, ZipArchive};
 
-use crate::github::transport::{Credential, Http, artifacts::ArtifactTransport};
+use crate::github::transport::artifacts::{ArtifactTransport, authenticated_api};
 use crate::request::{CommitSha, Repository};
 
 pub(crate) const ZIP_LIMIT: usize = 256 * 1024;
@@ -110,8 +110,7 @@ pub fn read_public_result(
     binding: &PublicResultBinding,
     token: &str,
 ) -> Result<VerifiedArtifact, ArtifactError> {
-    let credential = Credential::parse(token).map_err(|_| ArtifactError::InvalidCredential)?;
-    let http = Http::new(Some(credential));
+    let http = authenticated_api(token)?;
     read_with(binding, &ArtifactTransport::new(&http, &|| Ok(None))?)
 }
 
