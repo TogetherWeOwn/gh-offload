@@ -393,11 +393,11 @@ impl Record {
     pub(crate) fn dispatch_refusal(id: Id, error: Error, reason: Option<ReadIssue>) -> Self {
         let mut result = Self::error(error);
         result.request_id = Some(format!("req_{id}"));
-        result.with_error(Some(error), reason).as_dispatch()
+        result.with_error(Some(error), reason).into_dispatch()
     }
 
     #[cfg(unix)]
-    pub(crate) fn as_dispatch(mut self) -> Self {
+    pub(crate) fn into_dispatch(mut self) -> Self {
         self.phase = "dispatch";
         self
     }

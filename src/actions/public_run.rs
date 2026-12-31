@@ -38,7 +38,7 @@ struct Target {
 pub(crate) fn run(request: Request, progress: &mut impl Write) -> io::Result<Record> {
     let id = match request.id.or_else(|| Id::generate().ok()) {
         Some(id) => id,
-        None => return Ok(Record::error(Error::RequestIdUnavailable).as_dispatch()),
+        None => return Ok(Record::error(Error::RequestIdUnavailable).into_dispatch()),
     };
     let Some(argv) = request.argv.into_utf8() else {
         return Ok(Record::dispatch_refusal(
@@ -60,7 +60,7 @@ pub(crate) fn run(request: Request, progress: &mut impl Write) -> io::Result<Rec
 
 fn dispatch(id: Id, command: &Command) -> Record {
     let journal_error =
-        |error| Record::status_error(id, None, status::journal_error(error), None).as_dispatch();
+        |error| Record::status_error(id, None, status::journal_error(error), None).into_dispatch();
     let preflight =
         |reason| Record::dispatch_refusal(id, Error::PublicDispatchPreflight, Some(reason));
     let path = match journal::request_path() {
@@ -142,7 +142,7 @@ fn dispatch(id: Id, command: &Command) -> Record {
             None,
         ),
     }
-    .as_dispatch()
+    .into_dispatch()
 }
 
 fn open_journal(path: &Path) -> Result<Journal, ClaimError> {

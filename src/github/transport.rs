@@ -1,8 +1,8 @@
 use std::env;
 use std::time::Duration;
 
-use ureq::Agent;
 use ureq::http::{HeaderMap, HeaderValue, Response, StatusCode};
+use ureq::{Agent, config::Config, tls::TlsConfig};
 
 use super::{Endpoint, InvalidCredential, ReadIssue};
 
@@ -53,20 +53,22 @@ pub(crate) struct Http {
 impl Http {
     pub(super) fn new(credential: Option<Credential>) -> Self {
         Self {
-            agent: Self::config().build().into(),
+            agent: Self::config(TlsConfig::default()).into(),
             credential,
         }
     }
 
-    fn config() -> ureq::config::ConfigBuilder<ureq::config::AgentScope> {
+    fn config(tls: TlsConfig) -> Config {
         Agent::config_builder()
             .https_only(true)
+            .tls_config(tls)
             .proxy(None)
             .max_redirects(0)
             .max_redirects_will_error(false)
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(5)))
             .user_agent(concat!("gh-offload/", env!("CARGO_PKG_VERSION")))
+            .build()
     }
 
     pub(super) fn has_credential(&self) -> bool {

@@ -68,11 +68,7 @@ pub(super) fn http() -> Option<Http> {
         .token
         .map(|token| Credential::parse(token).ok().unwrap());
     Some(Http {
-        agent: Agent::with_parts(
-            Http::config().tls_config(tls).build(),
-            DefaultConnector::default(),
-            endpoint,
-        ),
+        agent: Agent::with_parts(Http::config(tls), DefaultConnector::default(), endpoint),
         credential,
     })
 }
@@ -82,7 +78,10 @@ pub(crate) fn server_tls() -> rustls::ServerConfig {
 
     let leaf = CertificateDer::from_pem_slice(include_bytes!("fixture/server.pem")).unwrap();
     let key = PrivateKeyDer::from_pem_slice(include_bytes!("fixture/test-only-key.pem")).unwrap();
-    rustls::ServerConfig::builder()
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    rustls::ServerConfig::builder_with_provider(provider.into())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_no_client_auth()
         .with_single_cert(vec![leaf], key)
         .unwrap()
