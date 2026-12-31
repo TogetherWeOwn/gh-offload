@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use super::dispatch::{Record, RunBinding};
-use super::reconcile::{Run, timestamp};
+use super::reconcile::Run;
 use crate::github::ReadIssue;
 use crate::github::transport::artifacts::ArtifactTransport;
 use crate::request::CommitSha;
@@ -62,11 +62,11 @@ pub(crate) struct Progress {
 }
 
 #[derive(Deserialize, PartialEq, Eq, Serialize)]
-struct State {
+pub(super) struct State {
     #[serde(deserialize_with = "Deserialize::deserialize")]
-    status: Option<String>,
+    pub(super) status: Option<String>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
-    conclusion: Option<String>,
+    pub(super) conclusion: Option<String>,
 }
 
 pub(crate) enum Terminal {
@@ -145,7 +145,7 @@ impl Progress {
 }
 
 impl State {
-    fn validate(&self) -> Result<(), ReadIssue> {
+    pub(super) fn validate(&self) -> Result<(), ReadIssue> {
         if self.status.as_deref().is_none_or(|status| {
             matches!(
                 status,
@@ -203,11 +203,11 @@ fn read_timestamp<'de, D: Deserializer<'de>>(value: D) -> Result<Option<String>,
 }
 
 #[derive(Deserialize)]
-struct AttemptResponse {
+pub(super) struct AttemptResponse {
     #[serde(flatten)]
-    run: Run,
+    pub(super) run: Run,
     #[serde(flatten)]
-    state: State,
+    pub(super) state: State,
     #[serde(default, deserialize_with = "read_timestamp")]
     run_started_at: Option<String>,
 }
@@ -296,18 +296,29 @@ fn read_timeline(
 ) -> Result<Timeline, ReadIssue> {
     let attempt: AttemptResponse = serde_json::from_slice(&reader.attempt(budget()?)?)
         .map_err(|_| ReadIssue::InvalidResponse)?;
-    let start = timestamp(record.claimed_at).ok_or(ReadIssue::InvalidResponse)?;
-    let end = timestamp(record.intent.expires_at).ok_or(ReadIssue::InvalidResponse)?;
-    if attempt.run.id != binding.run_id
-        || attempt.run.run_attempt != binding.attempt
-        || attempt.run.display_title != format!("gh-offload {}", record.request_id)
-        || !attempt.run.matches(record, start, end)
-    {
+    if !attempt.run.matches_binding(record, binding) {
         return Err(ReadIssue::IdentityMismatch);
     }
     attempt.state.validate()?;
     let workflow_sha = CommitSha::parse(&attempt.run.head_sha).ok_or(ReadIssue::InvalidResponse)?;
+    let jobs = read_jobs(record, binding, reader, budget)?;
+    Ok(Timeline {
+        run: Progress {
+            state: attempt.state,
+            started_at: attempt.run_started_at,
+            completed_at: None,
+        },
+        jobs,
+        workflow_sha,
+    })
+}
 
+pub(super) fn read_jobs(
+    record: &Record,
+    binding: RunBinding,
+    reader: &AttemptReader,
+    budget: impl Fn() -> Result<Option<Duration>, ReadIssue>,
+) -> Result<Vec<Job>, ReadIssue> {
     let (repo, repo_id) = record.repository();
     let run_url = format!(
         "https://api.github.com/repos/{repo}/actions/runs/{}",
@@ -354,19 +365,18 @@ fn read_timeline(
             jobs.push(job.into_job()?);
         }
         if next.is_none() {
-            let run = Progress {
-                state: attempt.state,
-                started_at: attempt.run_started_at,
-                completed_at: None,
-            };
-            return Ok(Timeline {
-                run,
-                jobs,
-                workflow_sha,
-            });
+            return Ok(jobs);
         }
     }
     Err(ReadIssue::TimelineLimit)
+}
+
+impl Job {
+    pub(super) fn is_active_public_check(&self) -> bool {
+        self.public_check
+            && self.progress.state.status.as_deref() != Some("completed")
+            && self.progress.state.conclusion.is_none()
+    }
 }
 
 impl JobResponse {

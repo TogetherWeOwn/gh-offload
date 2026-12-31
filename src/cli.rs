@@ -28,6 +28,7 @@ Usage
   gh-offload agent --provider PROVIDER --repo OWNER/PROJECT [--sha FULL_COMMIT]
   gh-offload status REQUEST_ID [--offline | --refresh]  (Unix)
   gh-offload wait REQUEST_ID [--timeout SECONDS]  (Unix)
+  gh-offload cancel REQUEST_ID [--ack-run-scope]  (Unix)
 
 Options
   --offline          Skip GitHub and all credential reads
@@ -42,6 +43,7 @@ Options
   --detach           Return the submission state without waiting for the task
   --request-id       Use a caller-supplied ID. An existing ID is only looked up.
   --timeout          Wait locally for 1 to 3600 seconds (default 300)
+  --ack-run-scope    Authorize cancellation of the entire GitHub Actions run
   --help             Show this help
   --version          Show the version
 
@@ -62,6 +64,11 @@ pub(crate) enum Invocation {
         request_id: Id,
         #[cfg(unix)]
         timeout: std::time::Duration,
+    },
+    Cancel {
+        request_id: Id,
+        #[cfg(unix)]
+        ack_run_scope: bool,
     },
     Snapshot {
         operation: snapshot::Operation,
@@ -108,6 +115,7 @@ struct Options {
     dispatch_id: Option<Id>,
     prompt_stdin: bool,
     timeout: Option<u64>,
+    ack_run_scope: bool,
 }
 
 fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Invocation, Error> {
@@ -157,6 +165,7 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
             }
             "--offline" => set_flag(&mut options.offline, inline)?,
             "--refresh" => set_flag(&mut options.refresh, inline)?,
+            "--ack-run-scope" => set_flag(&mut options.ack_run_scope, inline)?,
             "--timeout" => {
                 let value = inline_or_next(inline, &mut args)?;
                 let seconds = value
@@ -189,10 +198,12 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
                 options.snapshot = Some(once(options.snapshot, Selector::parse(&value)?)?);
             }
             "--from-checkpoint" => return Err(Error::Unavailable),
-            "doctor" | "init" | "run" | "agent" | "status" | "wait" if command.is_none() => {
+            "doctor" | "init" | "run" | "agent" | "status" | "wait" | "cancel"
+                if command.is_none() =>
+            {
                 command = Some(arg);
             }
-            "snapshot" | "checkpoint" | "logs" | "fetch" | "cancel" | "recover" | "batch"
+            "snapshot" | "checkpoint" | "logs" | "fetch" | "recover" | "batch"
                 if command.is_none() =>
             {
                 return Err(Error::Unavailable);
@@ -200,7 +211,7 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
             value
                 if matches!(
                     command.as_deref().and_then(OsStr::to_str),
-                    Some("status" | "wait")
+                    Some("status" | "wait" | "cancel")
                 ) && !value.starts_with('-') =>
             {
                 request_id = Some(once(request_id, parse_id(value)?)?);
@@ -226,6 +237,9 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
     if options.timeout.is_some() && command != Some("wait") {
         return Err(Error::InvalidOption);
     }
+    if options.ack_run_scope && command != Some("cancel") {
+        return Err(Error::InvalidOption);
+    }
     if options.detach || options.disposable || options.dispatch_id.is_some() {
         if command != Some("run") || options.dry_run {
             return Err(Error::InvalidOption);
@@ -239,7 +253,7 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
         return Err(Error::InvalidOption);
     }
     let operation = match command {
-        Some("status" | "wait")
+        Some("status" | "wait" | "cancel")
             if tail.is_none()
                 && !options.dry_run
                 && !options.public
@@ -250,6 +264,16 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
                 && options.snapshot.is_none() =>
         {
             let request_id = request_id.ok_or(Error::InvalidRequestId)?;
+            if command == Some("cancel") {
+                if options.offline {
+                    return Err(Error::InvalidOption);
+                }
+                return Ok(Invocation::Cancel {
+                    request_id,
+                    #[cfg(unix)]
+                    ack_run_scope: options.ack_run_scope,
+                });
+            }
             if command == Some("wait") {
                 if options.offline {
                     return Err(Error::InvalidOption);

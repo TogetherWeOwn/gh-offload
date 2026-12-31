@@ -141,6 +141,18 @@ struct Actor {
 }
 
 impl Run {
+    pub(super) fn matches_binding(&self, record: &Record, binding: RunBinding) -> bool {
+        let Some((start, end)) =
+            timestamp(record.claimed_at).zip(timestamp(record.intent.expires_at))
+        else {
+            return false;
+        };
+        self.id == binding.run_id
+            && self.run_attempt == binding.attempt
+            && self.display_title == format!("gh-offload {}", record.request_id)
+            && self.matches(record, start, end)
+    }
+
     pub(super) fn matches(
         &self,
         record: &Record,

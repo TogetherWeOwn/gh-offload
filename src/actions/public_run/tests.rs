@@ -12,10 +12,10 @@ use super::*;
 use crate::actions::WORKFLOW_PATH;
 use crate::github::transport::fixture::{self, Endpoint, TOKEN};
 
-const REPO: &str = "example/checks";
-const ID: &str = "5a000000000000000000000000000001";
-const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-const PIN: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+pub(in crate::actions) const REPO: &str = "example/checks";
+pub(in crate::actions) const ID: &str = "5a000000000000000000000000000001";
+pub(in crate::actions) const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub(in crate::actions) const PIN: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const TREE: &str = "cccccccccccccccccccccccccccccccccccccccc";
 const GITHUB: &str = "dddddddddddddddddddddddddddddddddddddddd";
 const WORKFLOWS: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
@@ -27,19 +27,19 @@ const RUNS: &str = "/repos/example/checks/actions/workflows/33/runs?";
 
 type Handler<'a> = dyn Fn(&Endpoint, &str, usize, Value) -> Reply + Send + Sync + 'a;
 
-enum Reply {
+pub(in crate::actions) enum Reply {
     Http(u16, String, Vec<u8>),
     Drop,
     Timeout,
 }
 
 impl Reply {
-    fn json(value: Value) -> Self {
+    pub(in crate::actions) fn json(value: Value) -> Self {
         Self::Http(200, String::new(), value.to_string().into_bytes())
     }
 }
 
-fn loopback(
+pub(in crate::actions) fn loopback(
     handler: impl Fn(&Endpoint, &str, usize, Value) -> Reply + Send + Sync,
     test: impl FnOnce(&Endpoint),
 ) {
@@ -131,30 +131,44 @@ fn serve(
             Value::Null
         }
         "POST" => {
-            assert_eq!(path, POST);
-            assert_eq!(headers["accept"], "application/vnd.github+json");
-            assert_eq!(headers["content-type"], "application/json");
-            let mut body = vec![0; headers["content-length"].parse().unwrap()];
-            stream.read_exact(&mut body).unwrap();
-            serde_json::from_slice(&body).unwrap()
+            if path == "/repos/example/checks/actions/runs/421/cancel" {
+                assert_eq!(headers["accept"], "application/vnd.github+json");
+                assert_eq!(headers["content-length"], "0");
+                assert!(!headers.contains_key("transfer-encoding"));
+                Value::Null
+            } else {
+                assert_eq!(path, POST);
+                assert_eq!(headers["accept"], "application/vnd.github+json");
+                assert_eq!(headers["content-type"], "application/json");
+                let mut body = vec![0; headers["content-length"].parse().unwrap()];
+                stream.read_exact(&mut body).unwrap();
+                serde_json::from_slice(&body).unwrap()
+            }
         }
         _ => panic!("unexpected method"),
     };
-    let count = {
-        let mut paths = paths.lock().unwrap();
-        let count = paths.iter().filter(|seen| seen.as_str() == path).count() + 1;
-        paths.push(path.to_owned());
-        count
-    };
-    let socket = stream.get_mut();
-    match handler(endpoint, path, count, data) {
+    respond(
+        stream.get_mut(),
+        handler(endpoint, path, number(paths, path), data),
+    );
+}
+
+fn number(paths: &Mutex<Vec<String>>, path: &str) -> usize {
+    let mut paths = paths.lock().unwrap();
+    let count = paths.iter().filter(|seen| seen.as_str() == path).count() + 1;
+    paths.push(path.to_owned());
+    count
+}
+
+fn respond(socket: &mut rustls::StreamOwned<rustls::ServerConnection, TcpStream>, reply: Reply) {
+    match reply {
         Reply::Http(status, headers, body) => {
-            write!(
-                socket,
+            let mut response = format!(
                 "HTTP/1.1 {status} Fixture\r\nConnection: close\r\nContent-Length: {}\r\n{headers}\r\n",
                 body.len()
-            ).unwrap();
-            socket.write_all(&body).unwrap();
+            ).into_bytes();
+            response.extend_from_slice(&body);
+            socket.write_all(&response).unwrap();
             socket.flush().unwrap();
         }
         Reply::Drop => {}
@@ -165,14 +179,14 @@ fn serve(
     }
 }
 
-fn repo() -> Value {
+pub(in crate::actions) fn repo() -> Value {
     json!({
         "id": 11, "full_name": REPO, "visibility": "public", "private": false,
         "default_branch": "main", "fork": false, "archived": false, "permissions": {"push": true}
     })
 }
 
-fn workflow() -> Value {
+pub(in crate::actions) fn workflow() -> Value {
     json!({"id": 33, "path": WORKFLOW_PATH, "state": "active"})
 }
 
@@ -180,7 +194,7 @@ fn reference(sha: &str) -> Value {
     json!({"ref": "refs/heads/main", "object": {"type": "commit", "sha": sha}})
 }
 
-fn metadata(path: &str, pinned: bool) -> Reply {
+pub(in crate::actions) fn metadata(path: &str, pinned: bool) -> Reply {
     let tree = |parent, name, sha, mode, kind| {
         Reply::json(json!({
             "sha": parent, "truncated": false,

@@ -4,6 +4,8 @@ use std::io::{self, Write};
 use serde::Serialize;
 
 #[cfg(unix)]
+use crate::actions::cancel::{Observed as CancelObservation, Report as Cancellation};
+#[cfg(unix)]
 use crate::actions::collect::{Collected, Collection, Failure};
 use crate::actions::init;
 #[cfg(unix)]
@@ -53,6 +55,10 @@ pub(crate) enum Error {
     AgentUnavailable,
     InvalidRequestId,
     InvalidWaitTimeout,
+    #[cfg(unix)]
+    CancelUnsupportedRequest,
+    #[cfg(unix)]
+    CancelPreflight,
     #[cfg(unix)]
     WaitDetached,
     #[cfg(unix)]
@@ -131,6 +137,14 @@ impl Error {
             }
             Self::InvalidWaitTimeout => "Supply a whole number of seconds from 1 to 3600.",
             #[cfg(unix)]
+            Self::CancelUnsupportedRequest => {
+                "Cancellation requires a saved detached public command and its first attempt."
+            }
+            #[cfg(unix)]
+            Self::CancelPreflight => {
+                "Could not verify the GitHub Actions cancellation state or prerequisites."
+            }
+            #[cfg(unix)]
             Self::WaitDetached => {
                 "Detached from the GitHub Actions attempt. The job can continue on GitHub."
             }
@@ -157,7 +171,9 @@ impl Error {
                 "The private submission journal could not be read or updated."
             }
             #[cfg(not(unix))]
-            Self::JournalUnsupported => "Submission, status, and wait require the Unix journal.",
+            Self::JournalUnsupported => {
+                "Submission, status, wait, and cancel require the Unix journal."
+            }
             Self::Snapshot(error) => error.message(),
         }
     }
@@ -199,6 +215,10 @@ impl Error {
                 "Open the saved attempt in GitHub or repeat status --refresh with the original request ID."
             }
             #[cfg(unix)]
+            Self::CancelPreflight => {
+                "Check the reported prerequisite and reconnect with the saved request ID using gh-offload status --refresh."
+            }
+            #[cfg(unix)]
             Self::JournalUnavailable => {
                 "Check the local data directory, journal permissions, and record integrity."
             }
@@ -226,6 +246,10 @@ enum Outcome {
     InfrastructureFailure,
     #[cfg(unix)]
     Bound,
+    #[cfg(unix)]
+    CancellationReady,
+    #[cfg(unix)]
+    Finished,
     #[cfg(unix)]
     Cancelled,
     #[cfg(unix)]
@@ -296,6 +320,9 @@ pub(crate) struct Record {
     provider: Option<Timeline>,
     #[cfg(unix)]
     #[serde(skip_serializing_if = "Option::is_none")]
+    cancellation: Option<Cancellation>,
+    #[cfg(unix)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     command: Option<TaskOutcome>,
     #[cfg(unix)]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -327,6 +354,8 @@ impl Record {
             snapshot: None,
             #[cfg(unix)]
             provider: None,
+            #[cfg(unix)]
+            cancellation: None,
             #[cfg(unix)]
             command: None,
             #[cfg(unix)]
@@ -495,6 +524,51 @@ impl Record {
         self.phase = "wait";
         #[cfg(unix)]
         self.add_attempt_url();
+        self
+    }
+
+    pub(crate) fn into_cancel(mut self) -> Self {
+        self.phase = "cancel";
+        self
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn finish_cancel(
+        mut self,
+        report: Cancellation,
+        failure: Option<(Error, Option<ReadIssue>)>,
+    ) -> Self {
+        self = self.into_cancel();
+        self.outcome = match failure {
+            Some((Error::JournalUnavailable, _)) => Outcome::InfrastructureFailure,
+            Some(_) if report.claimed() => Outcome::Unknown,
+            Some(_) => Outcome::Refused,
+            None if report
+                .observed
+                .as_ref()
+                .is_some_and(CancelObservation::cancelled) =>
+            {
+                Outcome::Cancelled
+            }
+            None if report
+                .observed
+                .as_ref()
+                .is_some_and(CancelObservation::finished) =>
+            {
+                Outcome::Finished
+            }
+            None if report.claimed() => Outcome::Unknown,
+            None => Outcome::CancellationReady,
+        };
+        if let Some((error, reason)) = failure {
+            self = self.with_error(Some(error), reason);
+        }
+        if (failure.is_none() || report.claimed())
+            && let Some(id) = &self.request_id
+        {
+            self.next_action = Some(report.next_action(id).into());
+        }
+        self.cancellation = Some(report);
         self
     }
 
@@ -749,10 +823,20 @@ fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
             "status" => writeln!(out, "Submission status for {id}")?,
             "dispatch" => writeln!(out, "Submission request {id}")?,
             "wait" => writeln!(out, "Wait result for {id}")?,
+            "cancel" => writeln!(out, "Cancellation for {id}")?,
             _ => {}
         }
     }
-    if let Some(remote) = &record.remote {
+    #[cfg(unix)]
+    if let Some(cancellation) = &record.cancellation {
+        if let Some(remote) = &record.remote {
+            target(out, remote)?;
+        }
+        cancellation.terminal(out)?;
+    }
+    if record.phase != "cancel"
+        && let Some(remote) = &record.remote
+    {
         target(out, remote)?;
         #[cfg(unix)]
         if record.phase != "wait"
@@ -902,7 +986,7 @@ fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
     }
     if let Some(error) = &record.error {
         writeln!(out, "{}", error.message)?;
-        if matches!(record.phase, "status" | "dispatch" | "wait")
+        if matches!(record.phase, "status" | "dispatch" | "wait" | "cancel")
             && let Some(reason) = error.reason
         {
             writeln!(out, "{}", reason.message())?;

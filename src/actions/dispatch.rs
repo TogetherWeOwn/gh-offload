@@ -141,6 +141,10 @@ pub(super) struct Intent {
 }
 
 impl Intent {
+    pub(super) fn is_detached_command(&self) -> bool {
+        self.command_fingerprint.is_some()
+    }
+
     pub(super) fn new(
         policy: &WorkflowPolicy,
         workflow_id: NonZeroU64,

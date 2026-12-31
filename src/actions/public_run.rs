@@ -88,7 +88,13 @@ fn dispatch(id: Id, command: &Command) -> Record {
     };
     let prepared = Client::read_with(&http, |mut client| {
         let target = Target::inspect(&mut client, command)?;
-        let policy = target.reviewed_policy(&mut client, &command.sha)?;
+        let policy = reviewed_policy(
+            &mut client,
+            &target.project,
+            target.actor,
+            &target.head,
+            &command.sha,
+        )?;
         Ok((target, policy))
     });
     let (target, policy) = match prepared {
@@ -245,42 +251,44 @@ impl Target {
             && expected.name == actual.name
             && expected.default_branch == actual.default_branch
     }
+}
 
-    fn reviewed_policy(
-        &self,
-        client: &mut Client<'_>,
-        source: &CommitSha,
-    ) -> Result<WorkflowPolicy, ReadIssue> {
-        let blob = match client.workflow_file(&self.project, &self.head)? {
-            WorkflowFile::Blob(blob) => blob,
-            WorkflowFile::Conflict => return Err(ReadIssue::WorkflowDrift),
-            WorkflowFile::Missing => return Err(ReadIssue::MissingOrInaccessible),
-        };
-        let contents = client.blob(&self.project, &blob)?;
-        let metadata = &self.project.metadata;
-        let render = |source| {
-            WorkflowPolicy::new(
-                &metadata.name,
-                metadata.id.nonzero(),
-                self.actor.nonzero(),
-                &metadata.default_branch,
-                source,
-            )
-            .map_err(|_| ReadIssue::WorkflowDrift)
-        };
-        if &self.head == source {
-            let policy = render(None)?;
-            if contents == policy.render().as_bytes() {
-                return Ok(policy);
-            }
+pub(super) fn reviewed_policy(
+    client: &mut Client<'_>,
+    project: &Project,
+    actor: GitHubId,
+    workflow_commit: &CommitSha,
+    source: &CommitSha,
+) -> Result<WorkflowPolicy, ReadIssue> {
+    let blob = match client.workflow_file(project, workflow_commit)? {
+        WorkflowFile::Blob(blob) => blob,
+        WorkflowFile::Conflict => return Err(ReadIssue::WorkflowDrift),
+        WorkflowFile::Missing => return Err(ReadIssue::MissingOrInaccessible),
+    };
+    let contents = client.blob(project, &blob)?;
+    let metadata = &project.metadata;
+    let render = |source| {
+        WorkflowPolicy::new(
+            &metadata.name,
+            metadata.id.nonzero(),
+            actor.nonzero(),
+            &metadata.default_branch,
+            source,
+        )
+        .map_err(|_| ReadIssue::WorkflowDrift)
+    };
+    if workflow_commit == source {
+        let policy = render(None)?;
+        if contents == policy.render().as_bytes() {
+            return Ok(policy);
         }
-        let policy = render(Some(source.as_str()))?;
-        if contents != policy.render().as_bytes() {
-            return Err(ReadIssue::WorkflowDrift);
-        }
-        Ok(policy)
     }
+    let policy = render(Some(source.as_str()))?;
+    if contents != policy.render().as_bytes() {
+        return Err(ReadIssue::WorkflowDrift);
+    }
+    Ok(policy)
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

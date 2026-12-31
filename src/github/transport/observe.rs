@@ -11,6 +11,7 @@ const PAGE_BYTES: usize = 1024 * 1024;
 
 pub(crate) struct AttemptReader {
     http: Http,
+    latest_route: String,
     run_route: String,
     jobs_route: String,
     repository_id_jobs_route: String,
@@ -32,18 +33,25 @@ impl AttemptReader {
                 Http::new(Credential::from_environment().map_err(|_| ReadIssue::InvalidCredential)?)
             }
         };
-        let suffix = format!(
-            "/actions/runs/{}/attempts/{}",
-            binding.run_id, binding.attempt
-        );
+        Ok(Self::with_http((repository, repo_id), binding, http))
+    }
+
+    pub(crate) fn with_http(
+        (repository, repo_id): (&str, NonZeroU64),
+        binding: RunBinding,
+        http: Http,
+    ) -> Self {
+        let latest_suffix = format!("/actions/runs/{}", binding.run_id);
+        let suffix = format!("{latest_suffix}/attempts/{}", binding.attempt);
         let run_route = format!("/repos/{repository}{suffix}");
-        Ok(Self {
+        Self {
             http,
+            latest_route: format!("/repos/{repository}{latest_suffix}"),
             jobs_route: format!("{run_route}/jobs"),
             repository_id_jobs_route: format!("/repositories/{repo_id}{suffix}/jobs"),
             run_route,
             exhausted: Cell::new(false),
-        })
+        }
     }
 
     pub(crate) fn http(&self) -> &Http {
@@ -73,7 +81,20 @@ impl AttemptReader {
     }
 
     pub(crate) fn attempt(&self, budget: Option<Duration>) -> Result<Vec<u8>, ReadIssue> {
-        let mut response = self.get(&self.run_route, budget)?;
+        self.run(&self.run_route, budget)
+    }
+
+    pub(crate) fn latest(&self) -> Result<Vec<u8>, ReadIssue> {
+        self.run(&self.latest_route, None)
+    }
+
+    pub(crate) fn cancel(&self) -> Result<u16, ReadIssue> {
+        self.http
+            .post_empty(&format!("{}/cancel", self.latest_route))
+    }
+
+    fn run(&self, route: &str, budget: Option<Duration>) -> Result<Vec<u8>, ReadIssue> {
+        let mut response = self.get(route, budget)?;
         if self.exhausted() {
             return Err(ReadIssue::RateLimited);
         }

@@ -17,7 +17,7 @@ gh-offload agent --provider codex --offline --repo TogetherWeOwn/gh-offload
 - `snapshot create|list|show|remove` manages local snapshots on Linux, macOS, and Windows. Select a saved alias or exact digest with `run --dry-run --snapshot NAME|sha256:DIGEST` to preview it offline. [Read the snapshot commands and recipe reference](snapshots.md).
 - `--public` acknowledges publication of the command, arguments, run metadata, and output. In a dry run it records the acknowledgement for the preview.
 - `agent --provider codex|claude-code|antigravity` uses known visibility to explain the applicable refusal. The optional `--prompt-stdin` flag is recognized so callers can inspect the refusal without the CLI consuming their input.
-- `--help` and `--version` describe the local binary. `logs`, `fetch`, and `cancel` are unavailable.
+- `--help` and `--version` describe the local binary. `logs` and `fetch` are unavailable.
 
 ## Preview repository setup
 
@@ -132,6 +132,25 @@ Inspect `outcome`, `command.state`, and `error.reason` in automation. A verified
 
 A remote cancellation returns `cancelled` and exit 130. A remote timeout returns `timed_out` and exit 124. A local timeout returns `unknown` and exit 3 with `error.reason: "wait_timed_out"`. Local Ctrl-C returns `unknown` and exit 130 with `error.reason: "wait_interrupted"`.
 
+## Cancel a saved detached command
+
+```sh
+gh-offload cancel req_0123456789abcdef0123456789abcdef
+gh-offload cancel req_0123456789abcdef0123456789abcdef --ack-run-scope --json
+```
+
+On Unix, the first command checks the saved run and shows the scope of cancellation. Use `--ack-run-scope` to authorize an ordinary cancellation of the **entire GitHub Actions workflow run**. If the binding is missing, recover it with plain `status REQUEST_ID` before using `cancel`. The repository, workflow, run, and first attempt come from the original private journal. [GitHub REST API for workflow cancellation](https://docs.github.com/en/rest/actions/workflow-runs?apiVersion=2026-03-10#cancel-a-workflow-run).
+
+Use the approved GitHub actor that submitted the command. Its credential in `GH_OFFLOAD_GITHUB_TOKEN` must identify that user, have repository write access and satisfy GitHub's cancellation permissions. GitHub requires Actions write permission for fine-grained credentials, or the `repo` scope for classic tokens. The CLI verifies the saved public repository, active workflow, reviewed workflow revision, and single active `public-check` job before sending a request. If the job list is empty or ambiguous, retry the preview when the job becomes visible. A rerun, an unrelated run, or grouped work is refused.
+
+GitHub's POST takes a run ID. It has no way to bind the write to an attempt. A rerun can start after the last read and before GitHub processes the request. The scope acknowledgement covers this race.
+
+HTTP 202 records that GitHub accepted the request. A later verified read establishes whether the saved attempt was cancelled or finished another way. HTTP 409 can occur as the run finishes. If access changes or a reply is lost, check the reported request state and repeat `cancel REQUEST_ID` for current observations. Use `wait REQUEST_ID` to reconnect to the original attempt and retrieve its result when available.
+
+The private local journal durably claims one cancellation per repository and run before sending the POST. After that claim, later invocations only read, even if the earlier process stopped before sending or GitHub rejected the request. Keep the claim. If a run stays active and the reply is unresolved or access was denied, an authorized maintainer can inspect the run in GitHub and decide what to do. Separate journals, other clients, and GitHub's own controls are outside this protection.
+
+Both structured formats report `phase` as `cancel` and `cancellation.scope` as `workflow_run`. The `cancellation.request` field is `not_sent`, `accepted`, `conflict`, `rejected`, or `unconfirmed`. `cancellation.http_status` records a known HTTP reply. `cancellation.observed` carries a verified workflow status and conclusion when available. `cancellation_ready` means the preview found an eligible active target. `finished` means GitHub confirmed a terminal conclusion other than cancellation. `cancelled` reports a verified cancellation regardless of who requested it. The command result remains separate.
+
 ## Result contract
 
 `--json` writes one object with `schema_version: 1`. `--jsonl` adds `sequence` and `event` to the object. Only `wait` can emit more than one record. Both formats cover parse errors and refusals. Place format flags before the command delimiter `--`.
@@ -139,7 +158,7 @@ A remote cancellation returns `cancelled` and exit 130. A remote timeout returns
 | Process exit | Typed outcome |
 | --- | --- |
 | 0–255 | `command_exited` with the verified child exit |
-| 0 | `diagnosed`, `previewed`, `snapshot`, `bound`, `setup_pull_verified`, `help`, or `version` |
+| 0 | `diagnosed`, `previewed`, `snapshot`, `bound`, `setup_pull_verified`, `cancellation_ready`, `finished`, `help`, or `version` |
 | 2 | `refused` |
 | 3 | `unknown` when the requested observation or command result is unresolved, or `command_signaled` |
 | 4 | `infrastructure_failure` for a verified child start failure or a local request ID, journal, or snapshot store failure. Output failure also exits 4. |

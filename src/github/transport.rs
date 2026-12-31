@@ -92,6 +92,23 @@ impl Http {
         Ok(Self::new(Some(credential)))
     }
 
+    #[cfg(unix)]
+    fn post_empty(&self, path: &str) -> Result<u16, ReadIssue> {
+        let credential = self
+            .credential
+            .as_ref()
+            .ok_or(ReadIssue::AuthenticationRequired)?;
+        let response = self
+            .agent
+            .post(format!("{API}{path}"))
+            .header("Accept", JSON)
+            .header("X-GitHub-Api-Version", API_VERSION)
+            .header("Authorization", credential.0.clone())
+            .send_empty()
+            .map_err(|_| ReadIssue::TransportFailure)?;
+        Ok(response.status().as_u16())
+    }
+
     /// Send one authenticated JSON POST to a path on the pinned API origin.
     /// Return the bounded response, including its status, without interpreting it.
     #[cfg(unix)]

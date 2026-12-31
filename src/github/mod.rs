@@ -59,6 +59,10 @@ pub(crate) enum ReadIssue {
     WorkflowInactive,
     #[cfg(unix)]
     WorkflowDrift,
+    #[cfg(unix)]
+    CancellationRerun,
+    #[cfg(unix)]
+    CancellationJobsUnverified,
     Changed,
 }
 
@@ -121,6 +125,12 @@ impl ReadIssue {
             #[cfg(unix)]
             Self::WorkflowDrift => {
                 "The installed workflow differs from the exact policy for this repository, actor, ref, and source."
+            }
+            #[cfg(unix)]
+            Self::CancellationRerun => "GitHub reported a newer attempt for the saved run.",
+            #[cfg(unix)]
+            Self::CancellationJobsUnverified => {
+                "The saved attempt does not show exactly one active public-check job."
             }
             Self::Changed => "GitHub metadata changed during inspection. Repeat the preview.",
         }

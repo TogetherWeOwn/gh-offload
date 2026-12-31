@@ -240,15 +240,7 @@ fn agent_refusal_never_waits_for_or_echoes_a_prompt() {
 fn doctor_and_unavailable_operations_have_distinct_outcomes() {
     let value = record(&invoke(&["doctor", "--offline", "--json"]), 0);
     assert_eq!(value["outcome"], "diagnosed");
-    for command in [
-        "logs",
-        "fetch",
-        "cancel",
-        "checkpoint",
-        "recover",
-        "batch",
-        "run",
-    ] {
+    for command in ["logs", "fetch", "checkpoint", "recover", "batch", "run"] {
         let value = record(&invoke(&[command, "--json"]), 2);
         assert_eq!(value["error"]["code"], "unavailable");
     }
@@ -260,6 +252,39 @@ fn doctor_and_unavailable_operations_have_distinct_outcomes() {
             .unwrap()
             .contains("deliberately invalid")
     );
+}
+
+#[test]
+fn cancel_requires_a_request_id_and_accepts_only_run_scope_acknowledgement() {
+    let id = "req_00000000000000000000000000000001";
+    for (args, reason) in [
+        (&["cancel"][..], "invalid_request_id"),
+        (&["cancel", "bad-id"], "invalid_request_id"),
+        (
+            &["cancel", id, "--repo", "example/elsewhere"],
+            "invalid_option",
+        ),
+        (&["cancel", id, "--offline"], "invalid_option"),
+        (&["cancel", id, "--refresh"], "invalid_option"),
+        (&["cancel", id, "--force"], "invalid_option"),
+        (&["cancel", id, "--ack-run-scope=true"], "invalid_option"),
+        (
+            &["cancel", id, "--ack-run-scope", "--ack-run-scope"],
+            "duplicate_option",
+        ),
+        (&["status", id, "--ack-run-scope"], "invalid_option"),
+        (&["wait", id, "--ack-run-scope"], "invalid_option"),
+    ] {
+        let output = invoke(&args.iter().copied().chain(["--json"]).collect::<Vec<_>>());
+        assert_eq!(record(&output, 2)["error"]["code"], reason);
+    }
+
+    let result = record(&invoke(&["cancel", id, "--json"]), 2);
+    assert_eq!(result["phase"], "cancel");
+    #[cfg(unix)]
+    assert_eq!(result["error"]["code"], "submission_missing");
+    #[cfg(not(unix))]
+    assert_eq!(result["error"]["code"], "journal_unsupported");
 }
 
 #[test]

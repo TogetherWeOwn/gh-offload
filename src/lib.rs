@@ -43,6 +43,16 @@ fn run_with_progress(
                 .into_wait()
         }
         #[cfg(unix)]
+        Ok(cli::Invocation::Cancel {
+            request_id,
+            ack_run_scope,
+        }) => actions::cancel::run(request_id, ack_run_scope, _progress)?,
+        #[cfg(not(unix))]
+        Ok(cli::Invocation::Cancel { request_id }) => {
+            output::Record::status_error(request_id, None, output::Error::JournalUnsupported, None)
+                .into_cancel()
+        }
+        #[cfg(unix)]
         Ok(cli::Invocation::Dispatch(request)) => actions::public_run::run(request, _progress)?,
         Ok(cli::Invocation::Init(request)) => match actions::init::inspect(request) {
             Ok(report) => output::Record::setup(report),
