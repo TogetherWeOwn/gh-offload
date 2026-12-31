@@ -135,6 +135,16 @@ pub(crate) fn dispatch(
     mode: ReadMode,
     recover: impl FnOnce(&Journal, &Claim) -> Record,
 ) -> Record {
+    dispatch_with_budget(id, command, mode, || Ok(None), recover)
+}
+
+pub(super) fn dispatch_with_budget(
+    id: Id,
+    command: &Command,
+    mode: ReadMode,
+    budget: impl Fn() -> Result<Option<std::time::Duration>, ReadIssue>,
+    recover: impl FnOnce(&Journal, &Claim) -> Record,
+) -> Record {
     let resume = |journal: &Journal, claim: &Claim| match command.verify_claim(claim) {
         Ok(()) => recover(journal, claim),
         Err(error) => Record::status_error(id, None, error, None)
@@ -173,7 +183,7 @@ pub(crate) fn dispatch(
         Ok(installation) => installation,
         Err(reason) => return preflight(reason),
     };
-    let prepared = Client::read_with(&http, |mut client| {
+    let prepared = Client::read_with_budget(&http, &budget, |mut client| {
         let target = Target::inspect(&mut client, &http, command, installation.as_ref())?;
         let policy = reviewed_policy(
             &mut client,
@@ -193,7 +203,7 @@ pub(crate) fn dispatch(
         Ok(journal) => journal,
         Err(error) => return journal_error(error),
     };
-    let fresh = Client::read_with(&http, |mut client| {
+    let fresh = Client::read_with_budget(&http, &budget, |mut client| {
         Target::inspect(&mut client, &http, command, installation.as_ref())
     });
     match fresh {
@@ -211,13 +221,17 @@ pub(crate) fn dispatch(
         Ok(prepared) => prepared,
         Err(error) => return Record::dispatch_refusal(id, error, None),
     };
+    if let Err(reason) = budget() {
+        return preflight(reason);
+    }
     match claim.claim(&journal, id) {
         Ok(Some(winner)) => return resume(&journal, &winner),
         Ok(None) => {}
         Err(error) => return journal_error(error),
     }
 
-    let (reply, mut reason) = match http.post_json(&claim.dispatch_endpoint(), &wire) {
+    let response = budget().and_then(|_| http.post_json(&claim.dispatch_endpoint(), &wire));
+    let (reply, mut reason) = match response {
         Ok(response) => (
             Some(Response {
                 status: response.status,

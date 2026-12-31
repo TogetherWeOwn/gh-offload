@@ -41,8 +41,8 @@ pub(crate) fn run_with_clock(
     report(format, stdout, progress, |update| {
         observe(
             id,
-            timeout,
-            clock,
+            &Timing::new(clock, timeout),
+            false,
             || status::load(id),
             |record, initial| {
                 if initial && !matches!(format, Format::Terminal) {
@@ -63,17 +63,31 @@ pub(crate) fn for_agent(
     let Some(signal) = Interrupt::install() else {
         return Ok(Record::status_error(id, None, Error::WaitSignalUnavailable, None).into_wait());
     };
-    observe(id, timeout, &signal, || Ok((journal, claim)), |_, _| Ok(()))
+    observe(
+        id,
+        &Timing::new(&signal, timeout),
+        false,
+        || Ok((journal, claim)),
+        |_, _| Ok(()),
+    )
+}
+
+/// Read one attempt and collect its receipt if terminal. The batch owns the poll interval.
+pub(crate) fn poll(
+    id: Id,
+    timing: &Timing<'_, impl Clock>,
+    load: impl FnOnce() -> Result<(Journal, Claim), Error>,
+) -> io::Result<Record> {
+    observe(id, timing, true, load, |_, _| Ok(()))
 }
 
 fn observe(
     id: Id,
-    timeout: Duration,
-    clock: &impl Clock,
+    timing: &Timing<'_, impl Clock>,
+    single_poll: bool,
     load: impl FnOnce() -> Result<(Journal, Claim), Error>,
     mut progress: impl FnMut(&Record, bool) -> io::Result<()>,
 ) -> io::Result<Record> {
-    let timing = Timing::new(clock, timeout);
     let record = match load() {
         Ok((journal, claim)) => match status::saved_binding(&journal, &claim) {
             Ok(binding) => {
@@ -84,7 +98,7 @@ fn observe(
                 });
                 let end = match timing.remaining().and(observer) {
                     Ok(observer) => {
-                        let end = follow(&observer, &timing, &mut record, |record| {
+                        let end = follow(&observer, timing, single_poll, &mut record, |record| {
                             progress(record, false)
                         })?;
                         match end {
@@ -159,6 +173,7 @@ pub(crate) fn report(
 fn follow(
     observer: &Observer<'_>,
     timing: &Timing<'_, impl Clock>,
+    single_poll: bool,
     record: &mut Record,
     mut progress: impl FnMut(&Record) -> io::Result<()>,
 ) -> io::Result<WaitEnd> {
@@ -181,6 +196,9 @@ fn follow(
         }
         if observer.exhausted() {
             return Ok(WaitEnd::Read(ReadIssue::RateLimited));
+        }
+        if single_poll {
+            return Ok(WaitEnd::Pending);
         }
         if let Err(reason) = timing.pause() {
             return Ok(WaitEnd::Read(reason));

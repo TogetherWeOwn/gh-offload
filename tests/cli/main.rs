@@ -384,7 +384,16 @@ fn agent_stdio_requires_an_explicit_public_disposable_command_and_id() {
 fn doctor_and_unavailable_operations_have_distinct_outcomes() {
     let value = record(&invoke(&["doctor", "--offline", "--json"]), 0);
     assert_eq!(value["outcome"], "diagnosed");
-    for command in ["checkpoint", "recover", "batch", "run"] {
+    let batch = record(&invoke(&["batch", "--json"]), 2);
+    assert_eq!(
+        batch["error"]["code"],
+        if cfg!(unix) {
+            "batch_opt_in_required"
+        } else {
+            "unavailable"
+        }
+    );
+    for command in ["checkpoint", "recover", "run"] {
         let value = record(&invoke(&[command, "--json"]), 2);
         assert_eq!(value["error"]["code"], "unavailable");
     }
