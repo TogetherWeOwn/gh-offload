@@ -404,6 +404,9 @@ pub(crate) struct Record {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[serde(skip)]
     reply: Option<String>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    codex_failure: Option<crate::actions::fetch::codex::Guidance>,
     error: Option<Diagnostic>,
     next_action: Option<Cow<'static, str>>,
     authentication: Option<Authentication>,
@@ -456,6 +459,8 @@ impl Record {
             outputs: Vec::new(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             reply: None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            codex_failure: None,
             error: None,
             next_action: None,
             authentication: None,
@@ -949,6 +954,8 @@ impl Record {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn codex_finished(mut self, result: crate::actions::fetch::codex::Report) -> Self {
         self.outputs = result.paths;
+        self.codex_failure = result.guidance;
+        self.next_action = self.codex_failure.as_ref().map(|hint| hint.action().into());
         self.reply = Some(crate::actions::logs::display_text(&result.reply));
         self.set_command(TaskOutcome::Exited {
             exit_code: result.exit_code,
