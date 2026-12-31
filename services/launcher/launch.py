@@ -266,7 +266,7 @@ def restore(task, work, env, sha):
     require(changes(work, env, sha) == patch)
 
 
-def run_task(job, task, work, env, saves):
+def run_task(job, task, work, env, saves, final_events):
     try:
         child = subprocess.Popen(
             task["argv"],
@@ -309,17 +309,14 @@ def run_task(job, task, work, env, saves):
                 decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
                 streams.register(getattr(child, name), selectors.EVENT_READ, (name, decoder))
 
-            checkpoint_failed = False
-
             def event(stream, data):
                 nonlocal seq
                 seq += 1
-                try:
-                    job.put(f"events/{seq}", {"stream": stream, "data": data})
-                except (ValueError, OSError, http.client.HTTPException):
-                    # An error reporting a failed save must not skip final collection.
-                    if not checkpoint_failed:
-                        raise
+                entry = (f"events/{seq}", {"stream": stream, "data": data})
+                if final_events:
+                    final_events.append(entry)
+                else:
+                    job.put(*entry)
 
             def emit(key, block):
                 name, decoder = key.data
@@ -332,11 +329,15 @@ def run_task(job, task, work, env, saves):
                     try:
                         saves.tick()
                     except (ValueError, OverflowError, OSError, http.client.HTTPException, subprocess.SubprocessError):
-                        checkpoint_failed = True
-                        if drain_until is None:
-                            drain_until = time.monotonic() + 2
                         stop()
-                        event("system", "checkpoint_failed")
+                        child.wait()
+                        # Take one bounded read from each pipe. Do not let a
+                        # slow failure report extend the lifetime of the task.
+                        drain_until = time.monotonic()
+                        seq += 1
+                        final_events.append((f"events/{seq}", {
+                            "stream": "system", "data": "checkpoint_failed",
+                        }))
                 if drain_until is not None and time.monotonic() >= drain_until:
                     # Freeze both pipes before any more network I/O. A detached
                     # writer could otherwise refill them during every upload.
@@ -473,7 +474,7 @@ class Checkpoints:
         self.job.put(f"outputs/save-{self.generation:02}-{checksum}", body)
 
 
-def collect(job, task, result, root, work, env):
+def collect(job, task, result, root, work, env, final_events):
     kind, code = result
     files = []
 
@@ -488,21 +489,35 @@ def collect(job, task, result, root, work, env):
             }
         )
 
+    # Freeze all final bytes before any event or file upload. A detached
+    # writer can keep modifying the checkout after the process group stops.
+    selected = []
     try:
         require(os.path.samestat(os.fstat(root), os.stat(work, follow_symlinks=False)))
         patch = changes(work, env, task["sha"])
     except (ValueError, OverflowError, OSError):
+        patch = None
+    if patch is not None:
+        remaining = MAX_RECOVERY - len(patch)
+        for index, path in enumerate(task["outputs"], 1):
+            try:
+                data = selected_bytes(root, path, remaining)
+            except (ValueError, OverflowError, OSError):
+                code = code or 74
+                continue
+            selected.append((f"file-{index}", path, data))
+            remaining -= len(data)
+    for route, body in final_events:
+        try:
+            job.put(route, body)
+        except (ValueError, OSError, http.client.HTTPException):
+            # A failed diagnostic must not prevent final collection.
+            pass
+    if patch is None:
         job.complete(code or 74)
         return code or 74
-    remaining = MAX_RECOVERY - len(patch)
-    for index, path in enumerate(task["outputs"], 1):
-        try:
-            data = selected_bytes(root, path, remaining)
-        except (ValueError, OverflowError, OSError):
-            code = code or 74
-            continue
-        upload(f"file-{index}", path, data)
-        remaining -= len(data)
+    for item in selected:
+        upload(*item)
     upload("changes.patch", "changes.patch", patch)
     receipt = {
         "version": 1,
@@ -554,8 +569,9 @@ def main():
             return 78
         saves = Checkpoints(job, task, root, work, env)
         saves.tick()
-        result = run_task(job, task, work, env, saves)
-        return collect(job, task, result, root, work, env)
+        final_events = []
+        result = run_task(job, task, work, env, saves, final_events)
+        return collect(job, task, result, root, work, env, final_events)
 
 
 if __name__ == "__main__":
