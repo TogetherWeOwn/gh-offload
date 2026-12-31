@@ -13,6 +13,7 @@ use crate::output::{Error, Format};
 
 mod client;
 mod input;
+mod observation;
 
 use client::{Client, Remote};
 use input::Task;
@@ -165,6 +166,9 @@ fn perform(
     let state = status["state"].as_str().ok_or(BAD_BINDING)?;
     record["state"] = json!(state);
     match command {
+        Command::Status(_) if matches!(state, "bound" | "running") => {
+            observation::status(&saved, run, record, || remote.get(&saved.worker))
+        }
         Command::Events(_, after) => {
             record["page"] = remote.get(&format!("{}/events?after={after}", saved.worker))?;
             Ok("events_read")

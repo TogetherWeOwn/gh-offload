@@ -6,4 +6,6 @@ On Linux or macOS, use `gh-offload private preview < task.json`. Check the repos
 
 Keep the local journal and original request ID. Use `gh-offload private status REQUEST_ID` to reconnect. Retry only the binding if GitHub already acknowledged the exact run. A missing acknowledgement leaves the request sealed. Never switch to public dispatch.
 
+A binding alone does not confirm that the runner started. On `github_billing_blocked`, stop and report the billing issue to the owner. On `private_result_missing`, inspect the original attempt and private events. Preserve the request ID and do not resubmit automatically.
+
 Use `gh-offload private recover REQUEST_ID --output DIRECTORY` to verify the receipt. Report any gaps, missing files, or interrupted process. Review the patch in a clean checkout before use.
