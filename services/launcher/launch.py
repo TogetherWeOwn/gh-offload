@@ -293,24 +293,39 @@ def run_task(job, task, work, env):
             for name in ("stdout", "stderr"):
                 decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
                 streams.register(getattr(child, name), selectors.EVENT_READ, (name, decoder))
-            # A selector wait can end just as termination starts. Allow time for
-            # pipes to close and drain buffered bytes, even after a slow upload.
-            drained = 0
+            def emit(key, block):
+                nonlocal seq
+                name, decoder = key.data
+                text = decoder.decode(block, final=not block)
+                if text:
+                    seq += 1
+                    job.put(f"events/{seq}", {"stream": name, "data": text})
+
             while streams.get_map():
-                expired = drain_until is not None and time.monotonic() >= drain_until
-                ready = streams.select(timeout=0 if expired else 0.5)
-                if expired and (not ready or drained >= 512 * 1024):
-                    job.put(f"events/{seq + 1}", {"stream": "system", "data": "output_incomplete"})
+                if drain_until is not None and time.monotonic() >= drain_until:
+                    # Freeze both pipes before any more network I/O. A detached
+                    # writer could otherwise refill them during every upload.
+                    pending = []
+                    incomplete = False
+                    for key in streams.get_map().values():
+                        os.set_blocking(key.fd, False)
+                        try:
+                            data = os.read(key.fd, 256 * 1024)
+                            pending.append((key, data))
+                            if data and os.read(key.fd, 1):
+                                incomplete = True
+                        except BlockingIOError:
+                            incomplete = True
+                    for key, data in pending:
+                        for offset in range(0, len(data), 32768):
+                            emit(key, data[offset:offset + 32768])
+                        emit(key, b"")
+                    if incomplete:
+                        job.put(f"events/{seq + 1}", {"stream": "system", "data": "output_incomplete"})
                     break
-                for key, _ in ready:
-                    name, decoder = key.data
+                for key, _ in streams.select(timeout=0.5):
                     block = os.read(key.fd, 32 * 1024)
-                    if expired:
-                        drained += len(block)
-                    text = decoder.decode(block, final=not block)
-                    if text:
-                        seq += 1
-                        job.put(f"events/{seq}", {"stream": name, "data": text})
+                    emit(key, block)
                     if not block:
                         streams.unregister(key.fileobj)
             code = child.wait()

@@ -47,6 +47,8 @@ class OfflineConnection:
             return
         assert self.host == "storage.invalid" and path.startswith(PREFIX)
         route = path.removeprefix(PREFIX)
+        if route.startswith("events/") and responses.get("event_delay"):
+            time.sleep(responses["event_delay"])
         if route == responses.get("slow_ack"):
             # Confirm the direct process already exited before delaying the upload.
             result = os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOWAIT)
@@ -341,6 +343,32 @@ raise SystemExit(17)
         receipt = json.loads(self.outputs["receipt.json"])
         self.assertEqual(receipt["process"], {"kind": "exited", "code": 17})
         self.assertEqual(self.events, [{"stream": "system", "data": "output_incomplete"}])
+
+    def test_delayed_uploads_cannot_extend_drain_for_active_detached_writer(self):
+        writer = """
+import os, time
+for _ in range(300):
+    try:
+        os.write(1, b"x")
+    except BrokenPipeError:
+        break
+    time.sleep(0.02)
+else:
+    os.write(1, b"late")
+"""
+        self.task.update(
+            timeout_seconds=1,
+            argv=["python3", "-c", f"""
+import subprocess
+subprocess.Popen(["python3", "-c", {writer!r}], start_new_session=True)
+raise SystemExit(17)
+"""],
+        )
+        self.launch(responses={"event_delay": 0.125})
+        self.assertEqual(self.completed, {"state": "failed", "exit_code": 17})
+        self.assertEqual(self.events[-1], {"stream": "system", "data": "output_incomplete"})
+        self.assertNotIn("late", "".join(event["data"] for event in self.events))
+        self.assertIn("receipt.json", self.outputs)
 
     def test_handle_termination_and_timeout_before_checkpointing(self):
         for signal_number, code in ((15, 143), (2, 130), (0, 124)):
