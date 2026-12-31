@@ -27,28 +27,30 @@ gh-offload agent --provider codex --public --repo OWNER/NAME --json \
   "Fix the failing test in src/lib.rs. Run cargo test --locked and report the result."
 ```
 
-For a detached job, put only the approved public prompt in `prompt.txt`. Save the request ID captured in `id`.
+For a detached job, put only the approved public prompt in `prompt.txt`. Run the command directly so errors stay visible.
 
 ```sh
-id=$(gh-offload agent --provider codex --public --repo OWNER/NAME \
-  --effort high --timeout 30 --detach --prompt-stdin < prompt.txt)
+gh-offload agent --provider codex --public --repo OWNER/NAME \
+  --effort high --timeout 30 --detach --prompt-stdin < prompt.txt
 ```
+
+On success, save the request ID printed to stdout. If the CLI refuses the submission, stop and report the error.
 
 ## Reconnect and verify
 
-If the connection drops, use the original request ID on the same machine. The CLI also prints the ID to stderr before submission. Starting another `agent` command creates a new job.
+Replace `REQUEST_ID` with the saved ID on the same machine. If the connection drops before acknowledgement, use the `req_…` ID printed to stderr before submission. Running `agent` again creates a new request.
 
 ```sh
-gh-offload status "$id" --json
-gh-offload wait "$id" --timeout 600 --jsonl
-gh-offload fetch "$id" --json
+gh-offload status REQUEST_ID --json
+gh-offload wait REQUEST_ID --timeout 600 --jsonl
+gh-offload fetch REQUEST_ID --json
 ```
 
 The job timeout is in minutes. The local wait timeout is in seconds. A local timeout leaves the remote job running. If the run is uncertain, repeat `status` with the same ID. Stop on conflicting matches.
 
 An attached run or `fetch` returns the Codex exit code when it verifies the result. In JSON, check for `outcome` equal to `command_exited` and inspect `exit_code`. A completed workflow alone cannot confirm the task succeeded.
 
-Read `result.json` and `reply.md` under `gh-offload-results/REQUEST_ID/`. Check `base_sha` against the intended checkout. Inspect `changes.patch` before applying it. Review `stderr.txt` and `transcript.txt` if the task failed. Run the relevant checks in an approved environment before proposing the changes.
+In `gh-offload-results/REQUEST_ID/`, check `base_sha` in `result.json` against the intended checkout. Read `reply.md` if present. Failed jobs can omit it, so check `stderr.txt` and `transcript.txt` for details. Inspect `changes.patch` before applying it. Run the relevant checks in an approved environment before proposing the changes.
 
 ## Use the shell helper when the Rust CLI is unavailable
 
