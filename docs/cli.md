@@ -17,7 +17,7 @@ gh-offload agent --provider codex --offline --repo TogetherWeOwn/gh-offload
 - `snapshot create|list|show|remove` manages local snapshots on Linux, macOS, and Windows. Select a saved alias or exact digest with `run --dry-run --snapshot NAME|sha256:DIGEST` to preview it offline. [Read the snapshot commands and recipe reference](snapshots.md).
 - `--public` acknowledges publication of the command, arguments, run metadata, and output. In a dry run it records the acknowledgement for the preview.
 - `agent --provider codex|claude-code|antigravity` uses known visibility to explain the applicable refusal. The optional `--prompt-stdin` flag is recognized so callers can inspect the refusal without the CLI consuming their input.
-- `--help` and `--version` describe the local binary. `logs`, `fetch`, and `cancel` are unavailable.
+- `--help` and `--version` describe the local binary. `fetch` and `cancel` are unavailable.
 
 ## Preview repository setup
 
@@ -132,6 +132,24 @@ Inspect `outcome`, `command.state`, and `error.reason` in automation. A verified
 
 A remote cancellation returns `cancelled` and exit 130. A remote timeout returns `timed_out` and exit 124. A local timeout returns `unknown` and exit 3 with `error.reason: "wait_timed_out"`. Local Ctrl-C returns `unknown` and exit 130 with `error.reason: "wait_interrupted"`.
 
+### Read delayed public job logs
+
+```sh
+	gh-offload logs req_0123456789abcdef0123456789abcdef
+	gh-offload logs req_0123456789abcdef0123456789abcdef --json
+	gh-offload logs req_0123456789abcdef0123456789abcdef --jsonl
+```
+
+On Unix, use the request ID for a detached disposable public check. If the journal has no saved run binding, use `status REQUEST_ID` to recover it. The CLI verifies the original attempt and its single completed `public-check` job. It asks GitHub for that job's log by ID, even if the workflow has since been rerun. [GitHub's workflow job logs API](https://docs.github.com/en/rest/actions/workflow-jobs#download-job-logs-for-a-workflow-run)
+
+`logs` uses anonymous HTTPS reads for both GitHub and storage. Use disposable public checks only for commands and output you can publish permanently. Keep secrets out of the command, arguments, and all output. The CLI retrieves logs on demand after completion. Publication can lag behind job completion, and GitHub can expire, remove, or restrict access to logs. After a rate limit, retry when GitHub allows reads again.
+
+Human output prefixes each untrusted log line with `| `. All formats normalize CRLF line breaks and escape terminal controls and workflow command delimiters. Invalid UTF-8 bytes become replacement characters. The CLI keeps the first 1 MiB of source bytes and marks larger logs as truncated.
+
+Structured output uses `phase: "logs"`. Success returns exit 0 with `outcome: "logs_read"` and a `logs` object containing `job_id`, `text`, `truncated`, and `utf8_replaced`. `--jsonl` writes one `result` event at sequence 1. Treat `logs.text` as untrusted display text. A successful read reports log availability. The child exit is available through `wait` when its receipt verifies.
+
+Missing, expired, or unverifiable evidence returns exit 3 with a diagnostic and no log text. The CLI keeps log text in the explicit `logs` response. Live streaming and confidential delivery are future work.
+
 ## Result contract
 
 `--json` writes one object with `schema_version: 1`. `--jsonl` adds `sequence` and `event` to the object. Only `wait` can emit more than one record. Both formats cover parse errors and refusals. Place format flags before the command delimiter `--`.
@@ -139,7 +157,7 @@ A remote cancellation returns `cancelled` and exit 130. A remote timeout returns
 | Process exit | Typed outcome |
 | --- | --- |
 | 0–255 | `command_exited` with the verified child exit |
-| 0 | `diagnosed`, `previewed`, `snapshot`, `bound`, `setup_pull_verified`, `help`, or `version` |
+| 0 | `diagnosed`, `previewed`, `snapshot`, `bound`, `setup_pull_verified`, `logs_read`, `help`, or `version` |
 | 2 | `refused` |
 | 3 | `unknown` when the requested observation or command result is unresolved, or `command_signaled` |
 | 4 | `infrastructure_failure` for a verified child start failure or a local request ID, journal, or snapshot store failure. Output failure also exits 4. |

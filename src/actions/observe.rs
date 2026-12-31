@@ -82,6 +82,20 @@ pub(crate) struct ReceiptProducer<'a> {
 }
 
 impl Timeline {
+    pub(crate) fn public_log_job(&self) -> Result<NonZeroU64, ReadIssue> {
+        match self.jobs.as_slice() {
+            [job]
+                if job.public_check
+                    && job.progress.state.status.as_deref() == Some("completed") =>
+            {
+                job.id
+                    .parse()
+                    .map_err(|_| ReadIssue::PublicLogJobUnverified)
+            }
+            _ => Err(ReadIssue::PublicLogJobUnverified),
+        }
+    }
+
     pub(crate) fn receipt_producer(&self) -> Option<ReceiptProducer<'_>> {
         let [job] = self.jobs.as_slice() else {
             return None;
@@ -274,6 +288,25 @@ impl<'a> Observer<'a> {
         budget: &'b dyn Fn() -> Result<Option<Duration>, ArtifactError>,
     ) -> Result<ArtifactTransport<'b>, ArtifactError> {
         ArtifactTransport::new(self.reader.http(), budget)
+    }
+
+    pub(crate) fn public(record: &'a Record, binding: RunBinding) -> Self {
+        Self {
+            record,
+            binding,
+            reader: AttemptReader::public(record.repository(), binding),
+        }
+    }
+
+    pub(crate) fn log_bytes(&self, job: NonZeroU64) -> Result<Vec<u8>, ReadIssue> {
+        if self.exhausted() {
+            return Err(ReadIssue::RateLimited);
+        }
+        crate::github::transport::logs::download(
+            self.reader.http(),
+            self.record.repository().0,
+            job,
+        )
     }
 
     pub(crate) fn exhausted(&self) -> bool {

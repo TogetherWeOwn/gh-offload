@@ -32,18 +32,31 @@ impl AttemptReader {
                 Http::new(Credential::from_environment().map_err(|_| ReadIssue::InvalidCredential)?)
             }
         };
+        Ok(Self::with_http(repository, repo_id, binding, http))
+    }
+
+    pub(crate) fn public((repository, repo_id): (&str, NonZeroU64), binding: RunBinding) -> Self {
+        #[cfg(test)]
+        if let Some(mut http) = super::fixture::http() {
+            http.credential = None;
+            return Self::with_http(repository, repo_id, binding, http);
+        }
+        Self::with_http(repository, repo_id, binding, Http::new(None))
+    }
+
+    fn with_http(repository: &str, repo_id: NonZeroU64, binding: RunBinding, http: Http) -> Self {
         let suffix = format!(
             "/actions/runs/{}/attempts/{}",
             binding.run_id, binding.attempt
         );
         let run_route = format!("/repos/{repository}{suffix}");
-        Ok(Self {
+        Self {
             http,
             jobs_route: format!("{run_route}/jobs"),
             repository_id_jobs_route: format!("/repositories/{repo_id}{suffix}/jobs"),
             run_route,
             exhausted: Cell::new(false),
-        })
+        }
     }
 
     pub(crate) fn http(&self) -> &Http {

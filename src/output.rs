@@ -7,6 +7,8 @@ use serde::Serialize;
 use crate::actions::collect::{Collected, Collection, Failure};
 use crate::actions::init;
 #[cfg(unix)]
+use crate::actions::logs::PublicLogs;
+#[cfg(unix)]
 use crate::actions::observe::{ReceiptProducer, Terminal, Timeline};
 use crate::cli::HELP;
 use crate::github::{
@@ -69,6 +71,8 @@ pub(crate) enum Error {
     RefreshNeedsBinding,
     #[cfg(unix)]
     RefreshUnavailable,
+    #[cfg(unix)]
+    LogsUnavailable,
     #[cfg(unix)]
     JournalUnavailable,
     #[cfg(not(unix))]
@@ -153,11 +157,15 @@ impl Error {
             #[cfg(unix)]
             Self::RefreshUnavailable => "The saved GitHub Actions attempt could not be refreshed.",
             #[cfg(unix)]
+            Self::LogsUnavailable => "Could not read delayed public job logs.",
+            #[cfg(unix)]
             Self::JournalUnavailable => {
                 "The private submission journal could not be read or updated."
             }
             #[cfg(not(unix))]
-            Self::JournalUnsupported => "Submission, status, and wait require the Unix journal.",
+            Self::JournalUnsupported => {
+                "Submission, status, wait, and logs require the Unix journal."
+            }
             Self::Snapshot(error) => error.message(),
         }
     }
@@ -199,6 +207,10 @@ impl Error {
                 "Open the saved attempt in GitHub or repeat status --refresh with the original request ID."
             }
             #[cfg(unix)]
+            Self::LogsUnavailable => {
+                "Check the saved attempt in GitHub. Repeat logs with the original request ID when its public log is available."
+            }
+            #[cfg(unix)]
             Self::JournalUnavailable => {
                 "Check the local data directory, journal permissions, and record integrity."
             }
@@ -226,6 +238,8 @@ enum Outcome {
     InfrastructureFailure,
     #[cfg(unix)]
     Bound,
+    #[cfg(unix)]
+    LogsRead,
     #[cfg(unix)]
     Cancelled,
     #[cfg(unix)]
@@ -300,6 +314,9 @@ pub(crate) struct Record {
     #[cfg(unix)]
     #[serde(skip_serializing_if = "Option::is_none")]
     collection: Option<Collection>,
+    #[cfg(unix)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    logs: Option<PublicLogs>,
 }
 
 impl Record {
@@ -331,6 +348,8 @@ impl Record {
             command: None,
             #[cfg(unix)]
             collection: None,
+            #[cfg(unix)]
+            logs: None,
         }
     }
 
@@ -496,6 +515,34 @@ impl Record {
         #[cfg(unix)]
         self.add_attempt_url();
         self
+    }
+
+    pub(crate) fn into_logs(mut self) -> Self {
+        self.phase = "logs";
+        #[cfg(unix)]
+        self.add_attempt_url();
+        self
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn with_logs(mut self, result: Result<PublicLogs, ReadIssue>) -> Self {
+        match result {
+            Ok(logs) => {
+                self.outcome = Outcome::LogsRead;
+                self.logs = Some(logs);
+                self
+            }
+            Err(reason) => {
+                self.outcome = Outcome::Unknown;
+                let mut record = self.with_error(Some(Error::LogsUnavailable), Some(reason));
+                if reason == ReadIssue::RateLimited {
+                    record.next_action = Some(
+                        "Wait until GitHub's rate limit resets, then repeat logs with the original request ID.".into(),
+                    );
+                }
+                record
+            }
+        }
     }
 
     #[cfg(unix)]
@@ -749,11 +796,32 @@ fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
             "status" => writeln!(out, "Submission status for {id}")?,
             "dispatch" => writeln!(out, "Submission request {id}")?,
             "wait" => writeln!(out, "Wait result for {id}")?,
+            "logs" => writeln!(out, "Public job logs for {id}")?,
             _ => {}
         }
     }
     if let Some(remote) = &record.remote {
         target(out, remote)?;
+    }
+    #[cfg(unix)]
+    if let Some(logs) = &record.logs {
+        writeln!(
+            out,
+            "Delayed public output from job {} (untrusted)",
+            logs.job_id
+        )?;
+        for line in logs.text.split_terminator('\n') {
+            writeln!(out, "| {line}")?;
+        }
+        writeln!(out, "End of public job log excerpt.")?;
+        if logs.truncated {
+            writeln!(out, "The log was truncated to its first 1 MiB.")?;
+        }
+        if logs.utf8_replaced {
+            writeln!(out, "Invalid or incomplete UTF-8 bytes were replaced.")?;
+        }
+    }
+    if record.remote.is_some() && record.phase != "logs" {
         #[cfg(unix)]
         if record.phase != "wait"
             && let Some(provider) = &record.provider

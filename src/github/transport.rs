@@ -17,7 +17,10 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 mod actions;
 pub(crate) mod artifacts;
 #[cfg(unix)]
+pub(crate) mod logs;
+#[cfg(unix)]
 pub(crate) mod observe;
+mod storage;
 #[cfg(unix)]
 pub(crate) use actions::RunReader;
 

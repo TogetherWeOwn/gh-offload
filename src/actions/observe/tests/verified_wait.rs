@@ -84,34 +84,6 @@ fn transfer(receipt: &Value) -> ([Reply; 2], Reply) {
     ([listing, redirect], Reply::new(STORAGE_PATH, 200, "", zip))
 }
 
-fn with_storage(reply: Reply, test: impl FnOnce()) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    let done = AtomicBool::new(false);
-    thread::scope(|server| {
-        let done = &done;
-        server.spawn(move || {
-            let (socket, _) = listener.accept().unwrap();
-            assert!(!done.load(Ordering::Acquire), "expected a storage GET");
-            serve(
-                socket,
-                Arc::new(fixture::storage_tls()),
-                reply,
-                fixture::STORAGE_HOST,
-                None,
-            );
-        });
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            fixture::storage_scope(address, test);
-        }));
-        done.store(true, Ordering::Release);
-        let _ = TcpStream::connect(address);
-        if let Err(panic) = result {
-            std::panic::resume_unwind(panic);
-        }
-    });
-}
-
 fn invoke_wait(format: &str, code: u8) -> Value {
     let stdout = invoke(&["wait", ID, "--timeout=15", format], code);
     assert!(!stdout.contains("synthetic-location"));

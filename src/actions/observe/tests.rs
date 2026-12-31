@@ -17,6 +17,7 @@ use crate::github::transport::fixture::{self, Endpoint, TOKEN};
 use crate::github::transport::observe::JOBS_PER_PAGE;
 use crate::journal::{Id, Journal};
 
+mod public_logs;
 mod verified_wait;
 mod wait;
 
@@ -36,6 +37,9 @@ struct Reply {
     body: Vec<u8>,
     close: bool,
     stall: bool,
+    anonymous: bool,
+    content_type: &'static str,
+    declared_length: Option<usize>,
 }
 
 impl Reply {
@@ -47,6 +51,9 @@ impl Reply {
             body: body.into(),
             close: false,
             stall: false,
+            anonymous: false,
+            content_type: "application/json",
+            declared_length: None,
         }
     }
 
@@ -113,6 +120,34 @@ fn with_api(
     });
 }
 
+fn with_storage(reply: Reply, test: impl FnOnce()) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let done = AtomicBool::new(false);
+    thread::scope(|server| {
+        let done = &done;
+        server.spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            assert!(!done.load(Ordering::Acquire), "expected a storage GET");
+            serve(
+                socket,
+                Arc::new(fixture::storage_tls()),
+                reply,
+                fixture::STORAGE_HOST,
+                None,
+            );
+        });
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            fixture::storage_scope(address, test);
+        }));
+        done.store(true, Ordering::Release);
+        let _ = TcpStream::connect(address);
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+    });
+}
+
 fn serve(
     socket: TcpStream,
     tls: Arc<rustls::ServerConfig>,
@@ -145,7 +180,9 @@ fn serve(
     assert_eq!(headers["host"], host);
     assert_eq!(
         headers.get("authorization").cloned(),
-        token.map(|token| format!("Bearer {token}"))
+        token
+            .filter(|_| !reply.anonymous)
+            .map(|token| format!("Bearer {token}"))
     );
     if host == "api.github.com" {
         assert_eq!(headers["accept"], "application/vnd.github+json");
@@ -172,9 +209,10 @@ fn serve(
     }
     write!(
         stream.get_mut(),
-        "HTTP/1.1 {} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{}\r\n",
+        "HTTP/1.1 {} Fixture\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n{}\r\n",
         reply.status,
-        reply.body.len(),
+        reply.content_type,
+        reply.declared_length.unwrap_or(reply.body.len()),
         reply.headers
     )
     .unwrap();
