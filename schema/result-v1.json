@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "gh-offload public check result receipt v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "request_id", "repository_id", "actor_id", "run_id",
+    "attempt", "job", "workflow_sha", "source_sha", "outcome"
+  ],
+  "properties": {
+    "schema_version": {"const": 1},
+    "request_id": {
+      "type": "string", "minLength": 36, "maxLength": 36, "pattern": "^req_[0-9a-f]{32}$"
+    },
+    "repository_id": {"$ref": "#/$defs/github_id"},
+    "actor_id": {"$ref": "#/$defs/github_id"},
+    "run_id": {"$ref": "#/$defs/github_id"},
+    "attempt": {"type": "integer", "minimum": 1, "maximum": 4294967295},
+    "job": {"const": "public-check"},
+    "workflow_sha": {"$ref": "#/$defs/commit_sha"},
+    "source_sha": {"$ref": "#/$defs/commit_sha"},
+    "outcome": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["state", "exit_code"],
+          "properties": {
+            "state": {"const": "exited"},
+            "exit_code": {"type": "integer", "minimum": 0, "maximum": 255}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["state"],
+          "properties": {"state": {"enum": ["start_failed", "signaled"]}}
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "github_id": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]*$",
+      "not": {"pattern": "[^0-9]"}
+    },
+    "commit_sha": {
+      "type": "string", "minLength": 40, "maxLength": 40, "pattern": "^[0-9a-f]{40}$"
+    }
+  }
+}

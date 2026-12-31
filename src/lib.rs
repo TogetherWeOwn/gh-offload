@@ -5,6 +5,7 @@ pub mod journal;
 mod output;
 mod policy;
 mod request;
+pub mod result;
 mod snapshot;
 mod status;
 

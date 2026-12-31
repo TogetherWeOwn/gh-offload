@@ -142,13 +142,16 @@ mod runner {
 
     use super::*;
     use gh_offload::actions::{Dispatch, WORKFLOW_PATH};
+    use gh_offload::result::{ExpectedReceipt, RESULT_FILE_NAME, TaskOutcome};
 
     const SOURCE_URL: &str = "https://github.com/example/public-check.git";
     const CHECK: &str = r#"
 import json, os, pathlib, sys
 assert pathlib.Path("revision.txt").read_text() == "approved source"
-assert "GITHUB_TOKEN" not in os.environ and "GITHUB_EVENT_PATH" not in os.environ
+assert set(os.environ) == {"CI", "HOME", "LANG", "PATH"}
 print(json.dumps(sys.argv[2:], ensure_ascii=False))
+print("::set-output name=receipt_path::result.json")
+pathlib.Path("result.json").write_text("synthetic task-owned result")
 sys.exit(int(sys.argv[1]))
 "#;
 
@@ -157,6 +160,11 @@ sys.exit(int(sys.argv[1]))
         source: String,
         other_source: String,
         workflow: String,
+    }
+
+    struct Run {
+        output: Output,
+        receipt: Option<Vec<u8>>,
     }
 
     impl Runner {
@@ -193,13 +201,7 @@ sys.exit(int(sys.argv[1]))
             dispatch_event(&dispatch)
         }
 
-        fn run(
-            &self,
-            event: &Value,
-            env: &[(&str, &str)],
-            workflow: &str,
-            fetch_sha: &str,
-        ) -> Output {
+        fn run(&self, event: &Value, env: &[(&str, &str)], workflow: &str, fetch_sha: &str) -> Run {
             let run = tempfile::tempdir_in(self.root.path()).unwrap();
             let (policy, rest) = workflow
                 .split_once("          GH_OFFLOAD_POLICY: >-\n")
@@ -211,6 +213,7 @@ sys.exit(int(sys.argv[1]))
                 .strip_prefix("        run: |\n")
                 .unwrap()
                 .lines()
+                .take_while(|line| !line.starts_with("      - name:"))
                 .map(|line| line.strip_prefix("          ").unwrap_or(line))
                 .collect::<Vec<_>>()
                 .join("\n");
@@ -234,19 +237,32 @@ sys.exit(int(sys.argv[1]))
             fs::write(&git_path, shim).unwrap();
             fs::set_permissions(&git_path, fs::Permissions::from_mode(0o700)).unwrap();
 
+            let workspace = run.path().join("workspace");
+            let runner_temp = run.path().join("runner-temp");
+            let step_output = run.path().join("step-output");
+            fs::create_dir(&workspace).unwrap();
+            fs::create_dir(&runner_temp).unwrap();
+            fs::write(&step_output, "").unwrap();
+
             let inherited_path = std::env::var("PATH").unwrap();
-            Command::new("bash")
+            let output = Command::new("bash")
                 .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", &script])
                 .env_clear()
                 .env("PATH", format!("{}:{inherited_path}", run.path().display()))
                 .env("HOME", run.path())
                 .env("LANG", "C.UTF-8")
                 .env("GITHUB_TOKEN", "synthetic-token-sentinel")
+                .env("ACTIONS_RUNTIME_TOKEN", "synthetic-artifact-token")
                 .env("GITHUB_SERVER_URL", "https://github.com")
-                .env("GITHUB_WORKSPACE", run.path())
+                .env("GITHUB_WORKSPACE", &workspace)
+                .env("GITHUB_OUTPUT", &step_output)
+                .env("GITHUB_ENV", run.path().join("step-env"))
+                .env("RUNNER_TEMP", &runner_temp)
                 .env("RUNNER_ENVIRONMENT", "github-hosted")
                 .env("GITHUB_EVENT_NAME", "workflow_dispatch")
                 .env("GITHUB_EVENT_PATH", event_path)
+                .env("GITHUB_JOB", "public-check")
+                .env("GITHUB_RUN_ID", "789")
                 .env("GITHUB_RUN_ATTEMPT", "1")
                 .env("GITHUB_REPOSITORY_ID", "123")
                 .env("GITHUB_REPOSITORY", REPO)
@@ -261,7 +277,40 @@ sys.exit(int(sys.argv[1]))
                 .env("GH_OFFLOAD_POLICY", policy.trim())
                 .envs(env.iter().copied())
                 .output()
-                .unwrap()
+                .unwrap();
+
+            let step_output = fs::read_to_string(step_output).unwrap();
+            let receipt = if step_output.is_empty() {
+                assert_eq!(fs::read_dir(runner_temp).unwrap().count(), 0);
+                None
+            } else {
+                let path = Path::new(
+                    step_output
+                        .strip_prefix("receipt_path=")
+                        .unwrap()
+                        .strip_suffix('\n')
+                        .unwrap(),
+                );
+                assert_eq!(path.file_name().unwrap(), RESULT_FILE_NAME);
+                let directory = path.parent().unwrap();
+                assert_eq!(directory.parent(), Some(runner_temp.as_path()));
+                assert_eq!(fs::read_dir(directory).unwrap().count(), 1);
+                assert!(!path.symlink_metadata().unwrap().file_type().is_symlink());
+                Some(fs::read(path).unwrap())
+            };
+            Run { output, receipt }
+        }
+
+        fn expected_receipt(&self) -> ExpectedReceipt<'_> {
+            ExpectedReceipt {
+                request_id: MARKER.parse().unwrap(),
+                repository_id: 123.try_into().unwrap(),
+                actor_id: 456.try_into().unwrap(),
+                run_id: 789.try_into().unwrap(),
+                attempt: 1.try_into().unwrap(),
+                workflow_sha: WORKFLOW_SHA,
+                source_sha: &self.source,
+            }
         }
     }
 
@@ -328,7 +377,7 @@ sys.exit(int(sys.argv[1]))
             .chain(args.map(String::from))
             .collect::<Vec<_>>();
             let event = runner.dispatch(&argv);
-            let output = runner.run(&event, &[], &runner.workflow, &runner.source);
+            let Run { output, receipt } = runner.run(&event, &[], &runner.workflow, &runner.source);
             assert_eq!(output.status.code(), Some(exit), "{output:?}");
             let stdout = String::from_utf8(output.stdout).unwrap();
             assert!(stdout.contains("Task started\n"), "{stdout}");
@@ -340,13 +389,118 @@ sys.exit(int(sys.argv[1]))
                 serde_json::from_str(stdout.lines().find(|line| line.starts_with('[')).unwrap())
                     .unwrap();
             assert_eq!(echoed, args);
+
+            let mut lines = stdout.lines();
+            let token = lines
+                .next()
+                .unwrap()
+                .strip_prefix("::stop-commands::")
+                .unwrap();
+            assert_ne!(token, "");
+            let mut lines =
+                lines.skip_while(|line| *line != "::set-output name=receipt_path::result.json");
+            assert!(lines.next().is_some(), "{stdout}");
+            assert!(lines.any(|line| line == format!("::{token}::")), "{stdout}");
+
+            let receipt = receipt.unwrap();
+            assert_eq!(
+                runner.expected_receipt().validate(&receipt),
+                Ok(TaskOutcome::Exited {
+                    exit_code: exit.try_into().unwrap(),
+                }),
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&receipt).unwrap(),
+                json!({
+                    "schema_version": 1,
+                    "request_id": format!("req_{MARKER}"),
+                    "repository_id": "123",
+                    "actor_id": "456",
+                    "run_id": "789",
+                    "attempt": 1,
+                    "job": "public-check",
+                    "workflow_sha": WORKFLOW_SHA,
+                    "source_sha": runner.source,
+                    "outcome": {"state": "exited", "exit_code": exit},
+                })
+            );
         }
     }
 
-    fn assert_skipped(output: Output, reason: &str) {
+    #[test]
+    fn rendered_helper_distinguishes_start_failure_and_signal_from_exit() {
+        let runner = Runner::new();
+        for (argv, step_code, outcome) in [
+            (
+                vec!["./missing-executable".into()],
+                78,
+                TaskOutcome::StartFailed {},
+            ),
+            (
+                vec![
+                    "python3".into(),
+                    "-c".into(),
+                    "import os, signal; os.kill(os.getpid(), signal.SIGTERM)".into(),
+                ],
+                143,
+                TaskOutcome::Signaled {},
+            ),
+        ] {
+            let event = runner.dispatch(&argv);
+            let run = runner.run(&event, &[], &runner.workflow, &runner.source);
+            assert_eq!(
+                run.output.status.code(),
+                Some(step_code),
+                "{:?}",
+                run.output
+            );
+            assert_eq!(
+                runner.expected_receipt().validate(&run.receipt.unwrap()),
+                Ok(outcome)
+            );
+        }
+    }
+
+    #[test]
+    fn rendered_helper_never_publishes_a_path_when_receipt_write_fails() {
+        let runner = Runner::new();
+        let absent = runner.root.path().join("absent");
+        for (child_exit, step_exit) in [("0", 1), ("17", 17)] {
+            let event = runner.dispatch(&[
+                "python3".into(),
+                "-c".into(),
+                format!("raise SystemExit({child_exit})"),
+            ]);
+            let run = runner.run(
+                &event,
+                &[("RUNNER_TEMP", absent.to_str().unwrap())],
+                &runner.workflow,
+                &runner.source,
+            );
+            assert_eq!(
+                run.output.status.code(),
+                Some(step_exit),
+                "{:?}",
+                run.output
+            );
+            let stdout = String::from_utf8(run.output.stdout).unwrap();
+            assert!(
+                stdout.contains(&format!("Task exited: {child_exit}\n")),
+                "{stdout}"
+            );
+            assert!(
+                stdout.contains("Result receipt could not be written\n"),
+                "{stdout}"
+            );
+            assert!(run.receipt.is_none());
+        }
+    }
+
+    fn assert_skipped(Run { output, receipt }: Run, reason: &str) {
         assert_eq!(output.status.code(), Some(78), "{output:?}");
         let stdout = String::from_utf8(output.stdout).unwrap();
         assert_eq!(stdout, format!("Task skipped: {reason}\n"));
+        assert!(receipt.is_none());
     }
 
     #[test]
@@ -362,6 +516,8 @@ sys.exit(int(sys.argv[1]))
         };
         for (env, value, reason) in [
             ("GITHUB_RUN_ATTEMPT", "2", "reruns are refused"),
+            ("GITHUB_RUN_ID", "0789", "invalid run ID"),
+            ("GITHUB_JOB", "other-job", "unexpected job key"),
             ("GITHUB_REPOSITORY_ID", "124", "unexpected repository"),
             ("GITHUB_ACTOR_ID", "789", "actor is not approved"),
             ("GITHUB_REF", "refs/tags/main", "unexpected workflow ref"),
@@ -448,7 +604,7 @@ sys.exit(int(sys.argv[1]))
         assert_skipped(run(&duplicate, &[]), "duplicate JSON field");
         assert_skipped(
             runner.run(&event, &[], &runner.workflow, &runner.other_source),
-            "checkout, deadline, or command launch failed",
+            "checkout or deadline failed",
         );
     }
 }
