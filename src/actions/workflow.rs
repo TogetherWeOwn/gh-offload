@@ -143,7 +143,14 @@ impl WorkflowPolicy {
 
     #[cfg(unix)]
     pub(super) fn matches_installed(&self, bytes: &[u8], needs_outputs: bool) -> bool {
-        use sha2::{Digest, Sha256};
+        use ring::digest::{SHA256, digest};
+
+        // The exact receipt-only template shipped before public output selection.
+        const RECEIPT_ONLY_TEMPLATE_SHA256: [u8; 32] = [
+            0x5c, 0xbb, 0xef, 0xff, 0x6e, 0xc5, 0x31, 0x06, 0x51, 0x27, 0x9d, 0xa9, 0x02, 0xb3,
+            0x5c, 0x6d, 0x9e, 0x2c, 0x3c, 0x02, 0xe9, 0xfa, 0xc9, 0xb3, 0xd5, 0x84, 0x64, 0x66,
+            0x76, 0xb1, 0x1a, 0xe7,
+        ];
 
         if bytes == self.render().as_bytes() {
             return true;
@@ -159,9 +166,7 @@ impl WorkflowPolicy {
             return false;
         }
         let template = text.replacen(&policy, EMPTY_POLICY, 1);
-        // The exact receipt-only template shipped before public output selection.
-        format!("{:x}", Sha256::digest(template.as_bytes()))
-            == "5cbbefff6ec5310651279da902b35c6d9e2c3c02e9fac9b3d584646676b11ae7"
+        digest(&SHA256, template.as_bytes()).as_ref() == RECEIPT_ONLY_TEMPLATE_SHA256
     }
 
     /// Encode a request after verifying the reviewed remote workflow and public source.

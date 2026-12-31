@@ -3,7 +3,6 @@ use std::io::Cursor;
 use std::path::Path;
 use std::process::Command;
 
-use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 
 use super::*;
@@ -12,8 +11,16 @@ use crate::result::{ExpectedReceipt, TaskOutcome};
 #[path = "../../../../tests/support/actions_runner.rs"]
 mod runner;
 
-const BINARY: &[u8] = b"\x7fELF\0\xff\0";
-const REPORT: &[u8] = b"<testsuite failures=\"1\"/>\n";
+const BINARY: (&str, &[u8], &str) = (
+    "build/tool",
+    b"\x7fELF\0\xff\0",
+    "23dcfeb9e4510174d251eb1dc34b7ff52be032e3eac3f590278920bfd00b6d0e",
+);
+const REPORT: (&str, &[u8], &str) = (
+    "report.xml",
+    b"<testsuite failures=\"1\"/>\n",
+    "e2b04f4d3e7e8172fcea9c7225daa1fe05a4944852b6e12b5fbed3ad4027005f",
+);
 const PREPARE: &str = r#"
 import os
 from pathlib import Path
@@ -65,14 +72,14 @@ fn command(source: &str, paths: &[&str], script: &str, offline: bool) -> Vec<Str
     args
 }
 
-fn assert_archive(bytes: &[u8], source: &str, entries: &[(&str, &[u8])]) {
+fn assert_archive(bytes: &[u8], source: &str, entries: &[(&str, &[u8], &str)]) {
     let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
     assert_eq!(zip.len(), 1 + entries.len());
     let manifest: Value = serde_json::from_reader(zip.by_name("manifest.json").unwrap()).unwrap();
     let files: Vec<_> = entries
         .iter()
         .enumerate()
-        .map(|(index, (path, contents))| {
+        .map(|(index, (path, contents, sha256))| {
             let entry = format!("file-{:02}", index + 1);
             let mut file = zip.by_name(&entry).unwrap();
             let mut actual = Vec::new();
@@ -81,7 +88,7 @@ fn assert_archive(bytes: &[u8], source: &str, entries: &[(&str, &[u8])]) {
             assert!(file.is_file());
             json!({
                 "path": path, "entry": entry, "size_bytes": contents.len(),
-                "sha256": format!("{:x}", Sha256::digest(contents))
+                "sha256": sha256
             })
         })
         .collect();
@@ -154,16 +161,10 @@ fn cli_public_outputs_reach_the_rendered_runner() {
             &["report.xml", "build/tool"][..],
             0,
             "",
-            &[("build/tool", BINARY), ("report.xml", REPORT)][..],
+            &[BINARY, REPORT][..],
             false,
         ),
-        (
-            &["report.xml"][..],
-            17,
-            "",
-            &[("report.xml", REPORT)][..],
-            false,
-        ),
+        (&["report.xml"][..], 17, "", &[REPORT][..], false),
         (&[][..], 0, "", &[][..], false),
         (&["build/tool", "missing.xml"][..], 17, "", &[][..], true),
         (&["build"][..], 0, "", &[][..], true),

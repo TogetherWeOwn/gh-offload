@@ -86,7 +86,7 @@ Local HTTPS tests cover submission and recovery. Live GitHub dispatch, execution
 
 ### Keep selected public files
 
-Repeat `--public-output RELATIVE_FILE` before `--` to publish up to eight files from the runner's checkout. Use only filenames and contents you would publish in the repository. The paths are public request data. GitHub retains the separate public archive for one day.
+Repeat `--public-output RELATIVE_FILE` before `--` to publish up to eight files from the runner's checkout. Use only filenames and contents you would publish in the repository. The paths are public request data. The upload requests one day of retention.
 
 ```sh
 	gh-offload run --public --disposable --detach --repo OWNER/PROJECT --sha FULL_COMMIT \

@@ -147,7 +147,7 @@ mod runner {
     use super::actions_runner::{Run, Source};
     use super::*;
     use gh_offload::actions::Dispatch;
-    use gh_offload::result::{ExpectedReceipt, RESULT_FILE_NAME, TaskOutcome};
+    use gh_offload::result::{ExpectedReceipt, TaskOutcome};
 
     const CHECK: &str = r#"
 import json, os, pathlib, sys
