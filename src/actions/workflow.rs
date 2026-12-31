@@ -127,7 +127,8 @@ impl WorkflowPolicy {
     /// Render the workflow bytes for review or local verification.
     pub fn render(&self) -> String {
         let policy = serde_json::to_string(self).expect("policy has only JSON primitives");
-        TEMPLATE.replacen(
+        // A Windows checkout may have expanded the template's line endings.
+        TEMPLATE.replace("\r\n", "\n").replacen(
             EMPTY_POLICY,
             &format!("          GH_OFFLOAD_POLICY: >-\n            {policy}"),
             1,
