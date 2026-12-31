@@ -47,6 +47,11 @@ class OfflineConnection:
             return
         assert self.host == "storage.invalid" and path.startswith(PREFIX)
         route = path.removeprefix(PREFIX)
+        if route == responses.get("slow_ack"):
+            # Confirm the direct process already exited before delaying the upload.
+            result = os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOWAIT)
+            assert result.si_status == 17
+            time.sleep(1.2)
         if route == responses.get("delay_on"):
             before = time.monotonic
             time.monotonic = lambda: before() + 180
@@ -287,6 +292,20 @@ raise SystemExit(9)
                 entry("file-2", "tracked", b"overlay\0edit"),
                 entry("changes.patch", "changes.patch", patch),
             ],
+        )
+
+    def test_late_event_ack_does_not_replace_exit_or_drop_remaining_output(self):
+        self.task.update(
+            timeout_seconds=1,
+            argv=["sh", "-c", "printf first; printf second >&2; exit 17"],
+        )
+        self.launch(responses={"slow_ack": "events/1"})
+        self.assertEqual(self.completed, {"state": "failed", "exit_code": 17})
+        receipt = json.loads(self.outputs["receipt.json"])
+        self.assertEqual(receipt["process"], {"kind": "exited", "code": 17})
+        self.assertCountEqual(
+            self.events,
+            [{"stream": "stdout", "data": "first"}, {"stream": "stderr", "data": "second"}],
         )
 
     def test_handle_termination_and_timeout_before_checkpointing(self):

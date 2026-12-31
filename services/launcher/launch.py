@@ -274,7 +274,9 @@ def run_task(job, task, work, env):
 
     def interrupt(number, frame):
         nonlocal interrupted
-        interrupted = 124 if number == signal.SIGALRM else 128 + number
+        # Delivery may still be in progress after the command has exited.
+        if child.poll() is None and not interrupted:
+            interrupted = 124 if number == signal.SIGALRM else 128 + number
         stop()
 
     with child, selectors.DefaultSelector() as streams:
@@ -288,8 +290,11 @@ def run_task(job, task, work, env):
             for name in ("stdout", "stderr"):
                 decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
                 streams.register(getattr(child, name), selectors.EVENT_READ, (name, decoder))
-            while streams.get_map() and not interrupted:
-                for key, _ in streams.select(timeout=0.5):
+            while streams.get_map():
+                ready = streams.select(timeout=0.5)
+                if not ready and interrupted:
+                    raise TimeoutError("incomplete stream after termination")
+                for key, _ in ready:
                     name, decoder = key.data
                     block = os.read(key.fd, 32 * 1024)
                     text = decoder.decode(block, final=not block)
@@ -299,7 +304,7 @@ def run_task(job, task, work, env):
                     if not block:
                         streams.unregister(key.fileobj)
             code = child.wait()
-            if interrupted:
+            if interrupted and code == -signal.SIGKILL:
                 return ("timed_out" if interrupted == 124 else "interrupted"), interrupted
             if code < 0:
                 return "signaled", 128 - code
