@@ -8,6 +8,12 @@ stage=setup
 trap 'printf "claude-cli %s failed\n" "$stage" >&3' ERR
 
 [[ "$GITHUB_HEAD_REF" == agents/claude-cli-proof && "$GITHUB_BASE_REF" == agents/claude-public-job ]]
+for path in /etc/claude-code/{managed-settings.json,managed-settings.d,managed-mcp.json}; do
+  if [[ -e "$path" || -L "$path" ]]; then
+    printf 'claude-cli managed-configuration-present\n' >&3
+    exit 1
+  fi
+done
 proof_dir=$(mktemp -d /var/tmp/claude-cli-proof.XXXXXXXX)
 trap 'rm -rf -- "$proof_dir"' EXIT
 
@@ -49,9 +55,6 @@ sudo -n unshare --net --mount --pid --fork --mount-proc --propagation private --
   for directory in "$1" "$2" "$3" /run; do
     mount -t tmpfs -o mode=000 tmpfs "$directory"
   done
-  if [[ -d /etc/claude-code ]]; then
-    mount -t tmpfs -o mode=0555 tmpfs /etc/claude-code
-  fi
   exec setpriv --reuid "$4" --regid "$5" --clear-groups --no-new-privs -- \
     env -i PATH=/usr/bin:/bin /usr/bin/python3 -I -B "$6/proof.py" "$6"
 ' -- "$GITHUB_WORKSPACE" "$RUNNER_TEMP" "$HOME" "$(id -u)" "$(id -g)" "$proof_dir" >&3
