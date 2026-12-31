@@ -165,7 +165,7 @@ fn claim() -> (tempfile::TempDir, Journal, Id) {
         }
     }
     let dir = tempfile::tempdir().unwrap();
-    let journal = Journal::open(dir.path()).unwrap();
+    let journal = Journal::open(&dir.path().join("journal-v1")).unwrap();
     let id = ID.parse().unwrap();
     let number = |id| NonZeroU64::new(id).unwrap();
     let policy =
@@ -239,7 +239,9 @@ fn recovers_after_dropped_reads_by_scanning_all_pages_once() {
     assert!(
         matches!(result, Resolution::Bound(binding) if binding.attempt == 1 && binding.run_id.get() == 421)
     );
-    let reopened = Journal::open_existing(dir.path()).unwrap().unwrap();
+    let reopened = Journal::open_existing(&dir.path().join("journal-v1"))
+        .unwrap()
+        .unwrap();
     let claim = Record::read(&reopened, id).unwrap().unwrap();
     let result = claim
         .resolve(&reopened, |_, _| panic!("stored binding must skip HTTP"))
