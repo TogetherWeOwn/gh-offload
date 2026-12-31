@@ -187,6 +187,9 @@ struct BindingRecord {
 
 impl Record {
     fn read(journal: &Journal, request_id: Id) -> Result<Option<Self>, ClaimError> {
+        if journal.read(&format!("{request_id}.conflict"))?.is_some() {
+            return Err(ClaimError::Conflict);
+        }
         let Some(record) = read_record::<Self>(journal, &claim_name(request_id))? else {
             return Ok(None);
         };
@@ -255,25 +258,26 @@ impl Record {
         journal: &Journal,
         observed: Option<RunBinding>,
     ) -> Result<Submission, SubmissionError> {
-        if let Some(binding) = observed {
-            let record = BindingRecord {
-                version: RECORD_VERSION,
-                request_id: self.request_id.clone(),
-                intent_id: self.intent.intent_id.clone(),
-                claimed_at: self.claimed_at,
-                binding,
-            };
-            if journal.publish(&self.binding_name(), &encode_record(&record))?
-                == ClaimStatus::Acquired
-            {
-                return Ok(Submission::Bound(binding));
-            }
-        }
-        let stored = self.binding(journal)?;
-        if observed.is_some() && stored != observed {
+        let Some(binding) = observed else {
+            return Ok(self
+                .binding(journal)?
+                .map_or(Submission::Uncertain, Submission::Bound));
+        };
+        let bytes = encode_record(&BindingRecord {
+            version: RECORD_VERSION,
+            request_id: self.request_id.clone(),
+            intent_id: self.intent.intent_id.clone(),
+            claimed_at: self.claimed_at,
+            binding,
+        });
+        if journal.publish(&self.binding_name(), &bytes)? == ClaimStatus::Existing
+            && self.binding(journal)? != Some(binding)
+        {
+            // Preserve both observations so a restart cannot silently select the first one.
+            journal.publish(&format!("{}.conflict", self.request_id), &bytes)?;
             return Err(ClaimError::Conflict.into());
         }
-        Ok(stored.map_or(Submission::Uncertain, Submission::Bound))
+        Ok(Submission::Bound(binding))
     }
 }
 
