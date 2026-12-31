@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 struct Manifest {
     version: u8,
     request_id: String,
+    repo: String,
     sha: String,
     generation: u8,
     captured_at: u64,
@@ -22,6 +23,7 @@ pub(crate) struct Point {
 
 pub(crate) fn checkpoint(
     id: &str,
+    repo: &str,
     sha: &str,
     selected: &[String],
     output: &Path,
@@ -58,6 +60,7 @@ pub(crate) fn checkpoint(
             if manifest.version != 1
                 || manifest.request_id != id
                 || !lower_hex(id, 32)
+                || manifest.repo != repo
                 || manifest.sha != sha
                 || !lower_hex(sha, 40)
                 || manifest.generation != generation
@@ -105,7 +108,7 @@ mod tests {
 
     fn saved(generation: u8, id: &str, data: &[u8]) -> (String, Vec<u8>) {
         let bytes = serde_json::to_vec(&json!({
-            "version":1,"request_id":id,"sha":SHA,"generation":generation,"captured_at":100,
+            "version":1,"request_id":id,"repo":"Example/Private","sha":SHA,"generation":generation,"captured_at":100,
             "files":[{"name":PATCH,"path":PATCH,"size":data.len(),"sha256":hash(data)}]
         }))
         .unwrap();
@@ -139,14 +142,14 @@ mod tests {
             n if n == corrupt => Some(b"bad!".to_vec()),
             _ => panic!("unexpected object"),
         };
-        let report = checkpoint(ID, SHA, &[], &out, &keys, load)
+        let report = checkpoint(ID, "Example/Private", SHA, &[], &out, &keys, load)
             .unwrap_or_else(|_| panic!("missing baseline"));
         assert_eq!(report.generation, 1);
         assert_eq!(report.rejected_generations, [4, 3, 2]);
         assert_eq!(std::fs::read(out.join(PATCH)).unwrap(), b"base");
-        assert!(checkpoint(ID, SHA, &[], &out, &keys[1..2], load).is_ok());
+        assert!(checkpoint(ID, "Example/Private", SHA, &[], &out, &keys[1..2], load).is_ok());
         std::fs::write(out.join(PATCH), b"local").unwrap();
-        assert!(checkpoint(ID, SHA, &[], &out, &keys, load).is_err());
+        assert!(checkpoint(ID, "Example/Private", SHA, &[], &out, &keys, load).is_err());
         assert_eq!(std::fs::read(out.join(PATCH)).unwrap(), b"local");
         assert_eq!(dir.path().read_dir().unwrap().count(), 1);
     }
@@ -156,7 +159,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let names = [saved(1, ID, b"one").0, saved(1, ID, b"two").0];
         let out = dir.path().join("output");
-        assert!(checkpoint(ID, SHA, &[], &out, &names, |_, _| panic!()).is_err());
+        assert!(
+            checkpoint(
+                ID,
+                "Example/Private",
+                SHA,
+                &[],
+                &out,
+                &names,
+                |_, _| panic!()
+            )
+            .is_err()
+        );
         assert!(!out.exists());
     }
 }

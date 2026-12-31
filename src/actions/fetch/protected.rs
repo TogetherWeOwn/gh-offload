@@ -25,6 +25,7 @@ struct Object<T>(#[serde(deserialize_with = "deserialize_object")] T);
 struct Receipt {
     version: u8,
     request_id: String,
+    repo: Option<String>,
     sha: String,
     exit_code: u8,
     process: Process,
@@ -84,6 +85,7 @@ fn path_hash(path: &str) -> String {
 
 pub(crate) fn recover(
     id: &str,
+    repo: &str,
     sha: &str,
     exit_code: u8,
     selected: &[String],
@@ -91,7 +93,7 @@ pub(crate) fn recover(
     mut load: impl FnMut(&str, usize) -> Option<Vec<u8>>,
 ) -> Result<Recovery, Failure> {
     let receipt = load(RECEIPT, MANIFEST_LIMIT as usize).ok_or(OutputDownloadFailed)?;
-    let (files, result) = receipt_files(&receipt, id, sha, exit_code, selected)?;
+    let (files, result) = receipt_files(&receipt, id, repo, sha, exit_code, selected)?;
     publish(output, &receipt, &files, &mut load)?;
     Ok(result)
 }
@@ -125,6 +127,7 @@ fn publish(
 fn receipt_files(
     bytes: &[u8],
     id: &str,
+    repo: &str,
     sha: &str,
     exit_code: u8,
     selected: &[String],
@@ -137,6 +140,8 @@ fn receipt_files(
     if receipt.version != 1
         || receipt.request_id != id
         || !lower_hex(id, 32)
+        // Pre-checkpoint receipts are still readable, but cannot be restored.
+        || receipt.repo.as_deref().is_some_and(|name| name != repo)
         || receipt.sha != sha
         || !lower_hex(sha, 40)
         || receipt.exit_code != exit_code
@@ -279,11 +284,19 @@ mod tests {
             _ => panic!("unexpected download"),
         };
         assert!(matches!(
-            recover(ID, SHA, 0, &expected(), &output, &mut load),
+            recover(
+                ID,
+                "Example/Private",
+                SHA,
+                0,
+                &expected(),
+                &output,
+                &mut load
+            ),
             Err(OutputDownloadFailed)
         ));
         assert_eq!(fs::read_dir(parent.path()).unwrap().count(), 0);
-        assert!(recover(ID, SHA, 0, &expected(), &output, load).is_ok());
+        assert!(recover(ID, "Example/Private", SHA, 0, &expected(), &output, load).is_ok());
         for (path, expected) in [
             ("receipt.json", raw.as_slice()),
             ("test/results.txt", REPORT),
@@ -302,12 +315,23 @@ mod tests {
                 0o700
             );
         }
-        let repeat = || recover(ID, SHA, 0, &expected(), &output, receipt_only(&raw));
+        let repeat = || {
+            recover(
+                ID,
+                "Example/Private",
+                SHA,
+                0,
+                &expected(),
+                &output,
+                receipt_only(&raw),
+            )
+        };
         assert!(repeat().is_ok());
         let changed = receipt().to_string();
         assert!(matches!(
             recover(
                 ID,
+                "Example/Private",
                 SHA,
                 0,
                 &expected(),
@@ -320,7 +344,15 @@ mod tests {
         let alias = parent.path().join("alias");
         symlink(&output, &alias).unwrap();
         assert!(matches!(
-            recover(ID, SHA, 0, &expected(), &alias, receipt_only(&raw)),
+            recover(
+                ID,
+                "Example/Private",
+                SHA,
+                0,
+                &expected(),
+                &alias,
+                receipt_only(&raw)
+            ),
             Err(Failure::OutputDestinationOccupied)
         ));
         let path = output.join("test/results.txt");
@@ -348,15 +380,23 @@ mod tests {
             if !has_report {
                 data["files"].as_array_mut().unwrap().remove(0);
             }
-            let result = recover(ID, SHA, 17, &selected, &output, |name, limit| match name {
-                "receipt.json" => Some(data.to_string().into_bytes()),
-                "file-8" if has_report => Some(REPORT.to_vec()),
-                "changes.patch" => {
-                    assert_eq!(limit, 0);
-                    Some(vec![])
-                }
-                _ => panic!("unexpected download"),
-            });
+            let result = recover(
+                ID,
+                "Example/Private",
+                SHA,
+                17,
+                &selected,
+                &output,
+                |name, limit| match name {
+                    "receipt.json" => Some(data.to_string().into_bytes()),
+                    "file-8" if has_report => Some(REPORT.to_vec()),
+                    "changes.patch" => {
+                        assert_eq!(limit, 0);
+                        Some(vec![])
+                    }
+                    _ => panic!("unexpected download"),
+                },
+            );
             assert!(result.is_ok());
             assert_eq!(fs::read(output.join("changes.patch")).unwrap(), b"");
             assert_eq!(output.join("test/results.txt").exists(), has_report);
@@ -371,6 +411,7 @@ mod tests {
             assert!(matches!(
                 recover(
                     id,
+                    "Example/Private",
                     sha,
                     0,
                     &expected(),
@@ -382,6 +423,7 @@ mod tests {
         };
         let raw = receipt().to_string();
         for bad in [
+            raw.replacen('{', r#"{"repo":"other/project","#, 1),
             raw.replace("exited", "start_failed"),
             raw.replace("exited", "timed_out"),
             raw.replace("exited", "interrupted"),
@@ -424,12 +466,20 @@ mod tests {
             } else {
                 data["files"][1]["size"] = json!(size);
             }
-            let result = recover(ID, SHA, 0, &expected(), &output, |name, _| match name {
-                "receipt.json" => Some(data.to_string().into_bytes()),
-                "file-1" => Some(REPORT.to_vec()),
-                "changes.patch" => Some(DIFF.to_vec()),
-                _ => panic!("unexpected download"),
-            });
+            let result = recover(
+                ID,
+                "Example/Private",
+                SHA,
+                0,
+                &expected(),
+                &output,
+                |name, _| match name {
+                    "receipt.json" => Some(data.to_string().into_bytes()),
+                    "file-1" => Some(REPORT.to_vec()),
+                    "changes.patch" => Some(DIFF.to_vec()),
+                    _ => panic!("unexpected download"),
+                },
+            );
             assert!(matches!(result, Err(InvalidOutputArtifact)));
             assert_eq!(fs::read_dir(parent.path()).unwrap().count(), 0);
         }
@@ -439,15 +489,23 @@ mod tests {
     fn a_destination_created_during_download_is_preserved() {
         let parent = tempfile::tempdir().unwrap();
         let output = parent.path().join("result");
-        let result = recover(ID, SHA, 0, &expected(), &output, |name, _| match name {
-            "receipt.json" => Some(receipt().to_string().into_bytes()),
-            "file-1" => Some(REPORT.to_vec()),
-            "changes.patch" => {
-                fs::create_dir(&output).unwrap();
-                Some(DIFF.to_vec())
-            }
-            _ => panic!("unexpected download"),
-        });
+        let result = recover(
+            ID,
+            "Example/Private",
+            SHA,
+            0,
+            &expected(),
+            &output,
+            |name, _| match name {
+                "receipt.json" => Some(receipt().to_string().into_bytes()),
+                "file-1" => Some(REPORT.to_vec()),
+                "changes.patch" => {
+                    fs::create_dir(&output).unwrap();
+                    Some(DIFF.to_vec())
+                }
+                _ => panic!("unexpected download"),
+            },
+        );
         assert!(matches!(result, Err(Failure::OutputDestinationOccupied)));
         assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
         assert_eq!(fs::read_dir(parent.path()).unwrap().count(), 1);
@@ -461,6 +519,7 @@ mod tests {
             let raw = data.to_string();
             let result = recover(
                 ID,
+                "Example/Private",
                 SHA,
                 code,
                 &expected(),

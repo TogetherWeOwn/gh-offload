@@ -180,6 +180,7 @@ fn perform(
                 serde_json::from_value(status["outputs"].clone()).map_err(|_| BAD_BINDING)?;
             let point = super::fetch::protected::checkpoint(
                 &saved.worker,
+                saved.repository()?,
                 &saved.identity.workflow_sha,
                 &saved.selected,
                 &output,
@@ -209,6 +210,7 @@ fn perform(
             use super::fetch::protected::{self, Process};
             let recovery = protected::recover(
                 &saved.worker,
+                saved.repository()?,
                 &saved.identity.workflow_sha,
                 code,
                 &saved.selected,
@@ -254,6 +256,14 @@ struct Saved {
 }
 
 impl Saved {
+    fn repository(&self) -> Result<&str> {
+        self.identity
+            .workflow_ref
+            .split_once("/.github/workflows/")
+            .map(|(repo, _)| repo)
+            .ok_or(BAD_BINDING)
+    }
+
     fn load(journal: &Journal, id: Id, origin: &str) -> Result<Self> {
         let bytes = journal
             .read(&format!("{id}.private"))

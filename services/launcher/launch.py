@@ -451,6 +451,7 @@ class Checkpoints:
         manifest = {
             "version": 1,
             "request_id": self.job.request_id,
+            "repo": self.task["repo"],
             "sha": self.task["sha"],
             "generation": self.generation,
             "captured_at": captured_at,
@@ -506,6 +507,7 @@ def collect(job, task, result, root, work, env):
     receipt = {
         "version": 1,
         "request_id": job.request_id,
+        "repo": task["repo"],
         "sha": task["sha"],
         "exit_code": code,
         "process": {"kind": kind, "code": result[1]},

@@ -241,6 +241,7 @@ print('::error::' + sys.argv[1], file=sys.stderr)
             {
                 "version": 1,
                 "request_id": ID,
+                "repo": REPO,
                 "sha": self.sha,
                 "exit_code": 0,
                 "process": {"kind": "exited", "code": 0},
@@ -478,6 +479,7 @@ time.sleep(0.5)
             manifest = json.loads(raw)
             self.assertEqual(manifest["generation"], generation)
             self.assertEqual(manifest["request_id"], ID)
+            self.assertEqual(manifest["repo"], REPO)
             self.assertEqual(manifest["sha"], self.sha)
             for item in manifest["files"]:
                 key = "blob-" + item["sha256"]

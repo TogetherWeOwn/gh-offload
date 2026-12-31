@@ -65,12 +65,18 @@ fn paths(list: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn read_patch(root: &Dir, directory: &str, sha: &str, remaining: &mut usize) -> Result<String> {
+fn read_patch(
+    root: &Dir,
+    directory: &str,
+    repo: &str,
+    sha: &str,
+    remaining: &mut usize,
+) -> Result<String> {
     let receipt =
         snapshot::read_input(root, &format!("{directory}/receipt.json"), &mut (16 * 1024))
             .map_err(|_| "invalid_local_input")?;
     let manifest: Value = serde_json::from_slice(&receipt).map_err(|_| INVALID)?;
-    if manifest["version"] != 1 || manifest["sha"] != sha {
+    if manifest["version"] != 1 || manifest["repo"] != repo || manifest["sha"] != sha {
         return Err(INVALID);
     }
     let entries = manifest["files"].as_array().ok_or(INVALID)?;
@@ -121,7 +127,7 @@ impl Task {
         let restore_patch = m
             .restore_from
             .as_deref()
-            .map(|directory| read_patch(&root, directory, &m.sha, &mut remaining))
+            .map(|directory| read_patch(&root, directory, &m.repo, &m.sha, &mut remaining))
             .transpose()?;
         for path in m.files {
             let bytes = snapshot::read_input(&root, &path, &mut remaining)
