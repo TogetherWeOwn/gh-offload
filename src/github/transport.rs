@@ -72,7 +72,11 @@ impl Http {
     }
 
     pub(super) fn get(&self, endpoint: Endpoint<'_>) -> Result<Vec<u8>, ReadIssue> {
-        let mut response = self.get_response(&endpoint.path(), endpoint.media_type())?;
+        self.get_path(&endpoint.path(), endpoint.media_type())
+    }
+
+    pub(super) fn get_path(&self, path: &str, media_type: &str) -> Result<Vec<u8>, ReadIssue> {
+        let mut response = self.get_response(path, media_type)?;
         read_body(&mut response, 256 * 1024)
     }
 

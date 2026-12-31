@@ -162,6 +162,7 @@ dependencies = [
  "directories",
  "form_urlencoded",
  "getrandom 0.4.4",
+ "ring",
  "serde",
  "serde_json",
  "tempfile",

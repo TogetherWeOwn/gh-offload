@@ -4,13 +4,17 @@ use std::num::NonZeroU64;
 
 use serde::Serialize;
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub(crate) struct GitHubId(NonZeroU64);
 
 impl GitHubId {
     pub(crate) fn new(value: u64) -> Option<Self> {
         NonZeroU64::new(value).map(Self)
+    }
+
+    pub(crate) fn nonzero(self) -> NonZeroU64 {
+        self.0
     }
 }
 
@@ -24,6 +28,7 @@ impl fmt::Display for GitHubId {
 #[serde(transparent)]
 pub(crate) struct Repository(String);
 
+#[derive(Debug)]
 pub(crate) enum RepositoryError {
     UnsupportedHost,
     InvalidName,
@@ -62,7 +67,7 @@ impl Repository {
     }
 }
 
-#[derive(Serialize)]
+#[derive(PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub(crate) struct CommitSha(String);
 

@@ -1,5 +1,6 @@
 use std::ffi::{OsStr, OsString};
 
+use crate::actions::init;
 use crate::journal::Id;
 use crate::output::{Error, Format};
 use crate::request::{
@@ -12,12 +13,16 @@ pub(crate) const HELP: &str =
 
 Usage
   gh-offload doctor [--repo OWNER/PROJECT [--sha FULL_COMMIT]]
+  gh-offload init --repo OWNER/PROJECT [--dry-run | --open-pr [--approve APPROVAL] | --setup-status]
   gh-offload run --dry-run --repo OWNER/PROJECT --sha FULL_COMMIT [--public] -- PROGRAM [ARG...]
   gh-offload agent --provider PROVIDER --repo OWNER/PROJECT [--sha FULL_COMMIT]
   gh-offload status REQUEST_ID [--offline]
 
 Options
   --offline          Skip GitHub and all credential reads
+  --open-pr          Request a draft setup PR. GitHub writes are disabled in this preview.
+  --approve          Approve the exact setup preview for a draft PR
+  --setup-status     Read the recorded setup request and check GitHub for its PR
   --json             Write one versioned result
   --jsonl            Write one sequenced final result
   --public           Acknowledge potential publication in a future public Actions run
@@ -29,6 +34,7 @@ All other operations require a future release.";
 
 pub(crate) enum Invocation {
     Inspect(Request),
+    Init(init::Request),
     Status { request_id: Id, mode: ReadMode },
     Help,
     Version,
@@ -60,6 +66,9 @@ struct Options {
     provider: Option<Provider>,
     offline: bool,
     dry_run: bool,
+    open_pr: bool,
+    approve: Option<String>,
+    setup_status: bool,
     public: bool,
     prompt_stdin: bool,
 }
@@ -103,11 +112,19 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
             }
             "--offline" => set_flag(&mut options.offline, inline)?,
             "--dry-run" => set_flag(&mut options.dry_run, inline)?,
+            "--open-pr" => set_flag(&mut options.open_pr, inline)?,
+            "--approve" => {
+                let value = inline_or_next(inline, &mut args)?;
+                options.approve = Some(once(options.approve, value)?);
+            }
+            "--setup-status" => set_flag(&mut options.setup_status, inline)?,
             "--public" => set_flag(&mut options.public, inline)?,
             "--prompt-stdin" => set_flag(&mut options.prompt_stdin, inline)?,
             "--detach" | "--snapshot" | "--from-checkpoint" => return Err(Error::Unavailable),
-            "doctor" | "run" | "agent" | "status" if command.is_none() => command = Some(arg),
-            "init" | "snapshot" | "checkpoint" | "wait" | "logs" | "fetch" | "cancel"
+            "doctor" | "init" | "run" | "agent" | "status" if command.is_none() => {
+                command = Some(arg);
+            }
+            "snapshot" | "checkpoint" | "wait" | "logs" | "fetch" | "cancel"
             | "recover" | "batch"
                 if command.is_none() =>
             {
@@ -134,7 +151,14 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
     } else {
         Publication::Protected
     };
-    let operation = match command.as_deref().and_then(OsStr::to_str) {
+    let command = command.as_deref().and_then(OsStr::to_str);
+    if command == Some("init") {
+        return parse_init(options, mode, tail.is_none());
+    }
+    if options.open_pr || options.approve.is_some() || options.setup_status {
+        return Err(Error::InvalidOption);
+    }
+    let operation = match command {
         Some("status")
             if tail.is_none()
                 && !options.dry_run
@@ -182,6 +206,36 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
         _ => return Err(Error::InvalidOption),
     };
     Ok(Invocation::Inspect(Request { mode, operation }))
+}
+
+fn parse_init(options: Options, mode: ReadMode, no_tail: bool) -> Result<Invocation, Error> {
+    if !no_tail
+        || options.sha.is_some()
+        || options.provider.is_some()
+        || options.public
+        || options.prompt_stdin
+        || ((options.open_pr || options.setup_status) && (options.offline || options.dry_run))
+        || (options.open_pr && options.setup_status)
+        || (options.approve.is_some() && !options.open_pr)
+    {
+        return Err(Error::InvalidOption);
+    }
+    Ok(Invocation::Init(init::Request {
+        repo: options.repo.ok_or(Error::SourceDecisionRequired)?,
+        mode,
+        intent: if let Some(approval) = options.approve {
+            if !init::valid_approval(&approval) {
+                return Err(Error::InvalidSetupApproval);
+            }
+            init::Intent::Approved(approval)
+        } else if options.setup_status {
+            init::Intent::Status
+        } else if options.open_pr {
+            init::Intent::OpenPullRequest
+        } else {
+            init::Intent::Preview
+        },
+    }))
 }
 
 fn inline_or_next(

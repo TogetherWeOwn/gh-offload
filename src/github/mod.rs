@@ -1,3 +1,4 @@
+pub(crate) mod setup;
 mod transport;
 
 use serde::{Deserialize, Serialize};
@@ -5,12 +6,12 @@ use serde::{Deserialize, Serialize};
 use crate::request::{CommitSha, GitHubId, ReadMode, Repository, Target, Visibility};
 use transport::{Credential, Http};
 
+use crate::actions::WORKFLOW_PATH;
+
 #[cfg(unix)]
 pub(crate) use transport::{API_VERSION, RunReader};
 
-pub(crate) const WORKFLOW_PATH: &str = ".github/workflows/gh-offload.yml";
-
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ReadIssue {
     Offline,
@@ -35,6 +36,7 @@ pub(crate) enum ReadIssue {
     SearchLimit,
     #[cfg(unix)]
     NoMatchingRun,
+    Changed,
 }
 
 impl ReadIssue {
@@ -74,6 +76,7 @@ impl ReadIssue {
             Self::SearchLimit => "The workflow run search reached GitHub's 1,000-result limit.",
             #[cfg(unix)]
             Self::NoMatchingRun => "No matching run was visible in the submission window.",
+            Self::Changed => "GitHub metadata changed during inspection. Repeat the preview.",
         }
     }
 }
@@ -120,7 +123,7 @@ pub(crate) enum Authentication {
 pub(crate) struct RepositoryMetadata {
     #[serde(skip)]
     pub(crate) id: GitHubId,
-    name: String,
+    pub(crate) name: String,
     pub(crate) visibility: Visibility,
     pub(crate) default_branch: String,
     pub(crate) fork: bool,
@@ -215,7 +218,9 @@ fn read(
 ) -> Metadata {
     let authentication = if has_credential {
         match get(Endpoint::User).and_then(|body| parse_user(&body)) {
-            Ok(user_id) => Authentication::User { user_id },
+            Ok(id) => Authentication::User {
+                user_id: id.to_string(),
+            },
             Err(reason) => Authentication::CredentialIdentityUnknown { reason },
         }
     } else {
@@ -257,15 +262,13 @@ fn decode<T: for<'de> Deserialize<'de>>(body: &[u8]) -> Result<T, ReadIssue> {
     serde_json::from_slice(body).map_err(|_| ReadIssue::InvalidResponse)
 }
 
-fn parse_user(body: &[u8]) -> Result<String, ReadIssue> {
+fn parse_user(body: &[u8]) -> Result<GitHubId, ReadIssue> {
     #[derive(Deserialize)]
     struct User {
         id: u64,
     }
     let user: User = decode(body)?;
-    GitHubId::new(user.id)
-        .map(|id| id.to_string())
-        .ok_or(ReadIssue::InvalidResponse)
+    GitHubId::new(user.id).ok_or(ReadIssue::InvalidResponse)
 }
 
 fn parse_repository(requested: &Repository, body: &[u8]) -> Result<RepositoryMetadata, ReadIssue> {

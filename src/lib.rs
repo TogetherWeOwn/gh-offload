@@ -18,6 +18,10 @@ pub fn run(args: impl IntoIterator<Item = OsString>, stdout: &mut impl Write) ->
             Err(error) => output::Record::error(error),
         },
         Ok(cli::Invocation::Status { request_id, mode }) => status::inspect(request_id, mode),
+        Ok(cli::Invocation::Init(request)) => match actions::init::inspect(request) {
+            Ok(report) => output::Record::setup(report),
+            Err(error) => output::Record::error(error),
+        },
         Ok(cli::Invocation::Help) => output::Record::help(),
         Ok(cli::Invocation::Version) => output::Record::version(),
         Err(error) => output::Record::error(error),
