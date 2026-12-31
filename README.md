@@ -22,8 +22,20 @@ Use `snapshot create` to save a local setup. Select an alias or exact digest wit
 
 On Unix, use `run --public --disposable --detach` to submit an approved public check and `status REQUEST_ID` to look it up. Once you have a saved binding, use `wait REQUEST_ID` to follow that GitHub Actions attempt. The task result stays unknown. [Wait for a saved run attempt](docs/cli.md#wait-for-a-saved-run-attempt).
 
+## Run Codex on a GitHub machine today
+
+`scripts/gh-offload-codex` is an interim tool until the Rust CLI covers it. It starts unmodified Codex on a GitHub-hosted runner against a public repository and waits for the result:
+
+```sh
+scripts/gh-offload-codex --repo OWNER/NAME "Fix the failing test in src/lib.rs and run cargo test"
+scripts/gh-offload-codex --repo OWNER/NAME --detach "..."   # prints a JOB_ID
+scripts/gh-offload-codex wait JOB_ID --apply                 # fetch the reply and apply the patch
+```
+
+Codex uses the operator's ChatGPT subscriptions without any sign-in on the runner. The runner joins the operator's NetBird network as a temporary peer that can reach only Switcher's sharing port on the operator's server, and Codex's requests go through that [Switcher](https://github.com/00xmario/Switcher). Tokens and their refreshes stay on the server. The prompt, the reply and the patch are public, because they appear in this public repository's Actions run. Details are in [codex-agent.yml](.github/workflows/codex-agent.yml).
+
 ## Planned execution
 
 The [design](docs/design.md) describes how a reviewed workflow would run tasks on GitHub Actions. Standard GitHub-hosted compute is free for public repositories. Private jobs draw on included usage and may incur charges. Public runs reveal workflow metadata. The privacy design routes confidential inputs and outputs through a separately verified private destination. [Read the platform research](docs/research.md).
 
-Private checkpoints will preserve approved work so it can be restored on a fresh runner. Codex, Claude Code, and Antigravity previews refuse dispatch until the applicable subscription and isolation requirements are met. [Read the release plan](docs/plan.md) and [project brief](docs/brief.md).
+Private checkpoints will preserve approved work so it can be restored on a fresh runner. Run Harness Switch or Switcher and the selected unmodified client on the GitHub machine. Trust the approved job, keep credentials out of public output and use only the official client for provider requests. [Subscription support](docs/evidence/agent-access.md) varies by provider. Never fall back to paid APIs. [Read the release plan](docs/plan.md) and [project brief](docs/brief.md).

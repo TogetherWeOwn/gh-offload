@@ -1,0 +1,76 @@
+name: P0 checkpoint probe
+run-name: P0 checkpoint ${{ inputs.marker }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      marker:
+        description: Fresh random 32-character lowercase hex string with no private data
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  save:
+    name: Fail and save
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Validate fixture request
+        shell: bash
+        env:
+          MARKER: ${{ inputs.marker }}
+        run: |
+          [[ "$MARKER" =~ ^[0-9a-f]{32}$ ]]
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 ]]
+
+      - name: Run synthetic task
+        id: task
+        shell: bash
+        run: |
+          checkpoint="$RUNNER_TEMP/p0-checkpoint"
+          mkdir "$checkpoint"
+          status=0
+          bash -e -c 'printf "gh-offload P0 checkpoint\n" > "$1"; exit 17' bash "$checkpoint/payload.txt" || status=$?
+          printf '%s\n' "$status" > "$checkpoint/exit-code.txt"
+          printf 'exit_code=%s\n' "$status" >> "$GITHUB_OUTPUT"
+          printf 'run_id=%s attempt=%s task_exit=%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$status"
+          exit "$status"
+
+      - name: Upload checkpoint
+        if: ${{ failure() && !cancelled() && steps.task.outputs.exit_code == '17' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: checkpoint-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/p0-checkpoint/payload.txt
+            ${{ runner.temp }}/p0-checkpoint/exit-code.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  restore:
+    name: Restore and verify
+    needs: save
+    if: ${{ !cancelled() && needs.save.result == 'failure' && github.run_attempt == 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check restore destination is absent
+        shell: bash
+        run: |
+          test ! -e "$RUNNER_TEMP/p0-checkpoint"
+
+      - name: Download checkpoint
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: checkpoint-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/p0-checkpoint
+
+      - name: Verify payload and task exit
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/p0-checkpoint"
+          printf '%s  payload.txt\n' 549fa60b2f1def3ca027f8ca5f7473b23b67299d70ee0ce6231dfc90b6d47df0 | sha256sum --check --strict
+          printf '17\n' | cmp - exit-code.txt
+          printf 'run_id=%s attempt=%s restored_task_exit=17\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"

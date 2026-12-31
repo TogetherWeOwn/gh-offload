@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# gh-offload-codex: run one unmodified Codex task on a GitHub-hosted machine.
+#
+# Codex runs on the GitHub machine. Its model requests go through the
+# Switcher on this server over NetBird, so no ChatGPT sign-in is copied to
+# GitHub. See .github/workflows/codex-agent.yml.
+#
+# Interim tool until the Rust gh-offload CLI takes this over.
+set -euo pipefail
+
+DISPATCH_REPO=${GH_OFFLOAD_REPO:-TogetherWeOwn/gh-offload}
+WORKFLOW=codex-agent.yml
+POLL_SECONDS=${GH_OFFLOAD_POLL_SECONDS:-10}
+
+usage() {
+	cat <<'EOF'
+Usage:
+  gh-offload-codex [options] PROMPT...     start a Codex task and wait for it
+  gh-offload-codex [options] -             read the prompt from standard input
+  gh-offload-codex wait JOB_ID [options]   wait for a started task and fetch it
+
+Options:
+  -r, --repo OWNER/NAME   public repository to work in (default: TogetherWeOwn/gh-offload)
+      --ref REF           branch, tag or commit (default: the repository's default branch)
+  -m, --model MODEL       Codex model (default: Codex's default)
+  -t, --timeout MINUTES   job time limit, 5 to 300 (default: 60)
+  -o, --out DIR           where to save the result (default: ./gh-offload-results/JOB_ID)
+      --apply             apply Codex's changes to the Git checkout in the current directory
+      --detach            start the task, print its JOB_ID and return
+      --json              print a JSON summary on standard output instead of the reply
+  -h, --help              show this help
+
+The prompt, the repository and the results are public: they appear in the
+public Actions run of the dispatch repository.
+
+Exit status: Codex's own exit code; 2 for usage errors; 3 when the run ended
+without a result (cancelled, timed out, or setup failed).
+EOF
+}
+
+die() { printf 'gh-offload-codex: %s\n' "$1" >&2; exit "${2:-1}"; }
+note() { printf '%s\n' "$*" >&2; }
+
+target_repo=TogetherWeOwn/gh-offload
+ref="" model="" timeout=60 out="" apply=0 detach=0 json=0 job_id="" prompt=""
+mode="start"
+if [[ "${1:-}" == wait ]]; then
+	mode="wait"
+	job_id=${2:-}
+	[[ -n "$job_id" ]] || die "wait needs a JOB_ID" 2
+	shift 2
+fi
+
+words=()
+while (($#)); do
+	case "$1" in
+	-r | --repo) target_repo=${2:?}; shift 2 ;;
+	--ref) ref=${2:?}; shift 2 ;;
+	-m | --model) model=${2:?}; shift 2 ;;
+	-t | --timeout) timeout=${2:?}; shift 2 ;;
+	-o | --out) out=${2:?}; shift 2 ;;
+	--apply) apply=1; shift ;;
+	--detach) detach=1; shift ;;
+	--json) json=1; shift ;;
+	-h | --help) usage; exit 0 ;;
+	--) shift; words+=("$@"); break ;;
+	-) words+=("-"); shift ;;
+	-*) die "unknown option $1 (see --help)" 2 ;;
+	*) words+=("$1"); shift ;;
+	esac
+done
+
+command -v gh > /dev/null || die "the GitHub CLI (gh) is required"
+command -v jq > /dev/null || die "jq is required"
+[[ "$target_repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "--repo must look like owner/name" 2
+if ! [[ "$timeout" =~ ^[0-9]+$ ]] || ((timeout < 5 || timeout > 300)); then
+	die "--timeout must be 5 to 300 minutes" 2
+fi
+
+if [[ $mode == start ]]; then
+	if [[ ${#words[@]} -eq 1 && ${words[0]} == "-" ]]; then
+		prompt=$(cat)
+	else
+		prompt=${words[*]:-}
+	fi
+	[[ -n "${prompt//[[:space:]]/}" ]] || die "give a prompt (see --help)" 2
+	# Bash randomness only: some systems shadow od or xxd with other programs.
+	job_id=$(printf 'codex-%s-%04x%04x%04x' "$(date -u +%Y%m%dT%H%M%SZ)" "$RANDOM" "$RANDOM" "$$")
+	gh workflow run "$WORKFLOW" --repo "$DISPATCH_REPO" --ref main \
+		-f job_id="$job_id" -f prompt="$prompt" -f repo="$target_repo" \
+		-f ref="$ref" -f model="$model" -f timeout_minutes="$timeout" > /dev/null ||
+		die "GitHub refused the dispatch"
+	note "Started $job_id: Codex in $target_repo${ref:+ at $ref}."
+elif [[ ${#words[@]} -gt 0 ]]; then
+	die "wait takes no prompt" 2
+fi
+
+# Find the run by its run name, which carries the job id.
+run_id=""
+for _ in $(seq 1 60); do
+	run_id=$(gh run list --repo "$DISPATCH_REPO" --workflow "$WORKFLOW" --event workflow_dispatch \
+		--limit 100 --json databaseId,displayTitle \
+		--jq ".[] | select(.displayTitle == \"codex $job_id\") | .databaseId" 2> /dev/null | head -n 1) || true
+	[[ -n "$run_id" ]] && break
+	sleep 3
+done
+[[ -n "$run_id" ]] || die "could not find the run for $job_id; check again with: gh-offload-codex wait $job_id" 3
+url="https://github.com/$DISPATCH_REPO/actions/runs/$run_id"
+note "Run: $url"
+
+if ((detach)); then
+	if ((json)); then
+		jq -n --arg job_id "$job_id" --arg run_id "$run_id" --arg url "$url" \
+			'{job_id: $job_id, run_id: $run_id, url: $url, status: "started"}'
+	else
+		printf '%s\n' "$job_id"
+	fi
+	exit 0
+fi
+
+last=""
+while :; do
+	state=$(gh run view "$run_id" --repo "$DISPATCH_REPO" --json status,conclusion \
+		--jq '.status + " " + .conclusion' 2> /dev/null) || state="unknown "
+	if [[ "$state" != "$last" ]]; then
+		note "Status: ${state% }"
+		last=$state
+	fi
+	[[ "$state" == completed* ]] && break
+	sleep "$POLL_SECONDS"
+done
+conclusion=${state#completed }
+
+out=${out:-./gh-offload-results/$job_id}
+mkdir -p "$out"
+if ! gh run download "$run_id" --repo "$DISPATCH_REPO" --name "codex-result-$job_id" --dir "$out" 2> /dev/null ||
+	[[ ! -s "$out/result.json" ]]; then
+	if ((json)); then
+		jq -n --arg job_id "$job_id" --arg run_id "$run_id" --arg url "$url" --arg conclusion "$conclusion" \
+			'{job_id: $job_id, run_id: $run_id, url: $url, conclusion: $conclusion, result: null}'
+	fi
+	die "the run ended ($conclusion) without a result; see $url" 3
+fi
+
+codex_exit=$(jq -r '.codex_exit' "$out/result.json")
+changed=$(jq -r '.changed_files' "$out/result.json")
+applied=false
+if ((apply)) && [[ -s "$out/changes.patch" ]]; then
+	git apply --3way "$out/changes.patch" || die "the changes did not apply cleanly; the patch is in $out/changes.patch"
+	applied=true
+	note "Applied $changed changed files to $(git rev-parse --show-toplevel)."
+fi
+
+if ((json)); then
+	jq --arg url "$url" --arg conclusion "$conclusion" --arg out "$out" --argjson applied "$applied" \
+		'. + {url: $url, conclusion: $conclusion, result_dir: $out, applied: $applied,
+		      reply_file: ($out + "/reply.md"), patch_file: ($out + "/changes.patch")}' "$out/result.json"
+else
+	cat "$out/reply.md" 2> /dev/null || true
+	note ""
+	note "Codex exit $codex_exit, $changed changed files. Result: $out"
+	[[ -s "$out/changes.patch" ]] && ! $applied && note "Apply the changes with: git apply --3way $out/changes.patch"
+fi
+exit "$codex_exit"
