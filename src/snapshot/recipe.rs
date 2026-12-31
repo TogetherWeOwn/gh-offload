@@ -46,7 +46,7 @@ enum Runtime {
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
-enum Platform {
+pub(crate) enum Platform {
     #[serde(rename = "linux/amd64")]
     LinuxAmd64,
     #[serde(rename = "linux/arm64")]
@@ -59,6 +59,19 @@ enum Platform {
     WindowsAmd64,
     #[serde(rename = "windows/arm64")]
     WindowsArm64,
+}
+
+impl std::fmt::Display for Platform {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(match self {
+            Self::LinuxAmd64 => "linux/amd64",
+            Self::LinuxArm64 => "linux/arm64",
+            Self::MacosAmd64 => "macos/amd64",
+            Self::MacosArm64 => "macos/arm64",
+            Self::WindowsAmd64 => "windows/amd64",
+            Self::WindowsArm64 => "windows/arm64",
+        })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -147,7 +160,7 @@ struct Fingerprint {
 pub(crate) struct Resolved {
     version: u32,
     runtime: Runtime,
-    platform: Platform,
+    pub(super) platform: Platform,
     image: Option<String>,
     pub(super) agent: Option<BlockedAgent>,
     tools: Vec<Tool>,
@@ -164,15 +177,7 @@ impl Resolved {
             Runtime::Native => "native",
             Runtime::Container => "container",
         };
-        let platform = match self.platform {
-            Platform::LinuxAmd64 => "linux/amd64",
-            Platform::LinuxArm64 => "linux/arm64",
-            Platform::MacosAmd64 => "macos/amd64",
-            Platform::MacosArm64 => "macos/arm64",
-            Platform::WindowsAmd64 => "windows/amd64",
-            Platform::WindowsArm64 => "windows/arm64",
-        };
-        writeln!(out, "Runtime {runtime} on {platform}")?;
+        writeln!(out, "Runtime {runtime} on {}", self.platform)?;
         if let Some(image) = &self.image {
             writeln!(out, "Runtime image {image}")?;
         }

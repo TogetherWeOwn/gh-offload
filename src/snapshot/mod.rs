@@ -9,7 +9,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::request::Repository;
 
-pub(crate) use recipe::Resolved;
+pub(crate) use recipe::{Platform, Resolved};
 use store::Store;
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -222,6 +222,7 @@ pub(crate) enum Report {
     },
     Preview {
         selection: Selection,
+        platform: Platform,
         agent: Option<recipe::BlockedAgent>,
     },
 }
@@ -259,8 +260,12 @@ impl Report {
                 out,
                 "Removed snapshot alias {alias}. Retained revisions are available by digest."
             ),
-            Self::Preview { selection, agent } => {
-                writeln!(out, "Selected local snapshot {selection}")?;
+            Self::Preview {
+                selection,
+                platform,
+                agent,
+            } => {
+                writeln!(out, "Selected local snapshot {selection} for {platform}")?;
                 if let Some(agent) = agent {
                     agent.terminal(out)?;
                 }
@@ -298,6 +303,7 @@ pub(crate) fn preview(selector: Selector, repo: &Repository) -> Result<Report, E
     let (selection, recipe) = Store::locate()?.resolve(selector, Scope::repository(repo))?;
     Ok(Report::Preview {
         selection,
+        platform: recipe.platform,
         agent: recipe.agent,
     })
 }

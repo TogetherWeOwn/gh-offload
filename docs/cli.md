@@ -24,7 +24,9 @@ The online path uses HTTPS GET requests to `api.github.com` with REST version `2
 
 Online mode reads only `GH_OFFLOAD_GITHUB_TOKEN` for authentication. Set it in the process environment through your approved secret manager. Use a short-lived GitHub user token or installation token limited to the intended repositories. Private previews need read access to repository metadata, contents for the SHA, and Actions for the workflow check. GitHub may hide an inaccessible resource behind a 404 and may omit a resolvable user ID for an installation credential. The CLI reports those observations as unknown. Unset the variable to use anonymous public reads. [Authenticated user](https://docs.github.com/en/rest/users/users?apiVersion=2026-03-10#get-the-authenticated-user).
 
-The preview suggests a standard Linux runner. Runner availability, payer, workflow approval, permissions, private delivery, timeout, and retention can remain unknown. The CLI does not start commands, run hooks, launch providers, send task data, or write a journal entry. The separate Unix journal primitive reserves a request ID for a caller-bound opaque intent before a future mutation. Existing claims require reconciliation. A local claim cannot coordinate submissions across devices.
+The preview suggests a standard Linux runner for `linux/amd64` snapshots and requests without a snapshot. For other snapshot platforms, `plan.runner` is null. Runner availability, payer, workflow approval, permissions, private delivery, timeout, and retention can remain unknown.
+
+The CLI does not start commands, run hooks, launch providers, send task data, or write a journal entry. The separate Unix journal primitive reserves a request ID for a caller-bound opaque intent before a future mutation. Existing claims require reconciliation. A local claim cannot coordinate submissions across devices.
 
 ## Result contract
 
@@ -32,9 +34,11 @@ The preview suggests a standard Linux runner. Runner availability, payer, workfl
 
 | Process exit | Typed outcome |
 | --- | --- |
-| 0 | `diagnosed`, `previewed`, `help`, or `version` |
+| 0 | `diagnosed`, `previewed`, `snapshot`, `help`, or `version` |
 | 2 | `refused` |
 | 3 | `unknown` when selected online repository or commit metadata could not be verified, or a credential-only doctor check cannot resolve the user |
-| 4 | `infrastructure_failure` for a local failure to generate a request ID. Output failure also exits 4. |
+| 4 | `infrastructure_failure` if request ID generation fails or the snapshot store is inaccessible or corrupt. Output failure also exits 4. |
 
-The result includes `request_id`, `backend`, `repo_id`, `source`, `snapshot_digest`, `remote`, `phase`, `outcome`, `exit_code`, `outputs`, `error`, and `next_action`. Provider IDs are strings. An available preview includes an authentication observation, repository and workflow observations, and a plan. The preview ID is for correlation. It cannot be used to resume a job. `remote`, `snapshot_digest`, and the child `exit_code` are null. A successful preview means that the CLI prepared or diagnosed the request. The job did not run.
+The result includes `request_id`, `backend`, `repo_id`, `source`, `snapshot_digest`, `remote`, `phase`, `outcome`, `exit_code`, `outputs`, `error`, and `next_action`. Provider IDs are strings. An available preview includes an authentication observation, repository and workflow observations, and a plan. The preview ID is for correlation. It cannot be used to resume a job. A successful preview means that the CLI prepared or diagnosed the request. The job did not run, so `remote` and the child `exit_code` are null.
+
+Snapshot creation, inspection and previews with a selected snapshot return its exact revision in `snapshot_digest`. Other results leave this field null. A snapshot preview also reports the requested platform in `snapshot.platform`.

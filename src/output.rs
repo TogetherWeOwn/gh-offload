@@ -65,7 +65,7 @@ impl Error {
             }
             Self::ProviderRequired => "Select --provider codex, claude-code, or antigravity.",
             Self::Unavailable => {
-                "This release supports doctor and run --dry-run. Dispatch and other job operations are unavailable."
+                "This release supports doctor, local snapshots and run --dry-run. Dispatch and other job operations are unavailable."
             }
             Self::InvalidCredential => {
                 "GH_OFFLOAD_GITHUB_TOKEN is set to an invalid bearer token value."
@@ -401,11 +401,10 @@ fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
             }
             Task::Doctor => {}
         }
-        writeln!(
-            out,
-            "Proposed standard GitHub-hosted runner {}",
-            plan.runner
-        )?;
+        match plan.runner {
+            Some(runner) => writeln!(out, "Proposed standard GitHub-hosted runner {runner}")?,
+            None => writeln!(out, "No runner selected for this snapshot platform.")?,
+        }
         writeln!(out, "{}", plan.billing.message())?;
         writeln!(out, "{}", plan.audience.message())?;
         if plan.publication == Publication::PublicAcknowledged {
