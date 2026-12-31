@@ -5,8 +5,8 @@ Use this mode when Codex itself should work remotely. With `agent --provider cod
 ## Before dispatch
 
 - Use a trusted public repository and revision. The workflow gives Codex full access to the disposable runner.
-- Check the dispatch destination before sending a prompt. Both clients default to `TogetherWeOwn/gh-offload`. The Rust CLI uses `GH_OFFLOAD_AGENT_REPO` or an explicit `--via` override. The shell helper uses `GH_OFFLOAD_REPO`. Use only a trusted workflow.
-- Use `--repo` to choose the target project. The run URL, logs and artifacts belong to the workflow host. Seeing `gh-offload` in the URL is expected even when the runner checks out another project. Keep the default host for the supplied workflow.
+- Use the target project's own Actions workflow for development of that project. Verify that the trusted workflow and its protected environment are installed on the target. Stop if they are missing. Never use a shared dispatch repository for unrelated work.
+- Set `--via OWNER/NAME` to the same repository as `--repo`. For the helper, set `GH_OFFLOAD_REPO` to that same repository. Older clients otherwise default to `TogetherWeOwn/gh-offload`. Existing jobs stay on the original workflow host. Reconnect by ID.
 - The prompt, reply, patch, transcript, and diagnostics are public. Keep unpublished findings out of the job.
 - The Rust CLI accepts `--sha` for a full commit ID. Both clients accept `--ref` for a branch, tag, or commit. Otherwise the runner uses the default branch.
 - State the goal, relevant files, and checks to run. Ask Codex to leave edits uncommitted and report test results. The supplied workflow returns a patch and has read-only repository access.
@@ -21,7 +21,7 @@ Choose the model and effort independently per run. Omit either flag for its defa
 Replace `OWNER/NAME` with the public target. For an attached job, use `--json` for a structured result or omit it to print the reply.
 
 ```sh
-gh-offload agent --provider codex --public --repo OWNER/NAME --json \
+gh-offload agent --provider codex --public --repo OWNER/NAME --via OWNER/NAME --json \
   --model gpt-6.2-sol --effort high -- \
   "Fix the failing test in src/lib.rs. Run cargo test --locked and report the result."
 ```
@@ -29,7 +29,7 @@ gh-offload agent --provider codex --public --repo OWNER/NAME --json \
 For a detached job, put only the approved public prompt in `prompt.txt`. Run the command directly so errors stay visible.
 
 ```sh
-gh-offload agent --provider codex --public --repo OWNER/NAME \
+gh-offload agent --provider codex --public --repo OWNER/NAME --via OWNER/NAME \
   --effort high --timeout 30 --detach --prompt-stdin < prompt.txt
 ```
 
@@ -68,6 +68,7 @@ Save and review any partial patch against its base. Report the request ID, known
 If the Rust CLI or its token is unavailable, use `gh-offload-codex` on PATH or `scripts/gh-offload-codex` from the gh-offload checkout. It requires Bash, an approved GitHub CLI login, and `jq`. Verify public visibility before calling the helper. It submits the prompt before the runner checks the target.
 
 ```sh
+export GH_OFFLOAD_REPO=OWNER/NAME
 job=$(gh-offload-codex --repo OWNER/NAME --model gpt-6.2-sol --effort high \
   --detach "Run cargo test --locked and report any failures.") &&
   gh-offload-codex wait "$job" --json

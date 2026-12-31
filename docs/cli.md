@@ -28,8 +28,8 @@ gh-offload run --dry-run --offline --jsonl --repo TogetherWeOwn/gh-offload \
 Use the Linux or macOS client. Set `GH_OFFLOAD_GITHUB_TOKEN` through your secret manager. The token needs metadata access to the target and dispatch repositories and Actions write access on the dispatch repository. Use Actions read access to follow the run and download results. The CLI checks that GitHub reports both the target and dispatch repositories as public before reading stdin. It refuses private, internal, and unverified targets. You cannot dispatch offline.
 
 ```sh
-gh-offload agent --provider codex --repo OWNER/NAME --public -- Fix the failing test
-gh-offload agent --provider codex --repo OWNER/NAME --public --ref topic/fix \
+gh-offload agent --provider codex --repo OWNER/NAME --via OWNER/NAME --public -- Fix the failing test
+gh-offload agent --provider codex --repo OWNER/NAME --via OWNER/NAME --public --ref topic/fix \
   --model gpt-6.2-sol --effort max --timeout 30 --detach --prompt-stdin < prompt.txt
 ```
 
@@ -39,7 +39,7 @@ GitHub checks out the target's default branch unless you select `--sha FULL_SHA`
 
 The runner timeout defaults to 60 minutes and accepts 5 to 300 whole minutes. The attached client allows five extra minutes for queueing and collection. If the client times out, reconnect with the same request ID.
 
-The CLI dispatches [codex-agent.yml](../.github/workflows/codex-agent.yml) on the default branch of `TogetherWeOwn/gh-offload`. Set `GH_OFFLOAD_AGENT_REPO` to change the dispatch repository, or use `--via OWNER/NAME` to override both settings. Only choose a repository whose workflow you trust. It needs a compatible workflow and runner configuration. The supplied workflow restricts its job to `TogetherWeOwn/gh-offload`.
+Use the target project's own default branch for [codex-agent.yml](../.github/workflows/codex-agent.yml). [GitHub's Actions terms](https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features#actions) tie hosted work to the software project associated with the workflow repository. This client uses `--via` in preference to `GH_OFFLOAD_AGENT_REPO`. Older versions default to `TogetherWeOwn/gh-offload`, so explicitly match `--via` to `--repo`. Verify the target's workflow and protected environment first. Stop if setup is missing. Recover existing jobs on the original host.
 
 The Actions URL, logs and artifacts belong to the workflow host. The runner checks out the public project given by `--repo` under `work/`. For a review, pin the commit with `--sha` and verify `repo` and `base_sha` in the returned `result.json`. Ordinary `run` and `batch` commands use workflows installed in the target repositories.
 
