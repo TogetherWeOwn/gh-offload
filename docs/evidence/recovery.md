@@ -23,10 +23,10 @@ Process tests compare the entire public stdout and stderr. The task emits synthe
 Run the standalone suite from the checkout root through the router. No dependencies or network access are needed by the probe.
 
 ```sh
-t3-route run recovery-test --task PR_NUMBER --public -- cargo test --offline --locked --manifest-path experiments/recovery/Cargo.toml
+t3-route run recovery-test --task 1 --public -- cargo test --offline --locked --manifest-path experiments/recovery/Cargo.toml
 ```
 
-The test suite runs the public executable for every scenario and reads the actual restored files for the private assertions. Router results are pending.
+The test suite runs the public executable for every scenario and reads the actual restored files for the private assertions. On probe commit `e6c4e75ff65365511d5127af243d06ee310280f0`, the router selected a local build slot. It returned exit 0 with four unit tests and one executable integration test passed, zero failures, and zero missing results. The integration test exercised eight invocations, including invalid input. Router log ID is `6772414a878c4d2c`.
 
 ## What needs live evidence
 
