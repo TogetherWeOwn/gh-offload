@@ -36,6 +36,18 @@ The `request` input is a UTF-8 JSON object encoded as a string. The helper refus
 
 The inner JSON has an 8,192-byte limit. Use a fresh request ID for each intended check. This workflow refuses GitHub reruns by requiring attempt 1. Distinct dispatches are distinct runs even when their markers match. The client owns submission and recovery.
 
+## Submission and recovery library
+
+`actions::submit` uses the caller's verified policy, numeric workflow ID, and opaque intent ID. Mint a new intent ID if any part of the approval changes, including the command. The library stores both IDs and the expected run metadata in a private journal. It retains neither the dispatch body nor a digest of the command. It compares all stored intent fields when a caller reuses a request ID.
+
+Use the same journal across local processes. It must reside on a caller-controlled Unix filesystem with durable file and directory sync and atomic no-clobber publication. Keep the directory, its ancestors, and its records under the caller's control. The journal cannot protect against a writer who can replace its records, or coordinate submissions across different journals or machines.
+
+`submit` reserves the request ID before sending once. A crash after the reservation can leave a claim for a request that never reached GitHub. All responses other than a valid HTTP 200 acknowledgement leave the outcome uncertain. `actions::recover` looks up the requested ID without a command or another dispatch. A saved binding always refers to attempt 1.
+
+Recovery scans the workflow listing for runs created between claim time and expiry. It requires a consistent count below GitHub's 1,000-result search cap and exactly one matching title and run identity across all pages. The search assumes a synchronized local clock and that GitHub has made the run visible. A listing is not a snapshot. Later reads can resolve delayed visibility, and an empty or ambiguous scan leaves the claim uncertain. The head SHA and run metadata identify the dispatch candidate. Execution and the checked-out source require separate evidence.
+
+The transport is injectable and has no live implementation. Its contract pins REST version `2026-03-10`. An adapter must verify the authenticated endpoint and pagination links and disable redirects and implicit POST retries. The synthetic tests exercise process exit, persistent recovery, and concurrent claims without contacting GitHub. See the [REST dispatch contract](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event) and the [workflow listing contract](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow).
+
 ## Runner behavior
 
 The job uses `ubuntu-24.04` with a 15-minute timeout and read-only contents permission. The reviewed YAML contains the Python helper. The helper uses the runner's installed Python and Git. It checks the public dispatch event, repository ID, allowed actor, attempt, workflow ref, and commit before checking out any source. It fetches the exact commit from the public Git endpoint anonymously. The fetch fails if GitHub requires credentials. It verifies the detached checkout's SHA and checks the deadline again before launch.

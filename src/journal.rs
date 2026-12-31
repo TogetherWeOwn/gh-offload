@@ -95,52 +95,77 @@ impl Journal {
 
     /// Claim before a mutation. An error never authorizes a submission.
     pub fn claim(&self, claim: Claim) -> Result<ClaimStatus, ClaimError> {
+        let name = claim_name(claim.request_id);
+        let record = format!("v1 {}\n", claim.intent_id);
+        if self.publish(&name, record.as_bytes())? == ClaimStatus::Acquired {
+            return Ok(ClaimStatus::Acquired);
+        }
+        let actual = self.read(&name)?.ok_or(ClaimError::UnreadableClaim)?;
+        if actual == record.as_bytes() {
+            return Ok(ClaimStatus::Existing);
+        }
+        match std::str::from_utf8(&actual)
+            .ok()
+            .and_then(|line| line.strip_prefix("v1 "))
+            .and_then(|line| line.strip_suffix('\n'))
+        {
+            Some(id) if id.parse::<Id>().is_ok() => Err(ClaimError::Conflict),
+            _ => Err(ClaimError::UnreadableClaim),
+        }
+    }
+
+    pub(crate) fn publish(&self, name: &str, record: &[u8]) -> Result<ClaimStatus, ClaimError> {
         use std::fs::File;
         use std::io::{ErrorKind, Write};
 
-        let path = self.root.join(format!("{}.claim", claim.request_id));
-        let record = format!("v1 {}\n", claim.intent_id);
         let mut temp = tempfile::NamedTempFile::new_in(&self.root)?;
-        temp.write_all(record.as_bytes())?;
+        temp.write_all(record)?;
         temp.as_file().sync_all()?;
-        match temp.persist_noclobber(&path) {
+        match temp.persist_noclobber(self.root.join(name)) {
             Ok(_) => {
                 File::open(&self.root)?.sync_all()?;
                 Ok(ClaimStatus::Acquired)
             }
             Err(error) if error.error.kind() == ErrorKind::AlreadyExists => {
-                existing(&path, &record)
+                Ok(ClaimStatus::Existing)
             }
             Err(error) => Err(error.error.into()),
         }
     }
+
+    pub(crate) fn read(&self, name: &str) -> Result<Option<Vec<u8>>, ClaimError> {
+        use std::fs::{self, File};
+        use std::io::{ErrorKind, Read};
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        const MAX_RECORD_BYTES: u64 = 4096;
+        let path = self.root.join(name);
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let root = File::open(&self.root)?;
+        let mut bytes = Vec::new();
+        if !metadata.is_file()
+            || metadata.uid() != root.metadata()?.uid()
+            || metadata.permissions().mode() & 0o077 != 0
+            || metadata.len() > MAX_RECORD_BYTES
+        {
+            return Err(ClaimError::UnreadableClaim);
+        }
+        File::open(path)?
+            .take(MAX_RECORD_BYTES + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 != metadata.len() {
+            return Err(ClaimError::UnreadableClaim);
+        }
+        root.sync_all()?;
+        Ok(Some(bytes))
+    }
 }
 
 #[cfg(unix)]
-fn existing(path: &std::path::Path, expected: &str) -> Result<ClaimStatus, ClaimError> {
-    use std::fs::{self, File};
-    use std::io::Read;
-    use std::os::unix::fs::PermissionsExt;
-
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_file()
-        || metadata.permissions().mode() & 0o077 != 0
-        || metadata.len() != expected.len() as u64
-    {
-        return Err(ClaimError::UnreadableClaim);
-    }
-    let mut actual = String::new();
-    File::open(path)?
-        .take(expected.len() as u64 + 1)
-        .read_to_string(&mut actual)?;
-    if actual == expected {
-        return Ok(ClaimStatus::Existing);
-    }
-    match actual
-        .strip_prefix("v1 ")
-        .and_then(|line| line.strip_suffix('\n'))
-    {
-        Some(id) if id.parse::<Id>().is_ok() => Err(ClaimError::Conflict),
-        _ => Err(ClaimError::UnreadableClaim),
-    }
+pub(crate) fn claim_name(request_id: Id) -> String {
+    format!("{request_id}.claim")
 }

@@ -13,15 +13,15 @@ const EMPTY_POLICY: &str = "          GH_OFFLOAD_POLICY: >-\n            {}";
 const MAX_REQUEST_BYTES: usize = 8192;
 const MAX_ARG_BYTES: usize = 4096;
 const MAX_ARGS: usize = 64;
-const MAX_VALIDITY_SECONDS: u64 = 900;
+pub(super) const MAX_VALIDITY_SECONDS: u64 = 900;
 
 /// Policy embedded in the workflow before project review.
 #[derive(Serialize)]
 pub struct WorkflowPolicy {
-    repository: Repository,
-    repository_id: NonZeroU64,
-    actor_id: NonZeroU64,
-    default_branch: String,
+    pub(super) repository: Repository,
+    pub(super) repository_id: NonZeroU64,
+    pub(super) actor_id: NonZeroU64,
+    pub(super) default_branch: String,
     workflow_ref: String,
     source_sha: Option<CommitSha>,
 }
