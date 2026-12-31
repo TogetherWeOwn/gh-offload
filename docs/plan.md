@@ -70,7 +70,9 @@ Keep this table and [the design](design.md) aligned as evidence changes. Confirm
 
 ## Evidence required for each change
 
-Use the [WWD skillpack](https://github.com/TogetherWeOwn/wwd-skillpack) during implementation. Question each added step with wwed, establish the simplest verifiable design with wwpd, and check experimental claims with wwdd. Apply pstack's planning, architecture, writing, review and benchmark guidance at the relevant step. During planning the skillpack revision was `95508945959fb0b10a493b533e65b4f67a41a4cd`.
+Use `poteto-mode` throughout implementation, starting with P0. Apply other pstack skills as needed. For example, use `architect` when defining interfaces, `benchmark-checklist` when measuring performance and `technical-writing` when documenting commands.
+
+Use the [WWD skillpack](https://github.com/TogetherWeOwn/wwd-skillpack) alongside pstack. Question each added step with `wwed`, establish the simplest verifiable design with `wwpd` and check experimental claims with `wwdd`. Planning used WWD revision `95508945959fb0b10a493b533e65b4f67a41a4cd`.
 
 Each section has a local check, a live check, and a performance check. These are future verification tasks. Keep the project's normal CI, access controls and review rules. Only use approved fixture repositories, synthetic inputs and authorized budgets. Public fixtures must contain nothing confidential. Never replay a real user's unknown job to gather evidence.
 
