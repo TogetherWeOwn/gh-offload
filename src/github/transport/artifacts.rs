@@ -30,13 +30,14 @@ impl<'a> ArtifactTransport<'a> {
         if !api.has_credential() {
             return Err(ArtifactError::AuthenticationRequired);
         }
+        let default_storage = || Http::config(TlsConfig::default()).into();
         #[cfg(all(test, unix))]
-        let storage = super::fixture::storage();
+        let storage = super::fixture::storage().unwrap_or_else(default_storage);
         #[cfg(not(all(test, unix)))]
-        let storage = None;
+        let storage = default_storage();
         Ok(Self {
             api,
-            storage: storage.unwrap_or_else(|| Http::config(TlsConfig::default()).into()),
+            storage,
             budget,
         })
     }
