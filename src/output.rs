@@ -11,6 +11,7 @@ use crate::github::{
 use crate::journal::Id;
 use crate::policy::{Plan, Preparation, Task};
 use crate::request::{CommitSha, Publication, ReadMode, Repository};
+use crate::snapshot;
 
 pub(crate) enum Format {
     Terminal,
@@ -47,6 +48,14 @@ pub(crate) enum Error {
     JournalUnavailable,
     #[cfg(not(unix))]
     JournalUnsupported,
+    #[serde(untagged)]
+    Snapshot(snapshot::Error),
+}
+
+impl From<snapshot::Error> for Error {
+    fn from(error: snapshot::Error) -> Self {
+        Self::Snapshot(error)
+    }
 }
 
 impl Error {
@@ -68,7 +77,7 @@ impl Error {
             }
             Self::ProviderRequired => "Select --provider codex, claude-code, or antigravity.",
             Self::Unavailable => {
-                "This preview supports doctor, init, run --dry-run, and submission status. Dispatch is disabled."
+                "Dispatch is disabled. See gh-offload --help for the available preview and local commands."
             }
             Self::InvalidCredential => {
                 "GH_OFFLOAD_GITHUB_TOKEN is set to an invalid bearer token value."
@@ -96,6 +105,7 @@ impl Error {
             }
             #[cfg(not(unix))]
             Self::JournalUnsupported => "Submission status requires the Unix journal.",
+            Self::Snapshot(error) => error.message(),
         }
     }
 
@@ -131,6 +141,9 @@ impl Error {
             Self::JournalUnsupported => {
                 "Use the Unix client that recorded the original submission."
             }
+            Self::Snapshot(snapshot::Error::SnapshotNotFound) => {
+                "Use snapshot list with the intended repository, or select a retained revision by digest."
+            }
             _ => "Run gh-offload --help to see the command syntax.",
         }
     }
@@ -142,6 +155,7 @@ enum Outcome {
     Diagnosed,
     Previewed,
     SetupPullVerified,
+    Snapshot,
     Refused,
     Unknown,
     InfrastructureFailure,
@@ -180,7 +194,7 @@ pub(crate) struct Record {
     backend: &'static str,
     repo_id: Option<String>,
     source: Option<SourceReport>,
-    snapshot_digest: Option<()>,
+    snapshot_digest: Option<snapshot::Digest>,
     remote: Option<RemoteRun>,
     phase: &'static str,
     outcome: Outcome,
@@ -195,6 +209,8 @@ pub(crate) struct Record {
     message: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     setup: Option<init::Report>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    snapshot: Option<snapshot::Report>,
 }
 
 impl Record {
@@ -219,6 +235,7 @@ impl Record {
             plan: None,
             message: None,
             setup: None,
+            snapshot: None,
         }
     }
 
@@ -263,6 +280,9 @@ impl Record {
             }
             _ => None,
         };
+        if let Some(report) = prepared.snapshot {
+            result = result.with_snapshot(report);
+        }
         result.with_error(error, reason)
     }
 
@@ -288,9 +308,27 @@ impl Record {
     pub(crate) fn error(error: Error) -> Self {
         let outcome = match error {
             Error::RequestIdUnavailable => Outcome::InfrastructureFailure,
+            Error::Snapshot(error) if error.infrastructure() => Outcome::InfrastructureFailure,
             _ => Outcome::Refused,
         };
-        Self::new("preparation", outcome).with_error(Some(error), None)
+        let mut record = Self::new("preparation", outcome);
+        if matches!(error, Error::Snapshot(_)) {
+            record.backend = "local";
+            record.phase = "snapshot";
+        }
+        record.with_error(Some(error), None)
+    }
+
+    pub(crate) fn snapshot(report: snapshot::Report) -> Self {
+        let mut record = Self::new("snapshot", Outcome::Snapshot).with_snapshot(report);
+        record.backend = "local";
+        record
+    }
+
+    fn with_snapshot(mut self, report: snapshot::Report) -> Self {
+        self.snapshot_digest = report.digest().cloned();
+        self.snapshot = Some(report);
+        self
     }
 
     pub(crate) fn status_error(
@@ -492,11 +530,10 @@ fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
             }
             Task::Doctor => {}
         }
-        writeln!(
-            out,
-            "Proposed standard GitHub-hosted runner {}",
-            plan.runner
-        )?;
+        match plan.runner {
+            Some(runner) => writeln!(out, "Proposed standard GitHub-hosted runner {runner}")?,
+            None => writeln!(out, "No runner selected for this snapshot platform.")?,
+        }
         writeln!(out, "{}", plan.billing.message())?;
         writeln!(out, "{}", plan.audience.message())?;
         if plan.publication == Publication::PublicAcknowledged {
@@ -509,6 +546,9 @@ fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
         for prerequisite in &plan.prerequisites {
             writeln!(out, "  - {}", prerequisite.message())?;
         }
+    }
+    if let Some(snapshot) = &record.snapshot {
+        snapshot.terminal(out)?;
     }
     if let Some(error) = &record.error {
         writeln!(out, "{}", error.message)?;

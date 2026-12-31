@@ -5,6 +5,7 @@ pub mod journal;
 mod output;
 mod policy;
 mod request;
+mod snapshot;
 mod status;
 
 use std::ffi::OsString;
@@ -22,6 +23,12 @@ pub fn run(args: impl IntoIterator<Item = OsString>, stdout: &mut impl Write) ->
             Ok(report) => output::Record::setup(report),
             Err(error) => output::Record::error(error),
         },
+        Ok(cli::Invocation::Snapshot { operation, repo }) => {
+            match snapshot::manage(operation, repo.as_ref()) {
+                Ok(report) => output::Record::snapshot(report),
+                Err(error) => output::Record::error(error.into()),
+            }
+        }
         Ok(cli::Invocation::Help) => output::Record::help(),
         Ok(cli::Invocation::Version) => output::Record::version(),
         Err(error) => output::Record::error(error),

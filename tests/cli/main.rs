@@ -244,7 +244,6 @@ fn doctor_and_unavailable_operations_have_distinct_outcomes() {
         "logs",
         "fetch",
         "cancel",
-        "snapshot",
         "checkpoint",
         "recover",
         "batch",

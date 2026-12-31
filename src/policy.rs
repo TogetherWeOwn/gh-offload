@@ -6,6 +6,7 @@ use crate::output::Error;
 use crate::request::{
     CommandSummary, Operation, Provider, Publication, ReadMode, Request, Target, Visibility,
 };
+use crate::snapshot;
 
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -138,7 +139,7 @@ impl Prerequisite {
 pub(crate) struct Plan {
     pub(crate) task: Task,
     pub(crate) mode: ReadMode,
-    pub(crate) runner: &'static str,
+    pub(crate) runner: Option<&'static str>,
     pub(crate) billing: Billing,
     billing_payer: Option<()>,
     pub(crate) publication: Publication,
@@ -157,46 +158,64 @@ pub(crate) struct Preparation {
     pub(crate) target: Option<Target>,
     pub(crate) metadata: Metadata,
     pub(crate) plan: Plan,
+    pub(crate) snapshot: Option<snapshot::Report>,
 }
 
 pub(crate) fn prepare(request: Request) -> Result<Preparation, Error> {
-    let (target, plan_task, publication) = match request.operation {
-        Operation::Doctor(target) => (target, TaskIntent::Doctor, Publication::Protected),
+    let (target, plan_task, publication, snapshot) = match request.operation {
+        Operation::Doctor(target) => (target, TaskIntent::Doctor, Publication::Protected, None),
         Operation::Run {
             repo,
             sha,
             argv,
             publication,
-        } => (
-            Some(Target {
-                repo,
-                sha: Some(sha),
-            }),
-            TaskIntent::Command(argv.summary()),
-            publication,
-        ),
+            snapshot: selector,
+        } => {
+            let snapshot = selector
+                .map(|selector| snapshot::preview(selector, &repo))
+                .transpose()?;
+            (
+                Some(Target {
+                    repo,
+                    sha: Some(sha),
+                }),
+                TaskIntent::Command(argv.summary()),
+                publication,
+                snapshot,
+            )
+        }
         Operation::Agent {
             target,
             provider,
             publication,
-        } => (Some(target), TaskIntent::Agent(provider), publication),
+        } => (Some(target), TaskIntent::Agent(provider), publication, None),
     };
     let id = match plan_task {
         TaskIntent::Doctor => None,
         _ => Some(Id::generate().map_err(|_| Error::RequestIdUnavailable)?),
     };
+    let mode = if snapshot.is_some() {
+        ReadMode::Offline
+    } else {
+        request.mode
+    };
     let metadata = Metadata::inspect(
-        request.mode,
+        mode,
         target.as_ref(),
         !matches!(plan_task, TaskIntent::Agent(_)),
     )
     .map_err(|_| Error::InvalidCredential)?;
-    let plan = plan_task.plan(request.mode, &metadata, publication);
+    let platform = match &snapshot {
+        Some(snapshot::Report::Preview { platform, .. }) => Some(*platform),
+        _ => None,
+    };
+    let plan = plan_task.plan(mode, &metadata, publication, platform);
     Ok(Preparation {
         id,
         target,
         metadata,
         plan,
+        snapshot,
     })
 }
 
@@ -207,7 +226,13 @@ enum TaskIntent {
 }
 
 impl TaskIntent {
-    fn plan(self, mode: ReadMode, metadata: &Metadata, publication: Publication) -> Plan {
+    fn plan(
+        self,
+        mode: ReadMode,
+        metadata: &Metadata,
+        publication: Publication,
+        platform: Option<snapshot::Platform>,
+    ) -> Plan {
         let repo = metadata.repository.value();
         let visibility = repo.map(|repo| repo.visibility);
         let task = match self {
@@ -262,7 +287,10 @@ impl TaskIntent {
         Plan {
             task,
             mode,
-            runner: "ubuntu-latest",
+            runner: match platform {
+                None | Some(snapshot::Platform::LinuxAmd64) => Some("ubuntu-latest"),
+                Some(_) => None,
+            },
             billing,
             billing_payer: None,
             publication,
@@ -340,12 +368,13 @@ fn agent_decision(provider: Provider, visibility: Option<Visibility>) -> AgentDe
 impl Preparation {
     pub(crate) fn for_test(target: Target, metadata: Metadata, provider: Option<Provider>) -> Self {
         let task = provider.map_or(TaskIntent::Doctor, TaskIntent::Agent);
-        let plan = task.plan(ReadMode::Online, &metadata, Publication::Protected);
+        let plan = task.plan(ReadMode::Online, &metadata, Publication::Protected, None);
         Self {
             id: None,
             target: Some(target),
             metadata,
             plan,
+            snapshot: None,
         }
     }
 }

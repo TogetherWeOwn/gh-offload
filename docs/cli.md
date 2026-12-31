@@ -14,6 +14,7 @@ gh-offload agent --provider codex --offline --repo TogetherWeOwn/gh-offload
 - `init --repo OWNER/PROJECT` checks the workflow setup for a public GitHub.com project. See [Preview repository setup](#preview-repository-setup).
 - `run --dry-run` requires one GitHub.com `OWNER/PROJECT`, a full 40-character commit SHA, and a nonempty executable after `--`. Quote arguments as needed for your shell. The CLI treats the resulting argument vector literally. It reports the argument count and redacts all elements, including the executable.
 - `--offline` skips network and credential reads. The result marks GitHub metadata unknown. A syntactically valid offline preview can still return exit 0.
+- `run --dry-run --snapshot NAME` adds a saved setup revision and uses offline mode. [Read the snapshot commands and recipe reference](snapshots.md).
 - `--public` records a publication acknowledgement for the proposed request. Public Actions metadata can be seen by anyone. The acknowledgement grants no authority to publish task data.
 - `agent --provider codex|claude-code|antigravity` uses known visibility to explain the applicable refusal. The optional `--prompt-stdin` flag is recognized so callers can inspect the refusal without the CLI consuming their input.
 - `--help` and `--version` describe the local binary. Job operations such as `wait` and `cancel` return a refusal.
@@ -51,7 +52,9 @@ The online path uses HTTPS GET requests to `api.github.com` with REST version `2
 
 Online mode reads only `GH_OFFLOAD_GITHUB_TOKEN` for authentication. Set it in the process environment through your approved secret manager. Use a short-lived GitHub user token or installation token limited to the intended repositories. Private previews need read access to repository metadata, contents for the SHA, and Actions for the workflow check. GitHub may hide an inaccessible resource behind a 404 and may omit a resolvable user ID for an installation credential. The CLI reports those observations as unknown. Unset the variable to use anonymous public reads. [Authenticated user](https://docs.github.com/en/rest/users/users?apiVersion=2026-03-10#get-the-authenticated-user).
 
-The preview suggests a standard Linux runner. Runner availability, payer, workflow approval, permissions, private delivery, timeout, and retention can remain unknown. The CLI does not start commands, run hooks, launch providers, send task data, or write a journal entry. The separate Unix journal primitive reserves a request ID for a caller-bound opaque intent before a future mutation. Existing claims require reconciliation. A local claim cannot coordinate submissions across devices.
+The preview suggests a standard Linux runner for `linux/amd64` snapshots and requests without a snapshot. For other snapshot platforms, `plan.runner` is null. Runner availability, payer, workflow approval, permissions, private delivery, timeout, and retention can remain unknown.
+
+The CLI does not start commands, run hooks, launch providers, send task data, or write a journal entry. The separate Unix journal primitive reserves a request ID for a caller-bound opaque intent before a future mutation. Existing claims require reconciliation. A local claim cannot coordinate submissions across devices.
 
 ## Find an interrupted submission
 
@@ -74,9 +77,11 @@ Status returns `bound` with `remote.run_id`, `remote.attempt`, and `remote.url` 
 
 | Process exit | Typed outcome |
 | --- | --- |
-| 0 | `diagnosed`, `previewed`, `bound`, `setup_pull_verified`, `help`, or `version` |
+| 0 | `diagnosed`, `previewed`, `snapshot`, `bound`, `setup_pull_verified`, `help`, or `version` |
 | 2 | `refused` |
-| 3 | `unknown` when metadata, setup status, or a submission binding could not be verified |
-| 4 | `infrastructure_failure` for a local request ID or journal failure. Output failure also exits 4. |
+| 3 | `unknown` when the selected GitHub metadata, setup status, or a submission binding could not be verified |
+| 4 | `infrastructure_failure` for a local request ID, journal, or snapshot store failure. Output failure also exits 4. |
 
-The result includes `request_id`, `backend`, `repo_id`, `source`, `snapshot_digest`, `remote`, `phase`, `outcome`, `exit_code`, `outputs`, `error`, and `next_action`. Provider IDs are strings. An available preview includes an authentication observation, repository and workflow observations, and a plan. Its request ID is for correlation. Its `remote` field is null. Both preview and submission status return null for `snapshot_digest` and the task `exit_code`.
+The result includes `request_id`, `backend`, `repo_id`, `source`, `snapshot_digest`, `remote`, `phase`, `outcome`, `exit_code`, `outputs`, `error`, and `next_action`. Provider IDs are strings. An available dry run includes authentication, repository and workflow observations, and a plan. Its request ID is for correlation. All results leave the task `exit_code` null. Only a bound submission reports a `remote` run and attempt.
+
+Snapshot creation, inspection, and dry runs with a selected snapshot report its exact revision in `snapshot_digest`. Other results leave this field null. A snapshot dry run also reports the requested platform in `snapshot.platform`.

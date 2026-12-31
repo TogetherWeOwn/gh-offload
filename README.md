@@ -2,7 +2,7 @@
 
 Preview a development task against an exact commit on GitHub.com. The standalone Rust CLI reports the source, potential runner charges, who could see a future run, and which prerequisites still need verification.
 
-**Read-only preview.** Install from source with stable Rust. Guided setup previews the proposed workflow and can find an existing setup pull request. The P0 live dispatch, recovery, storage, and subscription isolation proofs are pending. Landing this preview requires P0 readiness and owner review.
+**Combined CLI preview.** Install from source with stable Rust. Preview workflow setup, save local snapshots, and inspect recorded submissions on Unix. GitHub writes and job dispatch are disabled. The P0 live dispatch, recovery, storage, and subscription isolation proofs are pending. Landing this preview requires P0 readiness and owner review.
 
 ## Install and preview
 
@@ -22,4 +22,6 @@ Anonymous GitHub reads cover public repositories. Use an explicitly approved Git
 
 The [design](docs/design.md) describes how a reviewed workflow would run tasks on GitHub Actions. Standard GitHub-hosted compute is free for public repositories. Private jobs draw on included usage and may incur charges. Public runs reveal workflow metadata. The privacy design routes confidential inputs and outputs through a separately verified private destination. [Read the platform research](docs/research.md).
 
-Saved templates will describe the tools a job needs. Private checkpoints will preserve approved work so it can be restored on a fresh runner. Codex, Claude Code, and Antigravity previews refuse dispatch until the applicable subscription and isolation requirements are met. [Read the release plan](docs/plan.md) and [project brief](docs/brief.md).
+Save the tools a job needs with `snapshot create`. Select an alias or exact setup digest with `run --dry-run --snapshot`. [Read the local snapshot reference](docs/snapshots.md).
+
+Private checkpoints will preserve approved work so it can be restored on a fresh runner. Codex, Claude Code, and Antigravity previews refuse dispatch until the applicable subscription and isolation requirements are met. [Read the release plan](docs/plan.md) and [project brief](docs/brief.md).

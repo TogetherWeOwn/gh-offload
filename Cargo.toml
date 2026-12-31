@@ -6,20 +6,25 @@ publish = false
 description = "Preview GitHub Actions offload requests"
 
 [dependencies]
+cap-fs-ext = "4.0.3"
+cap-std = "4.0.3"
+directories = "6"
 getrandom = "0.4"
 ring = "0.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
+tempfile = "3"
+toml = "1.2"
 ureq = { version = "3.6.1", default-features = false, features = ["rustls"] }
 
 [target.'cfg(unix)'.dependencies]
-directories = "6"
 form_urlencoded = "1"
-tempfile = "3"
+libc = "0.2"
 time = { version = "0.3", features = ["formatting", "parsing"] }
 
-[dev-dependencies]
-tempfile = "3"
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Security_Authorization", "Win32_Storage_FileSystem"] }
 
 [[test]]
 name = "cli"
