@@ -4,11 +4,15 @@ on:
   pull_request:
     paths:
       - services/storage/**
+      - services/launcher/**
+      - templates/protected.yml
       - .github/workflows/storage.yml
   push:
     branches: [main]
     paths:
       - services/storage/**
+      - services/launcher/**
+      - templates/protected.yml
       - .github/workflows/storage.yml
 
 permissions:
@@ -23,3 +27,4 @@ jobs:
           persist-credentials: false
       - run: node --test
         working-directory: services/storage
+      - run: python3 -B -m unittest discover -s services/launcher

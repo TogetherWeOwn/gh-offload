@@ -1,0 +1,9 @@
+# Test a private command with synthetic data
+
+Keep ordinary private work local. Use this experimental mode only when the caller authorizes synthetic tests in a configured private fixture. Stop if storage, retention, access, or billing is uncertain. Keep credentials, event pages, and recovery files private.
+
+On Linux or macOS, use `gh-offload private preview < task.json`. Check the repository, exact commit, storage origin, command, file paths and bytes. Follow the [private trial guide](https://github.com/TogetherWeOwn/gh-offload/blob/main/docs/protected.md) for setup and approval.
+
+Keep the local journal and original request ID. Use `gh-offload private status REQUEST_ID` to reconnect. Retry only the binding if GitHub already acknowledged the exact run. A missing acknowledgement leaves the request sealed. Never switch to public dispatch.
+
+Use `gh-offload private recover REQUEST_ID --output DIRECTORY` to verify the receipt. Report any gaps, missing files, or interrupted process. Review the patch in a clean checkout before use.

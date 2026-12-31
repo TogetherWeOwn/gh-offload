@@ -23,6 +23,7 @@ use crate::wait::{Clock, Interrupt};
 
 pub(crate) mod codex;
 mod destination;
+pub(crate) mod protected;
 
 const FILE_LIMIT: u64 = 64 * 1024 * 1024;
 const MANIFEST_LIMIT: u64 = 16 * 1024;

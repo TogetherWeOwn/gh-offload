@@ -16,6 +16,12 @@ pub(crate) const HELP: &str =
     "gh-offload previews and submits GitHub Actions requests and retrieves their results.
 
 Usage
+  gh-offload private preview < task.json
+  gh-offload private submit --approve APPROVAL < task.json
+  gh-offload private status REQUEST_ID
+  gh-offload private bind REQUEST_ID
+  gh-offload private events REQUEST_ID [--after SEQUENCE]
+  gh-offload private recover REQUEST_ID --output DIRECTORY
   gh-offload doctor [--repo OWNER/PROJECT [--sha FULL_COMMIT]]
   gh-offload init --repo OWNER/PROJECT [--dry-run | --open-pr [--approve APPROVAL] | --setup-status]
   gh-offload run --dry-run --repo OWNER/PROJECT --sha FULL_COMMIT [--public]
@@ -66,10 +72,13 @@ Snapshot commands and previews that select a snapshot are offline.
 Codex --stdio keeps control and sign-in local.
 Codex publishes the prompt, reply and patch in the dispatch repository.
 --via overrides GH_OFFLOAD_AGENT_REPO (default TogetherWeOwn/gh-offload).
+Private commands are experimental on Linux and macOS. Use synthetic fixtures only.
 The claude-code and antigravity providers only explain refusals.
 All other operations require a future release.";
 
 pub(crate) enum Invocation {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Protected(crate::actions::protected::Command),
     Inspect(Request),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Codex(crate::actions::codex::Request),
@@ -169,6 +178,10 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
     }
     if args.iter().any(|arg| arg == "--version" || arg == "-V") {
         return Ok(Invocation::Version);
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if args.first().is_some_and(|arg| arg == "private") && tail.is_none() {
+        return crate::actions::protected::parse(&args[1..]).map(Invocation::Protected);
     }
     if let Some(index) = args.iter().position(|arg| arg != "--offline")
         && args[index] == "snapshot"

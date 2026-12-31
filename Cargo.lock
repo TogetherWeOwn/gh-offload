@@ -309,6 +309,7 @@ dependencies = [
 name = "gh-offload"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "cap-fs-ext",
  "cap-std",
  "directories",
