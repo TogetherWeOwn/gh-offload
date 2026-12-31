@@ -15,3 +15,8 @@ mod reconcile;
 pub use dispatch::{
     ActionsTransport, Response, RunBinding, RunPage, Submission, SubmissionError, recover, submit,
 };
+
+#[cfg(unix)]
+pub(crate) use dispatch::Record;
+#[cfg(unix)]
+pub(crate) use reconcile::{PAGE_BYTES, PAGE_SIZE, Resolution, RunQuery};

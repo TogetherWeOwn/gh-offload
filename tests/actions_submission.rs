@@ -347,6 +347,8 @@ fn a_marker_requires_every_identity_and_the_creation_window() {
         ("workflow_id", json!(44)),
         ("event", json!("push")),
         ("path", json!(".github/workflows/other.yml")),
+        ("path", json!(format!("{WORKFLOW_PATH}@refs/tags/main"))),
+        ("path", json!(format!("{WORKFLOW_PATH}@other"))),
         ("head_branch", json!("other")),
         ("head_branch", Value::Null),
         ("head_sha", json!(SOURCE_SHA)),
@@ -526,7 +528,7 @@ fn recovery_survives_exit_at_the_send_boundary_and_after_a_lost_reply() {
         let sent = mode == "exit-after-send";
         let log = root.join("posts");
         assert_eq!(log.exists(), sent);
-        let journal = Journal::open(&root.join("journal")).unwrap();
+        let journal = Journal::open(&root.join("journal-v1")).unwrap();
         let mut endpoint = Endpoint::default();
         assert_eq!(start(&journal, &mut endpoint), Submission::Uncertain);
         endpoint.pages = if sent {
@@ -551,6 +553,99 @@ fn recovery_survives_exit_at_the_send_boundary_and_after_a_lost_reply() {
         }
         assert_eq!(endpoint.posts, 0);
     }
+}
+
+#[test]
+fn status_cli_reopens_an_interrupted_submission() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let journal_path = root.join("journal-v1");
+    let request_id = format!("req_{REQUEST}");
+    let status = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_gh-offload"))
+            .env_clear()
+            .env("GH_OFFLOAD_DATA_DIR", root)
+            .env("GH_OFFLOAD_GITHUB_TOKEN", "invalid synthetic token")
+            .current_dir(root)
+            .args(["status", &request_id])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.stderr.is_empty());
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("invalid synthetic token"));
+        output
+    };
+
+    let output = status(&["--json"]);
+    assert_eq!(output.status.code(), Some(3));
+    let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(record["error"]["code"], "submission_missing");
+    assert!(!journal_path.exists());
+
+    assert_eq!(
+        child(root, "exit-after-send")
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(17)
+    );
+    let output = status(&["--offline", "--jsonl"]);
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(String::from_utf8_lossy(&output.stdout).lines().count(), 1);
+    let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(record["event"], "result");
+    assert_eq!(record["sequence"], 1);
+    assert_eq!(record["request_id"], request_id);
+    assert_eq!(record["repo_id"], "11");
+    assert_eq!(record["error"]["code"], "submission_uncertain");
+    assert_eq!(record["error"]["reason"], "offline");
+    assert!(record["remote"].is_null());
+
+    let output = status(&["--json"]);
+    assert_eq!(output.status.code(), Some(3));
+    let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(record["error"]["reason"], "invalid_credential");
+
+    let mut endpoint = Endpoint {
+        pages: [page(1, vec![candidate()], None)].into(),
+        ..Endpoint::default()
+    };
+    let journal = Journal::open_existing(&journal_path).unwrap().unwrap();
+    assert_eq!(
+        recover(&journal, id(), &mut endpoint).unwrap(),
+        binding(421)
+    );
+    drop(journal);
+    assert_eq!(endpoint.posts, 0);
+
+    let output = status(&["--json"]);
+    assert!(output.status.success());
+    let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(record["outcome"], "bound");
+    assert_eq!(
+        record["remote"],
+        json!({
+            "run_id": "421", "attempt": 1, "url": "https://github.com/example/checks/actions/runs/421"
+        })
+    );
+    assert!(record["exit_code"].is_null());
+    let output = status(&["--offline"]);
+    assert!(output.status.success());
+    let text = std::str::from_utf8(&output.stdout).unwrap();
+    assert!(text.contains("https://github.com/example/checks/actions/runs/421"));
+    assert!(text.contains("Task execution result is unknown."));
+    assert_eq!(fs::read_to_string(root.join("posts")).unwrap(), "POST\n");
+
+    let conflict = journal_path.join(format!("{REQUEST}.conflict"));
+    let bytes = fs::read(journal_path.join(format!("{REQUEST}.run"))).unwrap();
+    fs::write(&conflict, bytes).unwrap();
+    fs::set_permissions(&conflict, fs::Permissions::from_mode(0o600)).unwrap();
+    let output = status(&["--offline", "--json"]);
+    assert_eq!(output.status.code(), Some(3));
+    let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(record["error"]["code"], "submission_conflict");
+    assert!(record["remote"].is_null());
 }
 
 #[test]
@@ -585,7 +680,7 @@ fn submission_process_fixture() {
     };
     let root = Path::new(&root);
     let mode = std::env::var("FIXTURE_MODE").unwrap();
-    let journal = Journal::open(&root.join("journal")).unwrap();
+    let journal = Journal::open(&root.join("journal-v1")).unwrap();
     if mode == "verify-binding" {
         let mut endpoint = Endpoint::default();
         assert_eq!(

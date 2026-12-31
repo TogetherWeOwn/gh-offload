@@ -7,6 +7,7 @@ use crate::github::{
     Authentication, CommitLookup, Metadata, Observation, ReadIssue, RepositoryMetadata, Workflow,
     WorkflowState,
 };
+use crate::journal::Id;
 use crate::policy::{Plan, Preparation, Task};
 use crate::request::{CommitSha, Publication, ReadMode, Repository};
 
@@ -33,16 +34,25 @@ pub(crate) enum Error {
     RequestIdUnavailable,
     MetadataUnresolved,
     AgentUnavailable,
+    InvalidRequestId,
+    #[cfg(unix)]
+    SubmissionMissing,
+    #[cfg(unix)]
+    SubmissionConflict,
+    #[cfg(unix)]
+    SubmissionUncertain,
+    #[cfg(unix)]
+    JournalUnavailable,
+    #[cfg(not(unix))]
+    JournalUnsupported,
 }
 
 impl Error {
     fn message(self) -> &'static str {
         match self {
-            Self::InvalidOption => "Use a preview command and its supported options.",
+            Self::InvalidOption => "Use a supported command and its options.",
             Self::OptionValueRequired => "Supply a value for the selected option.",
-            Self::DuplicateOption => {
-                "Specify each option once and select exactly one repository and commit."
-            }
+            Self::DuplicateOption => "Specify each option or argument once.",
             Self::OutputFormatConflict => "Select one output format using --json or --jsonl.",
             Self::UnsupportedHost => "This preview supports GitHub.com using --repo OWNER/PROJECT.",
             Self::SourceDecisionRequired => {
@@ -56,7 +66,7 @@ impl Error {
             }
             Self::ProviderRequired => "Select --provider codex, claude-code, or antigravity.",
             Self::Unavailable => {
-                "This release supports doctor and run --dry-run. Dispatch and other job operations are unavailable."
+                "This release supports doctor, run --dry-run, and submission status. Dispatch is disabled."
             }
             Self::InvalidCredential => {
                 "GH_OFFLOAD_GITHUB_TOKEN is set to an invalid bearer token value."
@@ -64,6 +74,25 @@ impl Error {
             Self::RequestIdUnavailable => "Could not generate a preview request ID.",
             Self::MetadataUnresolved => "The requested GitHub metadata could not be verified.",
             Self::AgentUnavailable => "Subscription-backed agent jobs are blocked in this preview.",
+            Self::InvalidRequestId => {
+                "Supply one request ID with 32 hexadecimal digits. The req_ prefix is optional."
+            }
+            #[cfg(unix)]
+            Self::SubmissionMissing => {
+                "No submission claim exists in this journal for the request. A preview ID never records a submission."
+            }
+            #[cfg(unix)]
+            Self::SubmissionConflict => {
+                "Conflicting run or journal evidence prevents binding this submission."
+            }
+            #[cfg(unix)]
+            Self::SubmissionUncertain => "The submission could not be bound to a run attempt.",
+            #[cfg(unix)]
+            Self::JournalUnavailable => {
+                "The private submission journal could not be read or updated."
+            }
+            #[cfg(not(unix))]
+            Self::JournalUnsupported => "Submission status requires the Unix journal.",
         }
     }
 
@@ -79,7 +108,27 @@ impl Error {
                 "Check GitHub access and the exact repository and commit, then repeat the preview."
             }
             Self::RequestIdUnavailable => "Check that the operating system can supply randomness.",
-            _ => "Run gh-offload --help to see the preview syntax.",
+            #[cfg(unix)]
+            Self::SubmissionMissing => {
+                "Use the original request ID on the machine that recorded its claim."
+            }
+            #[cfg(unix)]
+            Self::SubmissionConflict => {
+                "Review the original claim and GitHub run evidence before taking further action."
+            }
+            #[cfg(unix)]
+            Self::SubmissionUncertain => {
+                "Keep the original request ID and repeat status when GitHub is reachable and the run may be visible."
+            }
+            #[cfg(unix)]
+            Self::JournalUnavailable => {
+                "Check the local data directory, journal permissions, and record integrity."
+            }
+            #[cfg(not(unix))]
+            Self::JournalUnsupported => {
+                "Use the Unix client that recorded the original submission."
+            }
+            _ => "Run gh-offload --help to see the command syntax.",
         }
     }
 }
@@ -92,6 +141,8 @@ enum Outcome {
     Refused,
     Unknown,
     InfrastructureFailure,
+    #[cfg(unix)]
+    Bound,
     Help,
     Version,
 }
@@ -112,6 +163,13 @@ struct SourceReport {
 }
 
 #[derive(Serialize)]
+pub(crate) struct RemoteRun {
+    pub(crate) run_id: String,
+    pub(crate) attempt: u32,
+    pub(crate) url: String,
+}
+
+#[derive(Serialize)]
 pub(crate) struct Record {
     schema_version: u8,
     request_id: Option<String>,
@@ -119,7 +177,7 @@ pub(crate) struct Record {
     repo_id: Option<String>,
     source: Option<SourceReport>,
     snapshot_digest: Option<()>,
-    remote: Option<()>,
+    remote: Option<RemoteRun>,
     phase: &'static str,
     outcome: Outcome,
     exit_code: Option<i32>,
@@ -209,6 +267,34 @@ impl Record {
         Self::new("preparation", outcome).with_error(Some(error), None)
     }
 
+    pub(crate) fn status_error(
+        request_id: Id,
+        repo_id: Option<String>,
+        error: Error,
+        reason: Option<ReadIssue>,
+    ) -> Self {
+        let outcome = match error {
+            #[cfg(unix)]
+            Error::JournalUnavailable => Outcome::InfrastructureFailure,
+            #[cfg(not(unix))]
+            Error::JournalUnsupported => Outcome::Refused,
+            _ => Outcome::Unknown,
+        };
+        let mut result = Self::new("status", outcome);
+        result.request_id = Some(format!("req_{request_id}"));
+        result.repo_id = repo_id;
+        result.with_error(Some(error), reason)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn bound(request_id: Id, repo_id: String, remote: RemoteRun) -> Self {
+        let mut result = Self::new("status", Outcome::Bound);
+        result.request_id = Some(format!("req_{request_id}"));
+        result.repo_id = Some(repo_id);
+        result.remote = Some(remote);
+        result
+    }
+
     fn with_error(mut self, error: Option<Error>, reason: Option<ReadIssue>) -> Self {
         if let Some(code) = error {
             self.error = Some(Diagnostic {
@@ -274,6 +360,20 @@ pub(crate) fn write(out: &mut impl Write, format: Format, record: &Record) -> io
 fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
     if let Some(message) = record.message {
         return writeln!(out, "{message}");
+    }
+    if record.phase == "status"
+        && let Some(id) = &record.request_id
+    {
+        writeln!(out, "Submission status for {id}")?;
+    }
+    if let Some(remote) = &record.remote {
+        writeln!(
+            out,
+            "Bound to GitHub Actions run {}, attempt {}.",
+            remote.run_id, remote.attempt
+        )?;
+        writeln!(out, "{}", remote.url)?;
+        writeln!(out, "Task execution result is unknown.")?;
     }
     if let Some(plan) = &record.plan {
         match plan.task {
@@ -383,6 +483,11 @@ fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
     }
     if let Some(error) = &record.error {
         writeln!(out, "{}", error.message)?;
+        if record.phase == "status"
+            && let Some(reason) = error.reason
+        {
+            writeln!(out, "{}", reason.message())?;
+        }
     }
     if let Some(next) = &record.next_action {
         writeln!(out, "{next}")?;

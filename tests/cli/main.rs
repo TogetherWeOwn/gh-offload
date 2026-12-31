@@ -241,7 +241,6 @@ fn doctor_and_unavailable_operations_have_distinct_outcomes() {
     assert_eq!(value["outcome"], "diagnosed");
     for command in [
         "init",
-        "status",
         "wait",
         "logs",
         "fetch",
@@ -263,6 +262,37 @@ fn doctor_and_unavailable_operations_have_distinct_outcomes() {
             .unwrap()
             .contains("deliberately invalid")
     );
+}
+
+#[test]
+fn status_rejects_invalid_ids_and_repository_overrides() {
+    for args in [
+        vec!["status", "--json"],
+        vec!["status", "req_abcdef", "--json"],
+        vec!["status", "req_../../fixture-marker", "--json"],
+    ] {
+        let value = record(&invoke(&args), 2);
+        assert_eq!(value["error"]["code"], "invalid_request_id");
+    }
+
+    let id = "0123456789abcdef0123456789abcdef";
+    let value = record(&invoke(&["status", id, "--repo", REPO, "--json"]), 2);
+    assert_eq!(value["error"]["code"], "invalid_option");
+}
+
+#[cfg(not(unix))]
+#[test]
+fn status_reports_unsupported_journal_platform() {
+    let value = record(
+        &invoke(&[
+            "status",
+            "0123456789abcdef0123456789abcdef",
+            "--offline",
+            "--json",
+        ]),
+        2,
+    );
+    assert_eq!(value["error"]["code"], "journal_unsupported");
 }
 
 #[cfg(unix)]

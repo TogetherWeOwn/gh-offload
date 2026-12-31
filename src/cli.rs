@@ -1,17 +1,20 @@
 use std::ffi::{OsStr, OsString};
 
+use crate::journal::Id;
 use crate::output::{Error, Format};
 use crate::request::{
     Argv, CommitSha, Operation, Provider, Publication, ReadMode, Repository, RepositoryError,
     Request, Target,
 };
 
-pub(crate) const HELP: &str = "gh-offload previews GitHub Actions requests.
+pub(crate) const HELP: &str =
+    "gh-offload previews GitHub Actions requests and looks up submissions.
 
 Usage
   gh-offload doctor [--repo OWNER/PROJECT [--sha FULL_COMMIT]]
   gh-offload run --dry-run --repo OWNER/PROJECT --sha FULL_COMMIT [--public] -- PROGRAM [ARG...]
   gh-offload agent --provider PROVIDER --repo OWNER/PROJECT [--sha FULL_COMMIT]
+  gh-offload status REQUEST_ID [--offline]
 
 Options
   --offline          Skip GitHub and all credential reads
@@ -26,6 +29,7 @@ All other operations require a future release.";
 
 pub(crate) enum Invocation {
     Inspect(Request),
+    Status { request_id: Id, mode: ReadMode },
     Help,
     Version,
 }
@@ -70,6 +74,7 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
     }
     let mut options = Options::default();
     let mut command = None;
+    let mut request_id = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let text = arg.to_str().ok_or(Error::InvalidOption)?;
@@ -101,12 +106,19 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
             "--public" => set_flag(&mut options.public, inline)?,
             "--prompt-stdin" => set_flag(&mut options.prompt_stdin, inline)?,
             "--detach" | "--snapshot" | "--from-checkpoint" => return Err(Error::Unavailable),
-            "doctor" | "run" | "agent" if command.is_none() => command = Some(arg),
-            "init" | "snapshot" | "checkpoint" | "status" | "wait" | "logs" | "fetch"
-            | "cancel" | "recover" | "batch"
+            "doctor" | "run" | "agent" | "status" if command.is_none() => command = Some(arg),
+            "init" | "snapshot" | "checkpoint" | "wait" | "logs" | "fetch" | "cancel"
+            | "recover" | "batch"
                 if command.is_none() =>
             {
                 return Err(Error::Unavailable);
+            }
+            value
+                if command.as_deref() == Some(OsStr::new("status")) && !value.starts_with('-') =>
+            {
+                let id = value.strip_prefix("req_").unwrap_or(value);
+                let id = id.parse().map_err(|_| Error::InvalidRequestId)?;
+                request_id = Some(once(request_id, id)?);
             }
             _ => return Err(Error::InvalidOption),
         }
@@ -123,6 +135,20 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
         Publication::Protected
     };
     let operation = match command.as_deref().and_then(OsStr::to_str) {
+        Some("status")
+            if tail.is_none()
+                && !options.dry_run
+                && !options.public
+                && !options.prompt_stdin
+                && options.provider.is_none()
+                && options.repo.is_none()
+                && options.sha.is_none() =>
+        {
+            return Ok(Invocation::Status {
+                request_id: request_id.ok_or(Error::InvalidRequestId)?,
+                mode,
+            });
+        }
         Some("doctor")
             if tail.is_none()
                 && !options.dry_run

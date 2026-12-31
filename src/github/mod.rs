@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 use crate::request::{CommitSha, GitHubId, ReadMode, Repository, Target, Visibility};
 use transport::{Credential, Http};
 
+#[cfg(unix)]
+pub(crate) use transport::{API_VERSION, RunReader};
+
 pub(crate) const WORKFLOW_PATH: &str = ".github/workflows/gh-offload.yml";
 
 #[derive(Clone, Copy, Serialize)]
@@ -22,6 +25,16 @@ pub(crate) enum ReadIssue {
     UnexpectedStatus,
     InvalidResponse,
     IdentityMismatch,
+    #[cfg(unix)]
+    InvalidCredential,
+    #[cfg(unix)]
+    InvalidPagination,
+    #[cfg(unix)]
+    IncompleteListing,
+    #[cfg(unix)]
+    SearchLimit,
+    #[cfg(unix)]
+    NoMatchingRun,
 }
 
 impl ReadIssue {
@@ -49,6 +62,18 @@ impl ReadIssue {
             Self::IdentityMismatch => {
                 "GitHub returned metadata that did not match the requested resource."
             }
+            #[cfg(unix)]
+            Self::InvalidCredential => "GH_OFFLOAD_GITHUB_TOKEN contains an invalid bearer token.",
+            #[cfg(unix)]
+            Self::InvalidPagination => "GitHub returned an invalid pagination link.",
+            #[cfg(unix)]
+            Self::IncompleteListing => {
+                "GitHub returned an incomplete or changing workflow run listing."
+            }
+            #[cfg(unix)]
+            Self::SearchLimit => "The workflow run search reached GitHub's 1,000-result limit.",
+            #[cfg(unix)]
+            Self::NoMatchingRun => "No matching run was visible in the submission window.",
         }
     }
 }
@@ -177,7 +202,7 @@ impl Endpoint<'_> {
     fn media_type(&self) -> &'static str {
         match self {
             Self::Commit(_, _) => "application/vnd.github.sha",
-            _ => "application/vnd.github+json",
+            _ => transport::JSON,
         }
     }
 }

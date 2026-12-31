@@ -6,7 +6,7 @@ fn main() -> ExitCode {
         Ok(code) => ExitCode::from(code),
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::from(4),
         Err(_) => {
-            eprintln!("Could not write the preview result.");
+            eprintln!("Could not write the result.");
             ExitCode::from(4)
         }
     }

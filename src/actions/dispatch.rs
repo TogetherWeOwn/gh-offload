@@ -2,14 +2,14 @@ use std::num::NonZeroU64;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use super::reconcile;
+use super::reconcile::{self, Resolution, RunQuery};
 use super::workflow::{
     Dispatch, MAX_VALIDITY_SECONDS, PublicRequest, WorkflowError, WorkflowPolicy,
 };
+use crate::github::{API_VERSION, ReadIssue};
 use crate::journal::{ClaimError, ClaimStatus, Id, Journal, claim_name};
 use crate::request::CommitSha;
 
-pub(super) const API_VERSION: &str = "2026-03-10";
 const RECORD_VERSION: u8 = 2;
 
 pub struct Response {
@@ -106,7 +106,7 @@ pub fn submit(
     let binding = transport
         .post_dispatch(API_VERSION, &path, &body)
         .and_then(|reply| parse_acknowledgement(&record, reply));
-    record.finish(journal, binding)
+    Ok(record.finish(journal, binding)?)
 }
 
 /// Recover a previously claimed request using only the private journal and reads.
@@ -117,16 +117,20 @@ pub fn recover(
     transport: &mut impl ActionsTransport,
 ) -> Result<Submission, SubmissionError> {
     let record = Record::read(journal, request_id)?.ok_or(SubmissionError::MissingClaim)?;
-    if let Some(binding) = record.binding(journal)? {
-        return Ok(Submission::Bound(binding));
-    }
-    let binding = reconcile::scan(&record, transport);
-    record.finish(journal, binding)
+    let result = record.resolve(journal, |query, page| {
+        transport
+            .list_runs(API_VERSION, &query.path(page))
+            .ok_or(ReadIssue::TransportFailure)
+    })?;
+    Ok(match result {
+        Resolution::Bound(binding) => Submission::Bound(binding),
+        Resolution::Uncertain(_) | Resolution::Conflict => Submission::Uncertain,
+    })
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Record {
+pub(crate) struct Record {
     version: u8,
     pub(super) request_id: String,
     pub(super) claimed_at: u64,
@@ -186,10 +190,8 @@ struct BindingRecord {
 }
 
 impl Record {
-    fn read(journal: &Journal, request_id: Id) -> Result<Option<Self>, ClaimError> {
-        if journal.read(&format!("{request_id}.conflict"))?.is_some() {
-            return Err(ClaimError::Conflict);
-        }
+    pub(crate) fn read(journal: &Journal, request_id: Id) -> Result<Option<Self>, ClaimError> {
+        check_conflict(journal, &request_id.to_string())?;
         let Some(record) = read_record::<Self>(journal, &claim_name(request_id))? else {
             return Ok(None);
         };
@@ -224,7 +226,32 @@ impl Record {
         if self.intent != *intent {
             return Err(ClaimError::Conflict.into());
         }
-        self.finish(journal, None)
+        Ok(self.finish(journal, None)?)
+    }
+
+    pub(crate) fn repository(&self) -> (&str, NonZeroU64) {
+        (&self.intent.repository, self.intent.repository_id)
+    }
+
+    pub(crate) fn resolve(
+        &self,
+        journal: &Journal,
+        list: impl FnMut(&RunQuery, u32) -> Result<RunPage, ReadIssue>,
+    ) -> Result<Resolution, ClaimError> {
+        if let Some(binding) = self.binding(journal)? {
+            return Ok(Resolution::Bound(binding));
+        }
+        let resolution = reconcile::scan(self, list).unwrap_or_else(Resolution::Uncertain);
+        match resolution {
+            Resolution::Conflict => Ok(resolution),
+            Resolution::Uncertain(_) => {
+                Ok(self.binding(journal)?.map_or(resolution, Resolution::Bound))
+            }
+            Resolution::Bound(binding) => {
+                self.finish(journal, Some(binding))?;
+                Ok(resolution)
+            }
+        }
     }
 
     pub(super) fn workflow_endpoint(&self) -> String {
@@ -239,6 +266,7 @@ impl Record {
     }
 
     fn binding(&self, journal: &Journal) -> Result<Option<RunBinding>, ClaimError> {
+        check_conflict(journal, &self.request_id)?;
         let Some(record) = read_record::<BindingRecord>(journal, &self.binding_name())? else {
             return Ok(None);
         };
@@ -257,7 +285,7 @@ impl Record {
         &self,
         journal: &Journal,
         observed: Option<RunBinding>,
-    ) -> Result<Submission, SubmissionError> {
+    ) -> Result<Submission, ClaimError> {
         let Some(binding) = observed else {
             return Ok(self
                 .binding(journal)?
@@ -275,10 +303,17 @@ impl Record {
         {
             // Preserve both observations so a restart cannot silently select the first one.
             journal.publish(&format!("{}.conflict", self.request_id), &bytes)?;
-            return Err(ClaimError::Conflict.into());
+            return Err(ClaimError::Conflict);
         }
         Ok(Submission::Bound(binding))
     }
+}
+
+fn check_conflict(journal: &Journal, request_id: &str) -> Result<(), ClaimError> {
+    if journal.read(&format!("{request_id}.conflict"))?.is_some() {
+        return Err(ClaimError::Conflict);
+    }
+    Ok(())
 }
 
 fn encode_record(record: &impl Serialize) -> Vec<u8> {

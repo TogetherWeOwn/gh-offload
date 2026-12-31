@@ -2,13 +2,19 @@ use std::env;
 use std::time::Duration;
 
 use ureq::Agent;
-use ureq::http::{HeaderMap, HeaderValue, StatusCode};
+use ureq::http::{HeaderMap, HeaderValue, Response, StatusCode};
 
 use super::{Endpoint, InvalidCredential, ReadIssue};
 
 const API: &str = "https://api.github.com";
-const API_VERSION: &str = "2026-03-10";
+pub(crate) const API_VERSION: &str = "2026-03-10";
 const TOKEN_VAR: &str = "GH_OFFLOAD_GITHUB_TOKEN";
+pub(super) const JSON: &str = "application/vnd.github+json";
+
+#[cfg(unix)]
+mod actions;
+#[cfg(unix)]
+pub(crate) use actions::RunReader;
 
 pub(super) struct Credential(HeaderValue);
 
@@ -66,25 +72,38 @@ impl Http {
     }
 
     pub(super) fn get(&self, endpoint: Endpoint<'_>) -> Result<Vec<u8>, ReadIssue> {
-        let url = format!("{API}{}", endpoint.path());
+        let mut response = self.get_response(&endpoint.path(), endpoint.media_type())?;
+        read_body(&mut response, 256 * 1024)
+    }
+
+    fn get_response(
+        &self,
+        path: &str,
+        media_type: &str,
+    ) -> Result<Response<ureq::Body>, ReadIssue> {
+        let url = format!("{API}{path}");
         let mut request = self
             .agent
             .get(&url)
-            .header("Accept", endpoint.media_type())
+            .header("Accept", media_type)
             .header("X-GitHub-Api-Version", API_VERSION)
             .header("Cache-Control", "no-cache");
         if let Some(credential) = &self.credential {
             request = request.header("Authorization", credential.0.clone());
         }
-        let mut response = request.call().map_err(|_| ReadIssue::TransportFailure)?;
+        let response = request.call().map_err(|_| ReadIssue::TransportFailure)?;
         check_status(response.status(), response.headers())?;
-        response
-            .body_mut()
-            .with_config()
-            .limit(256 * 1024)
-            .read_to_vec()
-            .map_err(|_| ReadIssue::InvalidResponse)
+        Ok(response)
     }
+}
+
+fn read_body(response: &mut Response<ureq::Body>, limit: usize) -> Result<Vec<u8>, ReadIssue> {
+    response
+        .body_mut()
+        .with_config()
+        .limit(limit as u64)
+        .read_to_vec()
+        .map_err(|_| ReadIssue::InvalidResponse)
 }
 
 fn check_status(status: StatusCode, headers: &HeaderMap) -> Result<(), ReadIssue> {

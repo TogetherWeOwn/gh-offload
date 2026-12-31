@@ -1,4 +1,4 @@
-//! Local pre-mutation claims. Preview and doctor do not open a journal.
+//! Local pre-mutation claims and run bindings.
 
 use std::{fmt, str::FromStr};
 
@@ -74,9 +74,9 @@ pub struct Journal {
 impl Journal {
     /// Create or open a private directory. The caller must control its parent and all ancestors.
     pub fn open(path: &std::path::Path) -> Result<Self, ClaimError> {
-        use std::fs::{self, DirBuilder, File};
+        use std::fs::{DirBuilder, File};
         use std::io::ErrorKind;
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        use std::os::unix::fs::DirBuilderExt;
 
         let root = std::path::absolute(path)?;
         let parent = root.parent().ok_or(ClaimError::UnreadableClaim)?;
@@ -85,12 +85,27 @@ impl Journal {
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error.into()),
         }
-        let metadata = fs::symlink_metadata(&root)?;
+        let journal = Self::open_existing(&root)?.ok_or(ClaimError::UnreadableClaim)?;
+        File::open(parent)?.sync_all()?;
+        Ok(journal)
+    }
+
+    /// Open a private journal in a caller-controlled directory, if it exists.
+    pub fn open_existing(path: &std::path::Path) -> Result<Option<Self>, ClaimError> {
+        use std::fs;
+        use std::io::ErrorKind;
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::path::absolute(path)?;
+        let metadata = match fs::symlink_metadata(&root) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
         if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
             return Err(ClaimError::UnreadableClaim);
         }
-        File::open(parent)?.sync_all()?;
-        Ok(Self { root })
+        Ok(Some(Self { root }))
     }
 
     /// Claim before a mutation. An error never authorizes a submission.
