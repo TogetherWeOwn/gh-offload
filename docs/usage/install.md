@@ -82,7 +82,9 @@ gh-offload --version
 
 ## Check an existing workflow
 
-Upgrading the CLI leaves repository workflows unchanged. Run `gh-offload init --repo OWNER/PROJECT --dry-run` to compare the installed workflow with the template in your new client. If the workflow differs, review the proposal before dispatching. Keep the previous binary until you can still inspect existing requests.
+Upgrading the CLI leaves repository workflows unchanged. Provide an approved GitHub user token through `GH_OFFLOAD_GITHUB_TOKEN` and run `gh-offload init --repo OWNER/PROJECT --dry-run`. If the CLI reports `authentication_required` and exits with code 3, check that the token is available to this process.
+
+If the installed workflow differs from the client template, the CLI reports the difference without proposing a replacement. Review the [installed workflow](../actions-template.md) with a maintainer before dispatching. Keep the previous binary until you confirm the new one can read existing requests.
 
 ## Upgrade or remove
 
