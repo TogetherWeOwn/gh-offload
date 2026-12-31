@@ -263,7 +263,7 @@ impl Http {
     ) -> Result<Response<ureq::Body>, ReadIssue> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if self.monitor.quota().is_some() {
-            self.monitor.check(false)?;
+            self.monitor.check(1)?;
         }
         let url = format!("{API}{path}");
         let mut request = self

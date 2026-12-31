@@ -229,7 +229,7 @@ fn suspended_writer_cannot_block_a_local_cooldown_or_its_deadline() {
             ..Monitor::default()
         };
         monitor.observe(StatusCode::TOO_MANY_REQUESTS, &HeaderMap::new(), false);
-        tx.send(monitor.check(false)).ok();
+        tx.send(monitor.check(1)).ok();
     });
     let outcome = rx.recv_timeout(Duration::from_secs(2));
     drop(held);
@@ -305,4 +305,47 @@ fn eventually_consistent_completion_gets_one_extra_read_at_low_budget() {
     assert_eq!(wait(), Ok(()));
     assert_eq!(clock.now() - start, Duration::from_secs(15));
     assert_eq!(wait(), Err(ReadIssue::WaitTimedOut));
+}
+
+#[test]
+fn unpublished_quota_still_protects_the_reserve() {
+    use std::num::NonZeroU64;
+    let dir = tempfile::tempdir().unwrap();
+    let shared = fixture(dir.path());
+    let held = shared.lock("quota.lock").unwrap();
+    held.lock().unwrap();
+    shared
+        .save(
+            "feed.json",
+            &json!({
+                "events":[], "refresh_at":now()+60,"unavailable":false
+            }),
+        )
+        .unwrap();
+    let monitor = Monitor {
+        active: true,
+        shared: Some(shared),
+        ..Monitor::default()
+    };
+    let mut headers = HeaderMap::new();
+    headers.insert("x-ratelimit-remaining", "64".parse().unwrap());
+    headers.insert(
+        "x-ratelimit-reset",
+        (now() + 600).to_string().parse().unwrap(),
+    );
+    monitor.observe(StatusCode::OK, &headers, false);
+    assert!(!dir.path().join("quota.json").exists());
+    let clock = Timer {
+        instant: Cell::new(Instant::now()),
+        interrupt_after: None,
+    };
+    let timing = Timing::new(&clock, Duration::from_secs(330));
+    assert_eq!(
+        monitor.wait_for_hint(
+            NonZeroU64::new(11).unwrap(),
+            NonZeroU64::new(421).unwrap(),
+            &timing
+        ),
+        Err(ReadIssue::WaitTimedOut)
+    );
 }

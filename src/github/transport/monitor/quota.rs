@@ -75,7 +75,15 @@ impl Quota {
 }
 
 impl Shared {
-    pub(super) fn record(&self, sample: Quota) -> std::io::Result<()> {
+    pub(super) fn record(&self, mut sample: Quota) -> std::io::Result<()> {
+        // A count without a reset time is useful in this preflight only. Never
+        // persist it as a permanent veto for future submissions.
+        if sample.reset_at.is_none() {
+            if sample.retry_at.is_none() {
+                return Ok(());
+            }
+            sample.remaining = None;
+        }
         let lock = self.lock("quota.lock")?;
         // This cache is advisory. A suspended writer must never block the caller.
         if lock.try_lock().is_err() {

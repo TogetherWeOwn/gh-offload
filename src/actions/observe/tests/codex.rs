@@ -990,3 +990,45 @@ fn codex_distinguishes_permission_failures_from_headerless_secondary_throttling(
         }
     }
 }
+
+#[test]
+fn codex_checks_the_remaining_cost_after_each_preflight_response() {
+    for budget in [2, 3] {
+        loopback_with_post(
+            POST,
+            || true,
+            |_, path, count, _| {
+                assert_eq!(count, 1);
+                let remaining = match path {
+                    "/repos/example/checks" => budget,
+                    ENROLLMENT if budget == 3 => 2,
+                    FILE if budget == 3 => 1,
+                    POST if budget == 3 => return crate::actions::public_run::tests::ack(421),
+                    _ => panic!("cannot afford {path}"),
+                };
+                let ApiReply::Http(status, _, body) = ready(path) else {
+                    panic!()
+                };
+                ApiReply::Http(
+                    status,
+                    format!(
+                        "X-RateLimit-Remaining: {remaining}\r\nX-RateLimit-Reset: 4102444800\r\n"
+                    ),
+                    body,
+                )
+            },
+            |endpoint| {
+                enable_monitor(endpoint);
+                let (code, record) = stdin_dispatch(endpoint, PROMPT.as_bytes());
+                if budget == 2 {
+                    assert_eq!(code, 2);
+                    assert_eq!(record["error"]["reason"], "rate_limited");
+                    assert!(!endpoint.journal.exists());
+                } else {
+                    assert_eq!(code, 0);
+                    assert_eq!(record["remote"]["run_id"], "421");
+                }
+            },
+        );
+    }
+}

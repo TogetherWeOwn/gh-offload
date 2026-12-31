@@ -158,6 +158,7 @@ impl Monitor {
                 120
             };
             if started.saturating_sub(timing.remaining()?) >= Duration::from_secs(fallback)
+                && !self.quota().is_some_and(|q| q.preserve_dispatches(time))
                 && !shared
                     .load::<Option<super::Quota>>("quota.json")
                     .ok()

@@ -147,20 +147,26 @@ fn prepare(
             .as_ref()
             .map(|s| Timing::new(s, Duration::from_secs(300)));
         loop {
-            let checked = http.monitor.check(true).and_then(|_| {
-                Client::read_with_budget(
-                    http,
-                    || timing.as_ref().map(Timing::remaining).transpose(),
-                    |mut client| {
-                        let project = client.project(&request.repo)?;
-                        if project.metadata.visibility != Visibility::Public {
-                            return Err(ReadIssue::AgentTargetNotPublic);
-                        }
-                        client.verify_codex_workflow(&project, request.fast)?;
-                        Ok(project.metadata)
-                    },
-                )
-            });
+            // Charge the project, enrollment and workflow reads plus one POST.
+            // Re-evaluate the remaining cost after each fresh response.
+            let cost = std::cell::Cell::new(4_u64);
+            let checked = Client::read_with_budget(
+                http,
+                || {
+                    let budget = timing.as_ref().map(Timing::remaining).transpose()?;
+                    http.monitor.check(cost.get())?;
+                    cost.set(cost.get().saturating_sub(1));
+                    Ok(budget)
+                },
+                |mut client| {
+                    let project = client.project(&request.repo)?;
+                    if project.metadata.visibility != Visibility::Public {
+                        return Err(ReadIssue::AgentTargetNotPublic);
+                    }
+                    client.verify_codex_workflow(&project, request.fast)?;
+                    Ok(project.metadata)
+                },
+            );
             if let Some(timing) = &timing {
                 timing.remaining().map_err(preflight)?;
                 if matches!(checked, Err(ReadIssue::RateLimited))
@@ -215,7 +221,7 @@ fn prepare(
     if body["inputs"].to_string().len() > MAX_INPUT_BYTES {
         return Err(too_large);
     }
-    http.monitor.check(false).map_err(preflight)?;
+    http.monitor.check(1).map_err(preflight)?;
     let local = |error| (status::journal_error(error), None);
     let journal = open_journal(&journal::request_path().map_err(local)?).map_err(local)?;
     let bytes = serde_json::to_vec(&claim).expect("serializable Codex claim");
@@ -407,7 +413,7 @@ impl Saved {
         loop {
             let observed = http
                 .monitor
-                .check(false)
+                .check(1)
                 .and_then(|_| self.read(http, binding, timing));
             let observed = match observed {
                 Err(ReadIssue::RateLimited) if waiting => {

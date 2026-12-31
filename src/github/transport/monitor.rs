@@ -125,18 +125,21 @@ impl Monitor {
         self.quota.get()
     }
 
-    pub(crate) fn check(&self, dispatch: bool) -> Result<(), ReadIssue> {
+    pub(crate) fn check(&self, cost: u64) -> Result<(), ReadIssue> {
         if let Some(shared) = &self.shared {
             // The cache is advisory. Retain the process' own cooldown if it is unavailable.
             if let Ok(Some(recent)) = shared.load::<Option<Quota>>("quota.json") {
                 self.quota.set(Some(recent.merge(self.quota.get(), now())));
             }
         }
-        if self
-            .quota
-            .get()
-            .is_some_and(|q| q.delay(now(), dispatch) > 0)
-        {
+        let time = now();
+        if self.quota.get().is_some_and(|q| {
+            q.delay(time, false) > 0
+                // Zero remaining already has a bounded cooldown, even without
+                // a reset header. Do not turn that into a permanent veto.
+                || (q.remaining.is_some_and(|left| left > 0 && left < cost)
+                    && q.reset_at.is_none_or(|reset| reset > time))
+        }) {
             return Err(ReadIssue::RateLimited);
         }
         Ok(())
