@@ -1,5 +1,7 @@
 # Offline capacity planner
 
+The planner is a Rust library API. The CLI submits individual public checks.
+
 The [P4 admission planner](../src/actions/admission.rs) takes an ordered roster and returns
 one decision per request ID. It considers one pool of standard Actions runners and one
 shared API budget at a time. Callers supply any policy or workflow limits as remaining

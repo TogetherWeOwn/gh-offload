@@ -17,7 +17,15 @@ const ALL_PULLS: &str =
 const PULL: &str = "/repos/Example/Fixture/pulls/42";
 const FILES: &str = "/repos/Example/Fixture/pulls/42/files?per_page=2";
 const COMPETING: &str = "7777777777777777777777777777777777777777";
+const MERGED: &str = "8888888888888888888888888888888888888888";
 const POSTS: [&str; 4] = [NEW_TREE, NEW_COMMIT, NEW_REF, NEW_PULL];
+const DISPATCH: &str = "/repos/Example/Fixture/actions/workflows/30/dispatches";
+const ATTEMPT: &str = "/repos/Example/Fixture/actions/runs/63/attempts/1";
+const JOBS: &str = "/repos/Example/Fixture/actions/runs/63/attempts/1/jobs?per_page=20&page=1";
+const RUN_URL: &str = "https://github.com/Example/Fixture/actions/runs/63";
+const RUN_API: &str = "https://api.github.com/repos/Example/Fixture/actions/runs/63";
+const ID: &str = "5a000000000000000000000000000017";
+const PROGRAM: &str = "synthetic-program";
 
 #[derive(Clone, Copy)]
 enum Change {
@@ -41,6 +49,7 @@ enum Change {
 
 struct GitHub {
     fixture: Fixture,
+    gets: Vec<String>,
     posts: Vec<String>,
     base: &'static str,
     actor: u64,
@@ -48,12 +57,14 @@ struct GitHub {
     parent: &'static str,
     pull: Option<Value>,
     change: Option<(&'static str, Change)>,
+    attempt: Option<Value>,
 }
 
 impl GitHub {
     fn new() -> Self {
         Self {
             fixture: Fixture::new(),
+            gets: Vec::new(),
             posts: Vec::new(),
             base: BASE,
             actor: 19,
@@ -61,6 +72,7 @@ impl GitHub {
             parent: BASE,
             pull: None,
             change: None,
+            attempt: None,
         }
     }
 
@@ -82,6 +94,26 @@ impl GitHub {
             PULL => self.pull.clone().ok_or(ReadIssue::MissingOrInaccessible)?,
             FILES => self.fixture.files.clone(),
             _ if path == format!("{REPO}/git/commits/{HEAD}") => self.commit(),
+            _ if path == format!("{REPO}/git/commits/{MERGED}") && self.base == MERGED => {
+                json!({"sha": MERGED, "tree": {"sha": ROOT}, "parents": [{"sha": BASE}, {"sha": HEAD}]})
+            }
+            ATTEMPT => self.attempt.clone().expect("dispatch must precede refresh"),
+            JOBS => {
+                let attempt = self
+                    .attempt
+                    .as_ref()
+                    .expect("dispatch must precede refresh");
+                json!({"total_count": 1, "jobs": [{
+                    "id": 64, "run_id": attempt["id"], "run_attempt": attempt["run_attempt"],
+                    "head_sha": attempt["head_sha"], "run_url": RUN_API,
+                    "status": "completed", "conclusion": "success", "name": MARKER,
+                    "steps": [
+                        {"number": 1, "status": "completed", "conclusion": "success", "name": MARKER},
+                        {"number": 2, "status": "completed", "conclusion": "success",
+                         "name": "Validate and run the public check"}
+                    ]
+                }]})
+            }
             _ => return self.fixture.respond(path, media),
         };
         Ok(response.to_string().into_bytes())
@@ -119,6 +151,7 @@ impl GitHub {
                         "content": expected_workflow()
                     }]})
                 );
+                self.fixture.blob = data["tree"][0]["content"].as_str().unwrap().to_owned();
                 json!({"sha": ROOT})
             }
             NEW_COMMIT => {
@@ -159,6 +192,7 @@ impl GitHub {
                 self.pull = Some(pull.clone());
                 pull
             }
+            DISPATCH => return Ok(self.dispatch(data)),
             _ => panic!("unexpected write {path}"),
         };
         match change {
@@ -175,6 +209,43 @@ impl GitHub {
             201
         };
         Ok(reply(status, response.to_string().into_bytes()))
+    }
+
+    fn dispatch(&mut self, data: Value) -> PostResponse {
+        assert_eq!(self.base, MERGED);
+        assert!(self.attempt.is_none());
+        assert_eq!(data["ref"], BRANCH);
+        let marker = data["inputs"]["marker"].as_str().unwrap();
+        let request: Value =
+            serde_json::from_str(data["inputs"]["request"].as_str().unwrap()).unwrap();
+        assert_eq!(request["marker"], marker);
+        assert_eq!(marker, ID);
+        assert_eq!(request["workflow_sha"], self.base);
+        assert_eq!(request["source_sha"], self.base);
+        assert_eq!(request["actor_id"], self.actor.to_string());
+        assert_eq!(request["argv"], json!([PROGRAM]));
+        let created_at =
+            time::OffsetDateTime::from_unix_timestamp(request["issued_at"].as_i64().unwrap())
+                .unwrap()
+                .format(&time::format_description::well_known::Rfc3339)
+                .unwrap();
+        let repo =
+            json!({"id": self.fixture.repo["id"], "full_name": self.fixture.repo["full_name"]});
+        self.attempt = Some(json!({
+            "id": 63, "run_attempt": 1, "display_title": format!("gh-offload {marker}"),
+            "workflow_id": 30, "event": "workflow_dispatch",
+            "path": format!("{WORKFLOW_PATH}@refs/heads/{BRANCH}"), "head_branch": data["ref"],
+            "head_sha": self.base, "created_at": created_at,
+            "repository": repo, "head_repository": repo,
+            "actor": {"id": self.actor}, "triggering_actor": {"id": self.actor},
+            "status": "completed", "conclusion": "success", "exit_code": 0, "name": MARKER
+        }));
+        reply(
+            200,
+            json!({"workflow_run_id": 63, "run_url": RUN_API, "html_url": RUN_URL})
+                .to_string()
+                .into_bytes(),
+        )
     }
 }
 

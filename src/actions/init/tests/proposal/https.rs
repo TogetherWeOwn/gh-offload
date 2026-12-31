@@ -1,17 +1,22 @@
+use std::collections::BTreeMap;
+use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::*;
 use crate::github::transport::fixture::{self, Endpoint, TOKEN};
 
-const ID: &str = "5a000000000000000000000000000017";
 const APPROVAL: &str = "v1-0000000000000000000000000000000000000000000000000000000000000000";
 const REDIRECT: &str = "https://example.invalid/synthetic-wrong-origin";
 
 fn loopback(token: Option<&'static str>, test: impl FnOnce(&Mutex<GitHub>, &Path)) {
-    let home = tempfile::tempdir().unwrap();
+    let home = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = Endpoint {
         address: listener.local_addr().unwrap(),
@@ -87,7 +92,9 @@ fn serve(
     let (status, body) = match method {
         "GET" => {
             assert_eq!(headers["cache-control"], "no-cache");
-            match github.lock().unwrap().get(path, media) {
+            let mut github = github.lock().unwrap();
+            github.gets.push(path.to_owned());
+            match github.get(path, media) {
                 Ok(body) => (200, body),
                 Err(ReadIssue::MissingOrInaccessible) => (404, vec![]),
                 Err(ReadIssue::Forbidden) => (403, vec![]),
@@ -141,9 +148,11 @@ fn cli(args: &[&str], code: u8) -> String {
         crate::run_with_progress(args.iter().map(Into::into), &mut output, &mut progress).unwrap();
     let output = String::from_utf8(output).unwrap();
     assert_eq!(actual, code, "{output}");
-    assert!(!output.contains(TOKEN));
-    assert!(!output.contains(MARKER));
-    assert!(!output.contains(REDIRECT));
+    let progress = String::from_utf8(progress).unwrap();
+    for withheld in [TOKEN, MARKER, REDIRECT, PROGRAM] {
+        assert!(!output.contains(withheld));
+        assert!(!progress.contains(withheld));
+    }
     output
 }
 
@@ -200,6 +209,106 @@ fn approved_cli_creates_one_draft_and_reconciles_repeat_and_status() {
         assert_eq!(merged["base_sha"], HEAD);
         assert_eq!(merged["state"]["state"], "ready");
         assert_eq!(github.lock().unwrap().posts, POSTS);
+    });
+}
+
+#[test]
+fn cli_recovers_setup_then_submits_and_observes_the_same_attempt() {
+    loopback(Some(TOKEN), |github, home| {
+        let run = |sha, code| {
+            json_cli(
+                &[
+                    "run",
+                    "--public",
+                    "--disposable",
+                    "--detach",
+                    "--repo",
+                    "Example/Fixture",
+                    "--sha",
+                    sha,
+                    "--request-id",
+                    ID,
+                    "--",
+                    PROGRAM,
+                ],
+                code,
+            )
+        };
+        let approved = approval();
+        github.lock().unwrap().change = Some((NEW_PULL, Change::LostReply));
+        let lost = approve(&approved, 3);
+        assert_eq!(lost["reason"]["step"], "pull");
+        assert_eq!(lost["reason"]["issue"]["issue"], "transport_failure");
+        assert!(lost["review_url"].is_null());
+
+        let reads_before = github.lock().unwrap().gets.len();
+        let recovered = approve(&approved, 0);
+        assert_eq!(recovered["review_url"], REVIEW_URL);
+        assert_eq!(recovered["closed"], false);
+        assert!(
+            github.lock().unwrap().gets[reads_before..]
+                .iter()
+                .any(|path| path == PULL)
+        );
+        assert_eq!(run(BASE, 2)["error"]["reason"], "missing_or_inaccessible");
+        assert!(!home.join("journal-v1").exists());
+        {
+            let mut github = github.lock().unwrap();
+            assert_eq!(github.posts, POSTS);
+            assert_eq!(github.head, Some(HEAD));
+            let pull = github.pull.as_mut().unwrap();
+            assert_eq!(pull["draft"], true);
+            pull["state"] = json!("closed");
+            github.base = MERGED;
+        }
+        let installed = init(&[], 0);
+        assert_eq!(installed["base_sha"], MERGED);
+        assert_eq!(installed["state"]["state"], "ready");
+
+        let submitted = run(MERGED, 0);
+        let remote = json!({"run_id": "63", "attempt": 1, "url": RUN_URL});
+        assert_eq!(submitted["request_id"], format!("req_{ID}"));
+        assert_eq!(submitted["outcome"], "bound");
+        assert_eq!(submitted["remote"], remote);
+        let journal = || {
+            fs::read_dir(home.join("journal-v1"))
+                .unwrap()
+                .map(|entry| {
+                    let entry = entry.unwrap();
+                    (entry.file_name(), fs::read(entry.path()).unwrap())
+                })
+                .collect::<BTreeMap<_, _>>()
+        };
+        let saved = journal();
+        let reads_before = github.lock().unwrap().gets.len();
+        assert_eq!(run(MERGED, 0)["remote"], remote);
+        assert_eq!(github.lock().unwrap().gets.len(), reads_before);
+
+        let refreshed = json_cli(&["status", ID, "--refresh"], 0);
+        assert_eq!(refreshed["request_id"], submitted["request_id"]);
+        assert_eq!(refreshed["outcome"], "bound");
+        assert_eq!(refreshed["remote"]["run_id"], remote["run_id"]);
+        assert_eq!(refreshed["remote"]["attempt"], remote["attempt"]);
+        assert_eq!(refreshed["remote"]["url"], format!("{RUN_URL}/attempts/1"));
+        assert_eq!(refreshed["provider"]["status"], "completed");
+        assert_eq!(refreshed["provider"]["conclusion"], "success");
+        let job = &refreshed["provider"]["jobs"][0];
+        assert_eq!(job["id"], "64");
+        assert!(job["steps"][0]["name"].is_null());
+        assert_eq!(job["steps"][1]["name"], "Validate and run the public check");
+        assert_eq!(job["steps"][1]["conclusion"], "success");
+        assert!(refreshed["exit_code"].is_null());
+        assert_eq!(refreshed["outputs"], json!([]));
+
+        let offline = json_cli(&["status", ID, "--offline"], 0);
+        assert_eq!(offline["outcome"], "bound");
+        assert_eq!(offline["remote"], remote);
+        assert!(offline["provider"].is_null());
+        assert!(offline["exit_code"].is_null());
+        assert_eq!(journal(), saved);
+        let github = github.lock().unwrap();
+        assert_eq!(github.gets[reads_before..], [ATTEMPT, JOBS]);
+        assert_eq!(github.posts, [POSTS.as_slice(), &[DISPATCH]].concat());
     });
 }
 
