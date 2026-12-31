@@ -1,9 +1,9 @@
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
-use crate::actions::init;
 #[cfg(unix)]
 use crate::actions::public_run;
+use crate::actions::{PublicOutputs, init};
 use crate::journal::Id;
 use crate::output::{Error, Format};
 use crate::request::{
@@ -18,9 +18,9 @@ Usage
   gh-offload doctor [--repo OWNER/PROJECT [--sha FULL_COMMIT]]
   gh-offload init --repo OWNER/PROJECT [--dry-run | --open-pr [--approve APPROVAL] | --setup-status]
   gh-offload run --dry-run --repo OWNER/PROJECT --sha FULL_COMMIT [--public]
-    [--snapshot NAME|sha256:DIGEST] -- PROGRAM [ARG...]
+    [--public-output RELATIVE_FILE]... [--snapshot NAME|sha256:DIGEST] -- PROGRAM [ARG...]
   gh-offload run --public --disposable --detach --repo OWNER/PROJECT --sha FULL_COMMIT
-    [--request-id REQUEST_ID] -- PROGRAM [ARG...]  (Unix)
+    [--public-output RELATIVE_FILE]... [--request-id REQUEST_ID] -- PROGRAM [ARG...]  (Unix)
   gh-offload snapshot create NAME --from FILE [--repo OWNER/PROJECT]
   gh-offload snapshot list [--repo OWNER/PROJECT]
   gh-offload snapshot show NAME|sha256:DIGEST [--repo OWNER/PROJECT]
@@ -38,6 +38,7 @@ Options
   --json             Write one versioned result
   --jsonl            Write sequenced wait updates and a final result
   --public           Approve publication of the command, arguments, and all task output
+  --public-output    Publish one exact checkout file's name and contents. Repeat up to 8 times.
   --disposable       Confirm the task needs no secrets, lasting changes, or private recovery
   --detach           Return the submission state without waiting for the task
   --request-id       Use a caller-supplied ID. An existing ID is only looked up.
@@ -103,6 +104,7 @@ struct Options {
     approve: Option<String>,
     setup_status: bool,
     public: bool,
+    public_outputs: Vec<String>,
     disposable: bool,
     detach: bool,
     dispatch_id: Option<Id>,
@@ -177,6 +179,9 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
             }
             "--setup-status" => set_flag(&mut options.setup_status, inline)?,
             "--public" => set_flag(&mut options.public, inline)?,
+            "--public-output" => options
+                .public_outputs
+                .push(inline_or_next(inline, &mut args)?),
             "--disposable" => set_flag(&mut options.disposable, inline)?,
             "--detach" => set_flag(&mut options.detach, inline)?,
             "--request-id" => {
@@ -220,6 +225,11 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
         Publication::Protected
     };
     let command = command.as_deref().and_then(OsStr::to_str);
+    if !options.public_outputs.is_empty()
+        && (command != Some("run") || !options.public || options.snapshot.is_some())
+    {
+        return Err(Error::PublicOutputOptInRequired);
+    }
     if options.refresh && (command != Some("status") || options.offline) {
         return Err(Error::InvalidOption);
     }
@@ -294,6 +304,7 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
             argv: tail.and_then(Argv::new).ok_or(Error::CommandRequired)?,
             publication,
             snapshot: options.snapshot,
+            public_outputs: parse_public_outputs(options.public_outputs)?,
         },
         Some("agent") if options.snapshot.is_some() => return Err(Error::Unavailable),
         Some("agent") if tail.is_none() => Operation::Agent {
@@ -329,6 +340,7 @@ fn parse_dispatch(
     let repo = options.repo.ok_or(Error::SourceDecisionRequired)?;
     let sha = options.sha.ok_or(Error::FullCommitRequired)?;
     let argv = tail.and_then(Argv::new).ok_or(Error::CommandRequired)?;
+    let public_outputs = parse_public_outputs(options.public_outputs)?;
     #[cfg(unix)]
     return Ok(Invocation::Dispatch(public_run::Request {
         repo,
@@ -336,12 +348,22 @@ fn parse_dispatch(
         argv,
         id: options.dispatch_id,
         mode,
+        public_outputs,
     }));
     #[cfg(not(unix))]
     {
-        let _ = (repo, sha, argv, mode);
+        let _ = (repo, sha, argv, mode, public_outputs);
         Err(Error::JournalUnsupported)
     }
+}
+
+fn parse_public_outputs(paths: Vec<String>) -> Result<Option<PublicOutputs>, Error> {
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    PublicOutputs::new(paths)
+        .map(Some)
+        .map_err(|_| Error::InvalidPublicOutput)
 }
 
 fn parse_id(text: &str) -> Result<Id, Error> {

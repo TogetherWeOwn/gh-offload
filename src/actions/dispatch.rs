@@ -2,6 +2,7 @@ use std::num::NonZeroU64;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+use super::PublicOutputs;
 use super::reconcile::{self, Resolution, RunQuery};
 use super::workflow::{
     Dispatch, MAX_VALIDITY_SECONDS, PublicRequest, WorkflowError, WorkflowPolicy,
@@ -129,6 +130,8 @@ pub(super) struct Intent {
     intent_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     command_fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    public_output_fingerprint: Option<String>,
     pub(super) repository: String,
     pub(super) repository_id: NonZeroU64,
     pub(super) workflow_id: NonZeroU64,
@@ -152,9 +155,10 @@ impl Intent {
                 .map(|sha| sha.as_str().to_owned())
                 .ok_or(SubmissionError::Request(error))
         };
-        Ok(Self {
+        let mut intent = Self {
             intent_id: intent_id.to_string(),
             command_fingerprint: None,
+            public_output_fingerprint: None,
             repository: policy.repository.as_str().to_owned(),
             repository_id: policy.repository_id,
             workflow_id,
@@ -164,7 +168,11 @@ impl Intent {
             source_sha: parse_sha(request.source_sha, WorkflowError::SourceRevision)?,
             issued_at: request.issued_at,
             expires_at: request.expires_at,
-        })
+        };
+        intent.public_output_fingerprint = request
+            .public_outputs
+            .map(|paths| intent.fingerprint(paths));
+        Ok(intent)
     }
 
     pub(super) fn with_command(mut self, argv: &[String]) -> Self {
@@ -172,13 +180,13 @@ impl Intent {
         self
     }
 
-    fn fingerprint(&self, argv: &[String]) -> String {
+    fn fingerprint(&self, value: &(impl Serialize + ?Sized)) -> String {
         use ring::digest::{Context, SHA256};
         use std::fmt::Write;
 
         let mut digest = Context::new(&SHA256);
         digest.update(self.intent_id.as_bytes());
-        digest.update(&serde_json::to_vec(argv).expect("command contains only strings"));
+        digest.update(&serde_json::to_vec(value).expect("intent input contains only strings"));
         let mut hex = String::with_capacity(64);
         for byte in digest.finish().as_ref() {
             write!(hex, "{byte:02x}").expect("write to string");
@@ -230,10 +238,18 @@ impl Record {
         Ok(None)
     }
 
-    pub(super) fn matches_command(&self, repo: &str, sha: &str, argv: &[String]) -> bool {
+    pub(super) fn matches_command(
+        &self,
+        repo: &str,
+        sha: &str,
+        argv: &[String],
+        public_outputs: Option<&PublicOutputs>,
+    ) -> bool {
         self.intent.repository.eq_ignore_ascii_case(repo)
             && self.intent.source_sha == sha
             && self.intent.command_fingerprint.as_deref() == Some(&self.intent.fingerprint(argv))
+            && self.intent.public_output_fingerprint
+                == public_outputs.map(|paths| self.intent.fingerprint(paths))
     }
 
     pub(crate) fn read(journal: &Journal, request_id: Id) -> Result<Option<Self>, ClaimError> {
@@ -248,6 +264,15 @@ impl Record {
                 .intent_id
                 .parse::<Id>()
                 .is_ok_and(|id| id.to_string() == intent.intent_id)
+            || intent
+                .public_output_fingerprint
+                .as_ref()
+                .is_some_and(|fingerprint| {
+                    fingerprint.len() != 64
+                        || !fingerprint
+                            .bytes()
+                            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+                })
             || intent
                 .command_fingerprint
                 .as_ref()
@@ -291,6 +316,10 @@ impl Record {
 
     pub(crate) fn repository(&self) -> (&str, NonZeroU64) {
         (&self.intent.repository, self.intent.repository_id)
+    }
+
+    pub(super) fn expects_public_outputs(&self) -> bool {
+        self.intent.public_output_fingerprint.is_some()
     }
 
     pub(crate) fn resolve(

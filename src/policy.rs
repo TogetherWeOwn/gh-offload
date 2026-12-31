@@ -1,5 +1,6 @@
 use serde::Serialize;
 
+use crate::actions::PublicOutputs;
 use crate::github::{Authentication, Metadata, Observation, ReadIssue, WorkflowState};
 use crate::journal::Id;
 use crate::output::Error;
@@ -159,17 +160,25 @@ pub(crate) struct Preparation {
     pub(crate) metadata: Metadata,
     pub(crate) plan: Plan,
     pub(crate) snapshot: Option<snapshot::Report>,
+    pub(crate) public_outputs: Option<PublicOutputs>,
 }
 
 pub(crate) fn prepare(request: Request) -> Result<Preparation, Error> {
-    let (target, plan_task, publication, snapshot) = match request.operation {
-        Operation::Doctor(target) => (target, TaskIntent::Doctor, Publication::Protected, None),
+    let (target, plan_task, publication, snapshot, public_outputs) = match request.operation {
+        Operation::Doctor(target) => (
+            target,
+            TaskIntent::Doctor,
+            Publication::Protected,
+            None,
+            None,
+        ),
         Operation::Run {
             repo,
             sha,
             argv,
             publication,
             snapshot: selector,
+            public_outputs,
         } => {
             let snapshot = selector
                 .map(|selector| snapshot::preview(selector, &repo))
@@ -182,13 +191,20 @@ pub(crate) fn prepare(request: Request) -> Result<Preparation, Error> {
                 TaskIntent::Command(argv.summary()),
                 publication,
                 snapshot,
+                public_outputs,
             )
         }
         Operation::Agent {
             target,
             provider,
             publication,
-        } => (Some(target), TaskIntent::Agent(provider), publication, None),
+        } => (
+            Some(target),
+            TaskIntent::Agent(provider),
+            publication,
+            None,
+            None,
+        ),
     };
     let id = match plan_task {
         TaskIntent::Doctor => None,
@@ -216,6 +232,7 @@ pub(crate) fn prepare(request: Request) -> Result<Preparation, Error> {
         metadata,
         plan,
         snapshot,
+        public_outputs,
     })
 }
 
@@ -375,6 +392,7 @@ impl Preparation {
             metadata,
             plan,
             snapshot: None,
+            public_outputs: None,
         }
     }
 }

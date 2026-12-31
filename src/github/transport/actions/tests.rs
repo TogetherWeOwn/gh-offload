@@ -182,6 +182,7 @@ fn claim() -> (tempfile::TempDir, Journal, Id) {
             issued_at: 1735689600,
             expires_at: 1735689660,
             argv: &["echo".to_owned(), "synthetic".to_owned()],
+            public_outputs: None,
         },
         1735689610,
         &mut LostAcknowledgement,

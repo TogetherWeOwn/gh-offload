@@ -182,6 +182,7 @@ pub(crate) enum Operation {
         argv: Argv,
         publication: Publication,
         snapshot: Option<crate::snapshot::Selector>,
+        public_outputs: Option<crate::actions::PublicOutputs>,
     },
     Agent {
         target: Target,

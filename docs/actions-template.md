@@ -16,7 +16,7 @@ cargo run --locked --example actions_template -- request
 
 The [public dispatch CLI](cli.md#submit-a-disposable-public-check) authenticates the caller and checks the public repository, the active workflow, the selected source, and the exact installed bytes at the resolved default branch commit. It repeats mutable checks before claiming and sending the request. The encoder checks the request against the supplied policy. GitHub accepts a branch name for dispatch, so the ref can still move between the last check and the POST. The reviewed workflow checks its own SHA before launching the command.
 
-An installation with the earlier workflow bytes is reported as drift. A repository maintainer can render the new template with the approved policy, compare the rendered file with the installed file, and submit the update through the repository's normal pull request review. Review the rendered workflow bytes, including the upload step and policy. Setup and dispatch leave an existing workflow in place for the maintainer to review.
+The CLI accepts the exact preceding receipt-only workflow for runs without a public output selection. Selected outputs require the updated template. A repository maintainer can render it with the approved policy, compare it with the installed file, and submit the update through the repository's normal pull request review. Review the rendered workflow bytes, including the upload steps and policy.
 
 ## Dispatch body
 
@@ -35,12 +35,13 @@ The `request` input is a UTF-8 JSON object encoded as a string. The helper refus
 | `marker` | 32 lowercase hex digits matching the separate `marker` input. |
 | `issued_at`, `expires_at` | Nonnegative integer Unix seconds. The helper requires `issued_at <= now < expires_at` and a window of at most 900 seconds. |
 | `argv` | One to 64 strings. The first is a nonempty executable and cannot start with a hyphen. Subsequent strings can be empty. Each string is at most 4,096 UTF-8 bytes and contains no NUL. |
+| `public_outputs` | Optional sorted list of one to eight distinct [public file paths](cli.md#keep-selected-public-files). Omit the field for a receipt-only run. |
 
 The inner JSON has an 8,192-byte limit. Use a fresh request ID for each intended check. This workflow refuses GitHub reruns by requiring attempt 1. Distinct dispatches are distinct runs even when their markers match. The client owns submission and recovery.
 
 ## Submission and recovery library
 
-`actions::submit` uses the caller's verified policy, numeric workflow ID, and opaque intent ID. Mint a new intent ID if any part of the approval changes, including the command. The library stores both IDs and the expected run metadata in a private journal. The CLI also stores a salted command fingerprint to detect different arguments on reuse. The journal omits the raw dispatch body.
+`actions::submit` uses the caller's verified policy, numeric workflow ID, and opaque intent ID. Mint a new intent ID if any part of the approval changes. The library stores both IDs, the expected run metadata, and a salted fingerprint of any output selection in a private journal. The CLI adds a salted command fingerprint to detect different arguments on reuse. The journal omits the raw dispatch body and selected paths.
 
 Use the same journal across local processes. It must reside on a caller-controlled Unix filesystem with durable file and directory sync and atomic no-clobber publication. Keep the directory, its ancestors, and its records under the caller's control. The journal cannot protect against a writer who can replace its records, or coordinate submissions across different journals or machines.
 

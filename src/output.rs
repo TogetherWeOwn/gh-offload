@@ -5,9 +5,9 @@ use serde::Serialize;
 
 #[cfg(unix)]
 use crate::actions::collect::{Collected, Collection, Failure};
-use crate::actions::init;
 #[cfg(unix)]
-use crate::actions::observe::{ReceiptProducer, Terminal, Timeline};
+use crate::actions::observe::{PublicOutputCollection, ReceiptProducer, Terminal, Timeline};
+use crate::actions::{PublicOutputs, init};
 use crate::cli::HELP;
 use crate::github::{
     Authentication, CommitLookup, Metadata, Observation, ReadIssue, RepositoryMetadata, Workflow,
@@ -40,6 +40,8 @@ pub(crate) enum Error {
     ProviderRequired,
     Unavailable,
     PublicDispatchOptInRequired,
+    PublicOutputOptInRequired,
+    InvalidPublicOutput,
     #[cfg(unix)]
     PublicDispatchPreflight,
     #[cfg(unix)]
@@ -106,6 +108,12 @@ impl Error {
             }
             Self::PublicDispatchOptInRequired => {
                 "Public dispatch requires --public, --disposable, and --detach."
+            }
+            Self::PublicOutputOptInRequired => {
+                "--public-output requires a public run or public dry run without a snapshot."
+            }
+            Self::InvalidPublicOutput => {
+                "Choose up to eight distinct relative file paths, each at most 240 bytes. Use letters, digits, underscores, hyphens, and dots within non-hidden path segments."
             }
             #[cfg(unix)]
             Self::PublicDispatchPreflight => {
@@ -291,6 +299,8 @@ pub(crate) struct Record {
     setup: Option<init::Report>,
     #[serde(skip_serializing_if = "Option::is_none")]
     snapshot: Option<snapshot::Report>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    public_outputs: Option<PublicOutputs>,
     #[cfg(unix)]
     #[serde(skip_serializing_if = "Option::is_none")]
     provider: Option<Timeline>,
@@ -300,6 +310,9 @@ pub(crate) struct Record {
     #[cfg(unix)]
     #[serde(skip_serializing_if = "Option::is_none")]
     collection: Option<Collection>,
+    #[cfg(unix)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    public_output_collection: Option<PublicOutputCollection>,
 }
 
 impl Record {
@@ -325,12 +338,15 @@ impl Record {
             message: None,
             setup: None,
             snapshot: None,
+            public_outputs: None,
             #[cfg(unix)]
             provider: None,
             #[cfg(unix)]
             command: None,
             #[cfg(unix)]
             collection: None,
+            #[cfg(unix)]
+            public_output_collection: None,
         }
     }
 
@@ -366,6 +382,7 @@ impl Record {
         result.repository = Some(repository);
         result.workflow = Some(workflow);
         result.plan = Some(prepared.plan);
+        result.public_outputs = prepared.public_outputs;
         result.next_action = match outcome {
             Outcome::Diagnosed => {
                 Some("Use run --dry-run with an explicit repository and full commit SHA.".into())
@@ -465,7 +482,7 @@ impl Record {
         self.add_attempt_url();
         match result {
             Ok(provider) => {
-                self.provider = Some(provider);
+                self.update_timeline(provider);
                 self.next_action = Some(
                     "Repeat status --refresh with the original request ID to update the GitHub timeline.".into(),
                 );
@@ -512,6 +529,7 @@ impl Record {
         if self.provider.as_ref() == Some(&timeline) {
             return false;
         }
+        self.public_output_collection = timeline.public_output_collection();
         self.provider = Some(timeline);
         true
     }
@@ -791,6 +809,10 @@ fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
             Some(Collection::Failed { reason }) => writeln!(out, "{}", reason.message())?,
             None => {}
         }
+        #[cfg(unix)]
+        if let Some(collection) = record.public_output_collection {
+            writeln!(out, "{}", collection.message())?;
+        }
     }
     if let Some(plan) = &record.plan {
         match plan.task {
@@ -891,6 +913,15 @@ fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
                 out,
                 "Public disclosure acknowledged for this preview. No task data was published."
             )?;
+        }
+        if let Some(outputs) = &record.public_outputs {
+            writeln!(
+                out,
+                "Selected file paths and contents will be public on dispatch."
+            )?;
+            for path in outputs.paths() {
+                writeln!(out, "  {path}")?;
+            }
         }
         writeln!(out, "Still required before dispatch")?;
         for prerequisite in &plan.prerequisites {

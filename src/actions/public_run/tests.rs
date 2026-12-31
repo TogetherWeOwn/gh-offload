@@ -12,6 +12,9 @@ use super::*;
 use crate::actions::WORKFLOW_PATH;
 use crate::github::transport::fixture::{self, Endpoint, TOKEN};
 
+#[cfg(target_os = "linux")]
+mod outputs;
+
 const REPO: &str = "example/checks";
 const ID: &str = "5a000000000000000000000000000001";
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";

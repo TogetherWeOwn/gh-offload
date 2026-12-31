@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "gh-offload selected public output manifest v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "request_id", "repository_id", "actor_id", "run_id",
+    "attempt", "job", "workflow_ref", "workflow_sha", "source_sha", "files"
+  ],
+  "properties": {
+    "schema_version": {"const": 1},
+    "request_id": {
+      "type": "string", "minLength": 36, "maxLength": 36, "pattern": "^req_[0-9a-f]{32}$"
+    },
+    "repository_id": {"$ref": "#/$defs/github_id"},
+    "actor_id": {"$ref": "#/$defs/github_id"},
+    "run_id": {"$ref": "#/$defs/github_id"},
+    "attempt": {"const": 1},
+    "job": {"const": "public-check"},
+    "workflow_ref": {
+      "type": "string",
+      "maxLength": 400,
+      "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\\.github/workflows/gh-offload\\.yml@refs/heads/[A-Za-z0-9_./-]+$",
+      "not": {"pattern": "[^A-Za-z0-9_./@-]"}
+    },
+    "workflow_sha": {"$ref": "#/$defs/commit_sha"},
+    "source_sha": {"$ref": "#/$defs/commit_sha"},
+    "files": {
+      "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "entry", "size_bytes", "sha256"],
+        "properties": {
+          "path": {
+            "type": "string", "maxLength": 240,
+            "pattern": "^[A-Za-z0-9_-][A-Za-z0-9_.-]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$",
+            "not": {"pattern": "[^A-Za-z0-9_./-]"}
+          },
+          "entry": {
+            "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^file-0[1-8]$"
+          },
+          "size_bytes": {"type": "integer", "minimum": 0, "maximum": 67108864},
+          "sha256": {
+            "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "github_id": {
+      "type": "string", "maxLength": 20, "pattern": "^[1-9][0-9]*$", "not": {"pattern": "[^0-9]"}
+    },
+    "commit_sha": {
+      "type": "string", "minLength": 40, "maxLength": 40, "pattern": "^[0-9a-f]{40}$"
+    }
+  }
+}

@@ -3,6 +3,7 @@ use std::num::NonZeroU64;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::PublicOutputs;
 use super::dispatch::{Intent, Record as Claim, Response, Submission};
 use super::workflow::{MAX_VALIDITY_SECONDS, PublicRequest, WorkflowPolicy, valid_branch};
 use crate::github::setup::{Client, Project, WorkflowFile};
@@ -19,6 +20,7 @@ pub(crate) struct Request {
     pub(crate) argv: Argv,
     pub(crate) id: Option<Id>,
     pub(crate) mode: ReadMode,
+    pub(crate) public_outputs: Option<PublicOutputs>,
 }
 
 struct Command {
@@ -26,6 +28,7 @@ struct Command {
     sha: CommitSha,
     argv: Vec<String>,
     mode: ReadMode,
+    public_outputs: Option<PublicOutputs>,
 }
 
 struct Target {
@@ -52,6 +55,7 @@ pub(crate) fn run(request: Request, progress: &mut impl Write) -> io::Result<Rec
         sha: request.sha,
         argv,
         mode: request.mode,
+        public_outputs: request.public_outputs,
     };
     progress.write_all(format!("Submission request req_{id}\n").as_bytes())?;
     progress.flush()?;
@@ -88,7 +92,8 @@ fn dispatch(id: Id, command: &Command) -> Record {
     };
     let prepared = Client::read_with(&http, |mut client| {
         let target = Target::inspect(&mut client, command)?;
-        let policy = target.reviewed_policy(&mut client, &command.sha)?;
+        let policy =
+            target.reviewed_policy(&mut client, &command.sha, command.public_outputs.is_some())?;
         Ok((target, policy))
     });
     let (target, policy) = match prepared {
@@ -162,7 +167,12 @@ fn open_journal(path: &Path) -> Result<Journal, ClaimError> {
 }
 
 fn resume(id: Id, command: &Command, journal: &Journal, claim: &Claim) -> Record {
-    if !claim.matches_command(command.repo.as_str(), command.sha.as_str(), &command.argv) {
+    if !claim.matches_command(
+        command.repo.as_str(),
+        command.sha.as_str(),
+        &command.argv,
+        command.public_outputs.as_ref(),
+    ) {
         return Record::status_error(id, None, Error::SubmissionConflict, None);
     }
     status::resolve(id, command.mode, journal, claim)
@@ -188,6 +198,7 @@ fn prepare_claim<'a>(
             .checked_add(MAX_VALIDITY_SECONDS)
             .ok_or(Error::DispatchClockUnavailable)?,
         argv: &command.argv,
+        public_outputs: command.public_outputs.as_ref(),
     };
     let intent = Intent::new(policy, target.workflow, intent_id, &public)
         .map_err(|_| Error::DispatchClockUnavailable)?
@@ -250,6 +261,7 @@ impl Target {
         &self,
         client: &mut Client<'_>,
         source: &CommitSha,
+        needs_outputs: bool,
     ) -> Result<WorkflowPolicy, ReadIssue> {
         let blob = match client.workflow_file(&self.project, &self.head)? {
             WorkflowFile::Blob(blob) => blob,
@@ -270,12 +282,12 @@ impl Target {
         };
         if &self.head == source {
             let policy = render(None)?;
-            if contents == policy.render().as_bytes() {
+            if policy.matches_installed(&contents, needs_outputs) {
                 return Ok(policy);
             }
         }
         let policy = render(Some(source.as_str()))?;
-        if contents != policy.render().as_bytes() {
+        if !policy.matches_installed(&contents, needs_outputs) {
             return Err(ReadIssue::WorkflowDrift);
         }
         Ok(policy)

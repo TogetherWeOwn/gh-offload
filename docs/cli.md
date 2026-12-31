@@ -80,9 +80,24 @@ gh-offload run --public --disposable --detach --json --repo OWNER/PROJECT \
 
 The CLI flushes the request ID to stderr before sending. Stdout holds the final result. A `bound` result identifies a GitHub run and attempt. The task exit stays null. If the reply is lost, redirected, rate limited, or otherwise unverified, the result stays `unknown` unless the journal already has a verified binding. The CLI makes one POST attempt per new claim and sends zero POSTs during recovery.
 
-Use `--request-id REQUEST_ID` if you need to choose the ID before launching the CLI. Keep the same ID, repository, SHA, and arguments when recovering a submission through `run`. A repeated ID can only look up the original operation. Conflicting reuse is refused. Add `--offline` to recover from a saved binding without GitHub or credentials. A new offline run is refused. Use a fresh ID for a separate, explicitly authorized check.
+Use `--request-id REQUEST_ID` if you need to choose the ID before launching the CLI. Keep the same ID, repository, SHA, arguments, and public output selection when recovering a submission through `run`. A repeated ID can only look up the original operation. Conflicting reuse is refused. Add `--offline` to recover from a saved binding without GitHub or credentials. A new offline run is refused. Use a fresh ID for a separate, explicitly authorized check.
 
 Local HTTPS tests cover submission and recovery. Live GitHub dispatch, execution, and recovery still require an approved P0 trial.
+
+### Keep selected public files
+
+Repeat `--public-output RELATIVE_FILE` before `--` to publish up to eight files from the runner's checkout. Use only filenames and contents you would publish in the repository. The paths are public request data. GitHub retains the separate public archive for one day.
+
+```sh
+	gh-offload run --public --disposable --detach --repo OWNER/PROJECT --sha FULL_COMMIT \
+	  --public-output target/release/my-program -- cargo build --release --locked
+```
+
+Use the same selection with `run --dry-run --public` to list the exact paths without dispatching. Each path is at most 240 ASCII bytes. Separate path segments with `/`. Segments can contain letters, digits, underscores, hyphens, and dots, and must start with a letter, digit, underscore, or hyphen. The selection can include up to 64 MiB total. It requires the reviewed workflow with public output support.
+
+The runner collects regular files at these paths after the command returns, including after a nonzero exit. Duplicate declarations are refused. Directories, hidden paths, globs, and links are refused. If any file is missing, unsafe, changes during collection, or exceeds the limit, the workflow reports a collection failure and uploads no selected files. With no selection, the workflow only collects the result receipt.
+
+The artifact `gh-offload-outputs-v1-RUN_ID-ATTEMPT.zip` contains `manifest.json` and members named `file-01` through `file-08` in sorted selection order. The [manifest schema](../schema/public-outputs-v1.json) records the request, attempt, workflow and source revisions, and each member's exact path, byte count, and SHA-256 digest. The archive stores bytes without the original file permissions. View the artifact on the GitHub Actions run page. CLI retrieval and verification of the selected files are pending.
 
 ## Find an interrupted submission
 
@@ -127,6 +142,8 @@ The local timeout covers polling and receipt collection and defaults to 300 seco
 Human progress goes to stderr. It shows the attempt link and changes in workflow, job, and step state. Stdout holds the final report. `--json` writes just the final record. `--jsonl` writes a `progress` record for each changed timeline and one final `result` record. `sequence` starts at 1 for each invocation. Reconnecting reads the current timeline. `--json` and `--jsonl` are mutually exclusive. `wait` accepts neither `--offline` nor `--refresh`.
 
 The final record uses `phase: "wait"`. The last verified timeline appears in `provider` when available. `collection.state` reports `verified` or `failed` once the wait evaluates a terminal attempt for a receipt. A failed collection includes `collection.reason.code` and any available `retry_after_seconds`. Missing or invalid evidence leaves the outcome `unknown` with exit 3.
+
+For a selected public archive, `public_output_collection` reports the upload seen in the job timeline. It reports `uploaded` or `failed` with a reason when the timeline provides that evidence. The result receipt still determines the command exit, even if an output staging or upload failure causes the workflow to fail.
 
 Inspect `outcome`, `command.state`, and `error.reason` in automation. A verified numeric exit reports `command_exited` and returns the child's code from 0 to 255. `command.state` distinguishes `exited`, `start_failed`, and `signaled`. A start failure returns 4. A signal returns 3. Both leave `exit_code` null. If the CLI verifies an exit but cannot save the evidence, it returns 4 and still reports the verified exit in `command` and `exit_code`.
 

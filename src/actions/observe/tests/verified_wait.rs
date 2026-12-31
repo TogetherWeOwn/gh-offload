@@ -12,6 +12,14 @@ const STORAGE_PATH: &str = "/fixture/archive.zip?sig=synthetic-location";
 const NAME: &str = "gh-offload-result-v1-421-1";
 
 fn completed(conclusion: &str) -> Vec<Reply> {
+    completed_with_outputs(conclusion, conclusion, None)
+}
+
+fn completed_with_outputs(
+    conclusion: &str,
+    command: &str,
+    outputs: Option<(&str, &str, &str)>,
+) -> Vec<Reply> {
     let mut job = job(601, "completed", Some(conclusion));
     job["name"] = json!("public-check");
     job["steps"][1]["name"] = json!("Set up job");
@@ -24,10 +32,111 @@ fn completed(conclusion: &str) -> Vec<Reply> {
             "number": 7, "status": "completed", "conclusion": "success", "name": "Complete job"
         }),
     ]);
+    job["steps"][0]["conclusion"] = json!(command);
+    if let Some((receipt, upload, report)) = outputs {
+        let steps = job["steps"].as_array_mut().unwrap();
+        steps[2]["conclusion"] = json!(receipt);
+        steps.extend([
+            json!({
+                "number": 4, "status": "completed", "conclusion": upload,
+                "name": "Upload the selected public outputs"
+            }),
+            json!({
+                "number": 5, "status": "completed", "conclusion": report,
+                "name": "Report public output collection failure"
+            }),
+        ]);
+    }
     vec![
         Reply::json(RUN, run("completed", Some(conclusion))),
         Reply::json(jobs_path(1), json!({"total_count": 1, "jobs": [job]})),
     ]
+}
+
+#[test]
+fn verified_wait_keeps_command_exit_when_public_output_collection_fails() {
+    let outputs = PublicOutputs::new(vec!["report.xml".into()]).unwrap();
+    for (selected, code, job, upload, report, outcome) in [
+        (false, 0, "success", "skipped", "skipped", Value::Null),
+        (
+            true,
+            17,
+            "failure",
+            "success",
+            "skipped",
+            json!({"state": "uploaded"}),
+        ),
+        (
+            true,
+            0,
+            "failure",
+            "skipped",
+            "failure",
+            json!({"state": "failed", "reason": "staging_failed"}),
+        ),
+        (
+            true,
+            0,
+            "failure",
+            "failure",
+            "skipped",
+            json!({"state": "failed", "reason": "upload_failed"}),
+        ),
+        (
+            true,
+            0,
+            "success",
+            "skipped",
+            "skipped",
+            json!({"state": "failed", "reason": "upload_skipped"}),
+        ),
+    ] {
+        let command = if code == 0 { "success" } else { "failure" };
+        let timeline = || completed_with_outputs(job, command, Some(("success", upload, report)));
+        let (api, storage) = transfer(&receipt(json!({"state": "exited", "exit_code": code})));
+        let mut replies = timeline();
+        replies.extend(api);
+        replies.extend(timeline());
+        with_api_claim(
+            true,
+            replies,
+            Some(TOKEN),
+            selected.then_some(&outputs),
+            |_| {
+                with_storage(storage, || {
+                    let result = invoke_wait("--json", code);
+                    assert_eq!(result["provider"]["conclusion"], job);
+                    assert_eq!(result["exit_code"], code);
+                    assert_eq!(result["collection"]["state"], "verified");
+                    assert_eq!(result["public_output_collection"], outcome);
+                    if !selected {
+                        assert!(result.get("public_output_collection").is_none());
+                    }
+                });
+                let result = invoke_wait("--json", code);
+                assert_eq!(result["collection"]["state"], "verified");
+                assert_eq!(result["public_output_collection"], outcome);
+            },
+        );
+    }
+}
+
+#[test]
+fn public_output_upload_does_not_replace_a_missing_receipt() {
+    let outputs = PublicOutputs::new(vec!["report.xml".into()]).unwrap();
+    for receipt_upload in ["skipped", "failure"] {
+        let replies = completed_with_outputs(
+            "failure",
+            "failure",
+            Some((receipt_upload, "success", "skipped")),
+        );
+        with_api_claim(true, replies, Some(TOKEN), Some(&outputs), |_| {
+            let result = invoke_wait("--json", 3);
+            assert!(result["exit_code"].is_null());
+            assert_eq!(result["collection"]["reason"]["code"], "ineligible_job");
+            assert_eq!(result["public_output_collection"]["state"], "uploaded");
+        });
+    }
 }
 
 fn receipt(outcome: Value) -> Value {

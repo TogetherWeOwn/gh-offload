@@ -96,6 +96,99 @@ fn offline_preview_uses_literal_argv_and_redacts_every_element() {
 }
 
 #[test]
+fn offline_preview_validates_and_lists_explicit_public_outputs() {
+    let base = [
+        "run",
+        "--dry-run",
+        "--offline",
+        "--repo",
+        REPO,
+        "--sha",
+        SHA,
+    ];
+    let preview =
+        |extra: &[&str]| invoke(&[&["--json"], &base[..], extra, &["--", MARKER]].concat());
+    let output = record(
+        &preview(&[
+            "--public",
+            "--public-output=report.xml",
+            "--public-output",
+            "target/tool",
+        ]),
+        0,
+    );
+    assert_eq!(
+        output["public_outputs"],
+        serde_json::json!(["report.xml", "target/tool"])
+    );
+    assert!(
+        record(&preview(&["--public"]), 0)
+            .get("public_outputs")
+            .is_none()
+    );
+    assert_eq!(
+        record(&preview(&["--public-output", "report.xml"]), 2)["error"]["code"],
+        "public_output_opt_in_required"
+    );
+    for path in [
+        "",
+        "/root",
+        "dir/../out",
+        "dir/./out",
+        "dir//out",
+        "dir/",
+        ".git/config",
+        "dir/.env",
+        "dir\\out",
+        "C:/file",
+        "dir/*",
+        "dir/[a]",
+        "dir/a?",
+        "line\n",
+        "dir/雪",
+        &"a".repeat(241),
+    ] {
+        assert_eq!(
+            record(
+                &preview(&["--public", &format!("--public-output={path}")]),
+                2
+            )["error"]["code"],
+            "invalid_public_output"
+        );
+    }
+    assert_eq!(
+        record(
+            &preview(&["--public", "--public-output", "out", "--public-output=out"]),
+            2
+        )["error"]["code"],
+        "invalid_public_output"
+    );
+    assert_eq!(
+        record(
+            &preview(&["--public", "--snapshot", "recipe", "--public-output=out"]),
+            2
+        )["error"]["code"],
+        "public_output_opt_in_required"
+    );
+    let too_many = [
+        "--public",
+        "--public-output=a",
+        "--public-output=b",
+        "--public-output=c",
+        "--public-output=d",
+        "--public-output=e",
+        "--public-output=f",
+        "--public-output=g",
+        "--public-output=h",
+        "--public-output=i",
+    ];
+    assert_eq!(
+        record(&preview(&too_many), 2)["error"]["code"],
+        "invalid_public_output"
+    );
+}
+
+#[test]
 fn empty_executable_is_a_structured_usage_error() {
     let output = invoke(&[
         "run",

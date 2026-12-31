@@ -23,6 +23,7 @@ fn request<'a>(source_sha: &'a str, now: u64, argv: &'a [String]) -> PublicReque
         issued_at: now,
         expires_at: now + 300,
         argv,
+        public_outputs: None,
     }
 }
 
@@ -130,21 +131,24 @@ fn rendered_workflow_contains_the_reviewed_policy_with_canonical_line_endings() 
 }
 
 #[cfg(target_os = "linux")]
+#[path = "support/actions_runner.rs"]
+mod actions_runner;
+
+#[cfg(target_os = "linux")]
 mod runner {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
-    use std::process::{Command, Output};
+    use std::process::Command;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use serde_json::{Value, json};
     use tempfile::TempDir;
 
+    use super::actions_runner::{Run, Source};
     use super::*;
-    use gh_offload::actions::{Dispatch, WORKFLOW_PATH};
+    use gh_offload::actions::Dispatch;
     use gh_offload::result::{ExpectedReceipt, RESULT_FILE_NAME, TaskOutcome};
 
-    const SOURCE_URL: &str = "https://github.com/example/public-check.git";
     const CHECK: &str = r#"
 import json, os, pathlib, sys
 assert pathlib.Path("revision.txt").read_text() == "approved source"
@@ -160,11 +164,6 @@ sys.exit(int(sys.argv[1]))
         source: String,
         other_source: String,
         workflow: String,
-    }
-
-    struct Run {
-        output: Output,
-        receipt: Option<Vec<u8>>,
     }
 
     impl Runner {
@@ -202,103 +201,15 @@ sys.exit(int(sys.argv[1]))
         }
 
         fn run(&self, event: &Value, env: &[(&str, &str)], workflow: &str, fetch_sha: &str) -> Run {
-            let run = tempfile::tempdir_in(self.root.path()).unwrap();
-            let (policy, rest) = workflow
-                .split_once("          GH_OFFLOAD_POLICY: >-\n")
-                .unwrap()
-                .1
-                .split_once('\n')
-                .unwrap();
-            let script = rest
-                .strip_prefix("        run: |\n")
-                .unwrap()
-                .lines()
-                .take_while(|line| !line.starts_with("      - name:"))
-                .map(|line| line.strip_prefix("          ").unwrap_or(line))
-                .collect::<Vec<_>>()
-                .join("\n");
-            let event_path = run.path().join("event.json");
-            fs::write(&event_path, serde_json::to_vec(event).unwrap()).unwrap();
-
-            let real_git = Command::new("sh")
-                .args(["-c", "command -v git"])
-                .output()
-                .unwrap();
-            assert!(real_git.status.success());
-            let shim = format!(
-                "#!/usr/bin/env python3\nimport os, sys\nargs = sys.argv[1:]\nif 'fetch' in args:\n    assert args[-3:] == ['--', {}, {}]\n    args[-2:] = [{}, {}]\nos.execv({}, ['git', *args])\n",
-                json!(SOURCE_URL),
-                json!(self.source),
-                json!(self.root.path().join("repo")),
-                json!(fetch_sha),
-                json!(String::from_utf8(real_git.stdout).unwrap().trim()),
-            );
-            let git_path = run.path().join("git");
-            fs::write(&git_path, shim).unwrap();
-            fs::set_permissions(&git_path, fs::Permissions::from_mode(0o700)).unwrap();
-
-            let workspace = run.path().join("workspace");
-            let runner_temp = run.path().join("runner-temp");
-            let step_output = run.path().join("step-output");
-            fs::create_dir(&workspace).unwrap();
-            fs::create_dir(&runner_temp).unwrap();
-            fs::write(&step_output, "").unwrap();
-
-            let inherited_path = std::env::var("PATH").unwrap();
-            let output = Command::new("bash")
-                .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", &script])
-                .env_clear()
-                .env("PATH", format!("{}:{inherited_path}", run.path().display()))
-                .env("HOME", run.path())
-                .env("LANG", "C.UTF-8")
-                .env("GITHUB_TOKEN", "synthetic-token-sentinel")
-                .env("ACTIONS_RUNTIME_TOKEN", "synthetic-artifact-token")
-                .env("GITHUB_SERVER_URL", "https://github.com")
-                .env("GITHUB_WORKSPACE", &workspace)
-                .env("GITHUB_OUTPUT", &step_output)
-                .env("GITHUB_ENV", run.path().join("step-env"))
-                .env("RUNNER_TEMP", &runner_temp)
-                .env("RUNNER_ENVIRONMENT", "github-hosted")
-                .env("GITHUB_EVENT_NAME", "workflow_dispatch")
-                .env("GITHUB_EVENT_PATH", event_path)
-                .env("GITHUB_JOB", "public-check")
-                .env("GITHUB_RUN_ID", "789")
-                .env("GITHUB_RUN_ATTEMPT", "1")
-                .env("GITHUB_REPOSITORY_ID", "123")
-                .env("GITHUB_REPOSITORY", REPO)
-                .env("GITHUB_ACTOR_ID", "456")
-                .env("GITHUB_REF", "refs/heads/main")
-                .env(
-                    "GITHUB_WORKFLOW_REF",
-                    format!("{REPO}/{WORKFLOW_PATH}@refs/heads/main"),
-                )
-                .env("GITHUB_WORKFLOW_SHA", WORKFLOW_SHA)
-                .env("GITHUB_SHA", WORKFLOW_SHA)
-                .env("GH_OFFLOAD_POLICY", policy.trim())
-                .envs(env.iter().copied())
-                .output()
-                .unwrap();
-
-            let step_output = fs::read_to_string(step_output).unwrap();
-            let receipt = if step_output.is_empty() {
-                assert_eq!(fs::read_dir(runner_temp).unwrap().count(), 0);
-                None
-            } else {
-                let path = Path::new(
-                    step_output
-                        .strip_prefix("receipt_path=")
-                        .unwrap()
-                        .strip_suffix('\n')
-                        .unwrap(),
-                );
-                assert_eq!(path.file_name().unwrap(), RESULT_FILE_NAME);
-                let directory = path.parent().unwrap();
-                assert_eq!(directory.parent(), Some(runner_temp.as_path()));
-                assert_eq!(fs::read_dir(directory).unwrap().count(), 1);
-                assert!(!path.symlink_metadata().unwrap().file_type().is_symlink());
-                Some(fs::read(path).unwrap())
-            };
-            Run { output, receipt }
+            Source {
+                parent: self.root.path(),
+                source_repo: &self.root.path().join("repo"),
+                approved_sha: &self.source,
+                fetched_sha: fetch_sha,
+                workflow_sha: WORKFLOW_SHA,
+                run_id: "789",
+            }
+            .run(event, env, workflow)
         }
 
         fn expected_receipt(&self) -> ExpectedReceipt<'_> {
@@ -377,8 +288,15 @@ sys.exit(int(sys.argv[1]))
             .chain(args.map(String::from))
             .collect::<Vec<_>>();
             let event = runner.dispatch(&argv);
-            let Run { output, receipt } = runner.run(&event, &[], &runner.workflow, &runner.source);
+            let Run {
+                output,
+                receipt,
+                archive,
+                collection_failed,
+            } = runner.run(&event, &[], &runner.workflow, &runner.source);
             assert_eq!(output.status.code(), Some(exit), "{output:?}");
+            assert!(archive.is_none());
+            assert!(!collection_failed);
             let stdout = String::from_utf8(output.stdout).unwrap();
             assert!(stdout.contains("Task started\n"), "{stdout}");
             assert!(
@@ -496,7 +414,12 @@ sys.exit(int(sys.argv[1]))
         }
     }
 
-    fn assert_skipped(Run { output, receipt }: Run, reason: &str) {
+    fn assert_skipped(
+        Run {
+            output, receipt, ..
+        }: Run,
+        reason: &str,
+    ) {
         assert_eq!(output.status.code(), Some(78), "{output:?}");
         let stdout = String::from_utf8(output.stdout).unwrap();
         assert_eq!(stdout, format!("Task skipped: {reason}\n"));
@@ -591,6 +514,26 @@ sys.exit(int(sys.argv[1]))
         ] {
             let edited = edit_request(event.clone(), |request| request[field] = value);
             assert_skipped(run(&edited, &[]), reason);
+        }
+        for paths in [
+            json!(null),
+            json!([]),
+            json!(["file", "file"]),
+            json!(["z", "a"]),
+            json!(["/absolute"]),
+            json!(["nested/../escape"]),
+            json!(["nested/.git/config"]),
+            json!(["nested//file"]),
+            json!(["nested/"]),
+            json!(["glob*"]),
+            json!(["nested\\file"]),
+            json!(["line\n"]),
+            json!(["a".repeat(241)]),
+            json!([1]),
+            json!(["a", "b", "c", "d", "e", "f", "g", "h", "i"]),
+        ] {
+            let edited = edit_request(event.clone(), |request| request["public_outputs"] = paths);
+            assert_skipped(run(&edited, &[]), "invalid public output paths");
         }
 
         let mut oversized = event.clone();
