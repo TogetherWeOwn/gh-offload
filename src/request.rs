@@ -28,6 +28,7 @@ impl fmt::Display for GitHubId {
 #[serde(transparent)]
 pub(crate) struct Repository(String);
 
+#[derive(Debug)]
 pub(crate) enum RepositoryError {
     UnsupportedHost,
     InvalidName,
