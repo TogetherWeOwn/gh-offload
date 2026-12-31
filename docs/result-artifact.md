@@ -26,15 +26,12 @@ five-second timeout.
 
 GitHub supplies a short-lived redirect for the identified artifact. The
 reader makes one credential-free HTTPS GET to an allowed storage host and
-rejects further redirects. The allowlist includes the GitHub results
-receiver and only the numbered Azure storage accounts listed by GitHub at
-implementation time. GitHub can expand this list. An unfamiliar host leaves
-the receipt unknown until the list is updated.
-[GitHub artifact API](https://docs.github.com/en/rest/actions/artifacts?apiVersion=2026-03-10)
-and [GitHub Actions storage endpoints](https://blog.github.com/changelog/2026-10-22-meta-api-endpoints-updated-for-actions-blob-storage/)
-describe the redirect and storage destinations.
-[GitHub's public metadata](https://api.github.com/meta) lists the current hosts
-under `domains.actions`.
+rejects further redirects. The allowlist includes the GitHub results receiver
+and only Azure storage accounts numbered 0–19, 30–49, and 100–199. An
+unfamiliar host leaves the receipt unknown until the list is updated.
+[GitHub artifact API](https://docs.github.com/en/rest/actions/artifacts?apiVersion=2026-03-10) ·
+[GitHub-hosted runner destinations](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#communication-requirements-for-github-hosted-runners) ·
+[Numbered Azure accounts in GitHub public metadata](https://api.github.com/meta)
 
 The ZIP is limited to 256 KiB. It must contain exactly one regular file named
 `result.json` at the archive root, stored or deflated, with at most 16 KiB
