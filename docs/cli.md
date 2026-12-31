@@ -91,6 +91,8 @@ The Rust CLI reports GitHub's last known quota in `github_quota` when headers ar
 
 For a secondary limit without server timing guidance, waiters back off for at least one minute. Repeated secondary limits increase the delay exponentially, with at most three retries per invocation.
 
+With 64 or fewer requests left and a known future reset, periodic run checks pause even outside the notification feed. Explicit verification can still use the remaining budget. If the count is too low to dispatch and GitHub gives no reset time, the reported delay includes the local expiry of that partial reading.
+
 An attached submission can wait up to five minutes to restart the read-only preflight. Detached submissions return a refusal immediately if the known budget is too low. The client never automatically retries a dispatch POST. Keep the original request ID if submission is uncertain. Attached jobs and `wait` resume throttled GitHub reads when the delay fits the remaining local wait time. A longer delay, Ctrl-C or a timeout leaves the remote job alone. Reconnect with the original ID.
 
 If artifact storage throttles a download, the CLI stops and reports the longer of the storage and GitHub API delays in `error.retry_after_seconds`. Wait that long, then run `gh-offload fetch <request-id>` with the original ID. Other jobs can still use the available GitHub API quota.

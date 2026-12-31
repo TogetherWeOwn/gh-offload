@@ -128,13 +128,17 @@ impl Monitor {
         run: Option<NonZeroU64>,
         timing: &Timing<'_, impl Clock>,
     ) -> Result<(), ReadIssue> {
-        if self.periodic.get()
-            && let Some(run) = run
-            && self.reserved(now())
-        {
+        let Some(run) = run else {
+            return self.check(1);
+        };
+        loop {
+            // Use the same refreshed observation for the reserve and cooldown.
+            let allowed = self.check(1);
+            if !self.periodic.get() || !self.quota().is_some_and(|q| q.preserve_dispatches(now())) {
+                return allowed;
+            }
             self.wait_for_hint(repo, run, timing)?;
         }
-        self.check(1)
     }
 
     pub(crate) fn run_observed(&self) {
@@ -153,6 +157,7 @@ impl Monitor {
             .as_ref()
             .filter(|s| s.feed.repository_ids.contains(&repo))
         else {
+            self.periodic.set(true);
             return timing.pause();
         };
         // GitHub may lag a signed event. Verify once more on a pending response,

@@ -93,7 +93,7 @@ impl Quota {
     pub(crate) fn delay(self, now: u64, dispatch: bool) -> u64 {
         let mut until = self.retry_at.unwrap_or(0);
         if self.remaining == Some(0) || (dispatch && self.remaining.is_some_and(|left| left < 4)) {
-            until = until.max(self.reset_at.unwrap_or(0));
+            until = until.max(self.reset_at.or(self.partial_until).unwrap_or(0));
         }
         until.saturating_sub(now)
     }

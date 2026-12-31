@@ -456,6 +456,55 @@ fn resetless_exhaustion_expires_without_inheriting_a_later_reset() {
 }
 
 #[test]
+fn ordinary_polls_respect_local_and_shared_reserves_without_a_matching_feed() {
+    use std::num::NonZeroU64;
+    let repo = NonZeroU64::new(22).unwrap();
+    let run = NonZeroU64::new(421).unwrap();
+    for shared in [false, true] {
+        for (left, live, blocked) in [
+            (1, true, true),
+            (64, true, true),
+            (65, true, false),
+            (1, false, false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let monitor = Monitor {
+                active: true,
+                shared: shared.then(|| fixture(dir.path())),
+                ..Monitor::default()
+            };
+            let clock = Timer {
+                instant: Cell::new(Instant::now()),
+                interrupt_after: None,
+            };
+            let timing = Timing::new(&clock, Duration::from_secs(60));
+            let quota = Quota {
+                remaining: Some(left),
+                reset_at: Some(if live { now() + 600 } else { now() - 1 }),
+                ..Default::default()
+            };
+            if let Some(s) = &monitor.shared {
+                s.save("quota.json", &quota).unwrap();
+            } else {
+                monitor.quota.set(Some(quota));
+            }
+            // Explicit verification remains available before polling begins.
+            monitor.before_run_read(repo, Some(run), &timing).unwrap();
+            monitor.wait_for_hint(repo, run, &timing).unwrap();
+            assert_eq!(
+                monitor.before_run_read(repo, Some(run), &timing),
+                if blocked {
+                    Err(ReadIssue::WaitTimedOut)
+                } else {
+                    Ok(())
+                }
+            );
+            assert!(!dir.path().join("feed.lock").exists());
+        }
+    }
+}
+
+#[test]
 fn periodic_retry_rechecks_the_reserve_but_verification_can_continue() {
     use std::num::NonZeroU64;
     let repo = NonZeroU64::new(11).unwrap();
@@ -661,6 +710,9 @@ fn unpaired_headers_expire_without_permanently_blocking_new_requests() {
     let mut count = HeaderMap::new();
     count.insert("x-ratelimit-remaining", "2".parse().unwrap());
     let partial = Quota::sample(StatusCode::OK, &count, 1).unwrap();
+    assert_eq!(partial.delay(299, true), 2);
+    assert_eq!(partial.delay(299, false), 0);
+    assert_eq!(partial.delay(301, true), 0);
     let reset = Quota {
         reset_at: Some(500),
         remaining: Some(100),
