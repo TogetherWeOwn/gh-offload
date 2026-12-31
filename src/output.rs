@@ -209,7 +209,7 @@ impl Error {
                 "Configure an approved GitHub read token or unset GH_OFFLOAD_GITHUB_TOKEN for public reads."
             }
             Self::AgentUnavailable => {
-                "Run the official client locally, or use run --dry-run to preview an ordinary command."
+                "Check the provider's sign-in and output requirements for the GitHub runner before sending a prompt."
             }
             Self::ClaudeSmokeBlocked => {
                 "Review the inactive template with gh-offload claude-smoke --render-workflow."

@@ -327,6 +327,12 @@ fn agent_refusal_never_waits_for_or_echoes_a_prompt() {
         "visibility_unverified"
     );
     assert_eq!(value["error"]["code"], "agent_unavailable");
+    assert!(
+        value["next_action"]
+            .as_str()
+            .unwrap()
+            .contains("GitHub runner")
+    );
 }
 
 #[test]
