@@ -12,6 +12,32 @@ Use this mode when Codex itself should work remotely. With `agent --provider cod
 - State the goal, relevant files, and checks to run. Ask Codex to leave edits uncommitted and report test results. The supplied workflow returns a patch and has read-only repository access.
 - The hosted session is noninteractive. A command that needs approval can fail even if the rest of the assignment succeeds. Ask the agent to report skipped steps. Leave disposable build directories outside the checkout for runner disposal. Keep approval controls in place.
 
+## Review a pull request
+
+The runner starts with one commit. Pin the trusted PR head with `--sha` or the helper's `--ref`. Record the current base and head before dispatch. Include each comparison commit's full SHA in the prompt, even for the head's parent.
+
+Use the base tip to compare the two trees directly. For changes since the branches diverged, supply their verified merge base. A shallow checkout can lack the history to compute it.
+
+Ask Codex to run this block on the runner for each pair. Replace both placeholders with full lowercase commit IDs. Keep `fetch=no` for offline tasks. Use `fetch=yes` only when the task permits fetching that public commit and `origin` points to the same GitHub repository.
+
+```sh
+set -eu
+head=FULL_HEAD_SHA
+other=FULL_COMPARISON_SHA
+fetch=no
+test "$(git rev-parse --verify HEAD)" = "$head"
+if [ "$fetch" = yes ]; then
+    git fetch --depth=1 --no-tags --no-recurse-submodules origin "$other"
+fi
+test "$(git rev-parse --verify "$other^{commit}")" = "$other"
+git diff "$other" "$head" --
+printf 'Compared %s to %s\n' "$other" "$head"
+```
+
+Ask Codex to report both SHAs and the diff result for each pair. Mark any failed, skipped or unverified comparison **incomplete**, even with exit 0 and an empty patch.
+
+Check `reply.md` and `transcript.txt` for that evidence. The receipt's `base_sha` identifies the starting checkout, which here is the PR head. Recheck both PR tips before relying on the review.
+
 ## Start a job with the Rust CLI
 
 Use `gh-offload` on Linux or macOS. The token needs metadata, contents and Actions variables read access and Actions write access on the target. Reconnecting and downloading require Actions read access.
