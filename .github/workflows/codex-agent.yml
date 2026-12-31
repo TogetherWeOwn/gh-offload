@@ -19,8 +19,9 @@ run-name: codex ${{ inputs.job_id }}
 # Start it with scripts/gh-offload-codex. Workflow inputs are public on a
 # public repository, so the prompt, the job id and the results are public.
 # Secrets of the codex-live environment:
-#   NETBIRD_SETUP_KEY     reusable, ephemeral NetBird key for the `ci` group
-#   SWITCHER_CLIENT_JSON  base64 of the Switcher pairing for GitHub jobs
+#   NETBIRD_MANAGEMENT_URL  management server for the runner network
+#   NETBIRD_SETUP_KEY       reusable, ephemeral NetBird key for the `ci` group
+#   SWITCHER_CLIENT_JSON    base64 of the Switcher pairing for GitHub jobs
 on:
   workflow_dispatch:
     inputs:
@@ -62,10 +63,6 @@ permissions:
   contents: read
 
 env:
-  # Set as repository variables, so moving the NetBird
-  # server or the Switcher host needs no code change. The defaults are the
-  # NetBird cloud network.
-  NETBIRD_MANAGEMENT_URL: ${{ vars.NETBIRD_MANAGEMENT_URL || 'https://api.netbird.io:443' }}
   SWITCHER_HOST: ${{ vars.SWITCHER_HOST || '100.110.61.134' }}
   NETBIRD_VERSION: 0.86.1
   NETBIRD_SHA256: c9a4aa27aaa67e0a01f0c2f09f9e6936256860a0c2d829c979424f5af7a36180
@@ -142,20 +139,27 @@ jobs:
       - name: Join the NetBird network as a temporary ci peer
         shell: bash
         env:
+          NETBIRD_MANAGEMENT_URL: ${{ secrets.NETBIRD_MANAGEMENT_URL }}
           NETBIRD_SETUP_KEY: ${{ secrets.NETBIRD_SETUP_KEY }}
         run: |
           set -euo pipefail
+          [[ -n "${NETBIRD_MANAGEMENT_URL:-}" ]] || { echo "::error::NETBIRD_MANAGEMENT_URL is missing."; exit 1; }
           [[ -n "${NETBIRD_SETUP_KEY:-}" ]] || { echo "::error::NETBIRD_SETUP_KEY is missing."; exit 1; }
           umask 077
           key=$(mktemp)
+          trap 'shred -u "$key"' EXIT
           printf '%s' "$NETBIRD_SETUP_KEY" > "$key"
           unset NETBIRD_SETUP_KEY
           sudo "$TOOLS/netbird" service install > /dev/null
           sudo "$TOOLS/netbird" service start > /dev/null
-          sudo "$TOOLS/netbird" up --management-url "$NETBIRD_MANAGEMENT_URL" \
+          if ! sudo "$TOOLS/netbird" up --management-url "$NETBIRD_MANAGEMENT_URL" \
             --setup-key-file "$key" --disable-dns \
-            --hostname "gh-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" > /dev/null
+            --hostname "gh-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" > /dev/null 2>&1; then
+            echo "::error::Could not join the NetBird network."
+            exit 1
+          fi
           shred -u "$key"
+          trap - EXIT
           for _ in $(seq 1 90); do
             if timeout 2 bash -c "</dev/tcp/$SWITCHER_HOST/8788" 2> /dev/null; then
               echo "Reached the server's Switcher over NetBird."
