@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-const MAX_FILES: usize = 8;
+pub(super) const MAX_FILES: usize = 8;
 const MAX_PATH_BYTES: usize = 240;
 
 /// Exact public file paths in canonical order.
@@ -39,7 +39,7 @@ impl PublicOutputs {
     }
 }
 
-fn valid_path(path: &str) -> bool {
+pub(super) fn valid_path(path: &str) -> bool {
     let basic = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-');
     path.len() <= MAX_PATH_BYTES
         && path.split('/').all(|segment| {

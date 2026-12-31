@@ -322,6 +322,10 @@ impl Record {
         self.intent.public_output_fingerprint.is_some()
     }
 
+    pub(super) fn matches_public_outputs(&self, paths: &[String]) -> bool {
+        self.intent.public_output_fingerprint.as_deref() == Some(&self.intent.fingerprint(paths))
+    }
+
     pub(crate) fn resolve(
         &self,
         journal: &Journal,

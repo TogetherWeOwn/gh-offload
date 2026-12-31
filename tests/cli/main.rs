@@ -333,15 +333,7 @@ fn agent_refusal_never_waits_for_or_echoes_a_prompt() {
 fn doctor_and_unavailable_operations_have_distinct_outcomes() {
     let value = record(&invoke(&["doctor", "--offline", "--json"]), 0);
     assert_eq!(value["outcome"], "diagnosed");
-    for command in [
-        "logs",
-        "fetch",
-        "cancel",
-        "checkpoint",
-        "recover",
-        "batch",
-        "run",
-    ] {
+    for command in ["logs", "cancel", "checkpoint", "recover", "batch", "run"] {
         let value = record(&invoke(&[command, "--json"]), 2);
         assert_eq!(value["error"]["code"], "unavailable");
     }
@@ -353,6 +345,39 @@ fn doctor_and_unavailable_operations_have_distinct_outcomes() {
             .unwrap()
             .contains("deliberately invalid")
     );
+}
+
+#[test]
+fn fetch_requires_one_destination_for_one_saved_request() {
+    let id = "req_0123456789abcdef0123456789abcdef";
+    for (args, code) in [
+        (&["fetch"][..], "invalid_request_id"),
+        (
+            &["fetch", "bad-id", "--output", "out"],
+            "invalid_request_id",
+        ),
+        (&["fetch", id], "option_value_required"),
+        (&["fetch", id, "--output"], "option_value_required"),
+        (&["fetch", id, "--output="], "option_value_required"),
+        (
+            &["fetch", id, "--output=out", "--output=other"],
+            "duplicate_option",
+        ),
+        (
+            &["fetch", id, "--output=out", "--offline"],
+            "invalid_option",
+        ),
+        (
+            &["fetch", id, "--output=out", "--refresh"],
+            "invalid_option",
+        ),
+        (&["fetch", id, "--output=out", "--"], "invalid_option"),
+        (&["status", id, "--output=out"], "invalid_option"),
+    ] {
+        let args: Vec<_> = ["--json"].into_iter().chain(args.iter().copied()).collect();
+        let value = record(&invoke(&args), 2);
+        assert_eq!(value["error"]["code"], code, "{args:?}");
+    }
 }
 
 #[test]

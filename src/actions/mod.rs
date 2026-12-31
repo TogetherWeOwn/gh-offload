@@ -4,6 +4,8 @@ pub mod admission;
 pub mod artifacts;
 #[cfg(unix)]
 pub(crate) mod collect;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod fetch;
 pub(crate) mod init;
 #[cfg(unix)]
 pub(crate) mod observe;

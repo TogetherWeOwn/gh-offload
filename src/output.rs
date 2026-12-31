@@ -1,3 +1,5 @@
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::actions::fetch::{Failure as FetchFailure, Retrieval};
 use std::borrow::Cow;
 use std::io::{self, Write};
 
@@ -75,6 +77,9 @@ pub(crate) enum Error {
     JournalUnavailable,
     #[cfg(not(unix))]
     JournalUnsupported,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[serde(untagged)]
+    Fetch(FetchFailure),
     #[serde(untagged)]
     Snapshot(snapshot::Error),
 }
@@ -137,6 +142,8 @@ impl Error {
             Self::InvalidRequestId => {
                 "Supply one request ID with 32 hexadecimal digits. The req_ prefix is optional."
             }
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::Fetch(error) => error.message(),
             Self::InvalidWaitTimeout => "Supply a whole number of seconds from 1 to 3600.",
             #[cfg(unix)]
             Self::WaitDetached => {
@@ -214,6 +221,8 @@ impl Error {
             Self::JournalUnsupported => {
                 "Use the Unix client that recorded the original submission."
             }
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::Fetch(error) => error.next_action(),
             Self::Snapshot(snapshot::Error::SnapshotNotFound) => {
                 "Use snapshot list with the intended repository, or select a retained revision by digest."
             }
@@ -234,6 +243,8 @@ enum Outcome {
     InfrastructureFailure,
     #[cfg(unix)]
     Bound,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Fetched,
     #[cfg(unix)]
     Cancelled,
     #[cfg(unix)]
@@ -258,6 +269,8 @@ struct Diagnostic {
     code: Error,
     message: &'static str,
     reason: Option<ReadIssue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_after_seconds: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -313,6 +326,9 @@ pub(crate) struct Record {
     #[cfg(unix)]
     #[serde(skip_serializing_if = "Option::is_none")]
     public_output_collection: Option<PublicOutputCollection>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retrieval: Option<Retrieval>,
 }
 
 impl Record {
@@ -347,6 +363,8 @@ impl Record {
             collection: None,
             #[cfg(unix)]
             public_output_collection: None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            retrieval: None,
         }
     }
 
@@ -626,12 +644,49 @@ impl Record {
         self
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn into_fetch(mut self) -> Self {
+        self.phase = "fetch";
+        self.add_attempt_url();
+        self
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn with_retrieval(mut self, retrieval: Retrieval) -> Self {
+        self.outcome = Outcome::Fetched;
+        self.retrieval = Some(retrieval);
+        self
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn fetch_error(
+        self,
+        error: Error,
+        reason: Option<ReadIssue>,
+        retry: Option<u64>,
+    ) -> Self {
+        let mut record = self.with_error(Some(error), reason);
+        record.outcome = match error {
+            Error::JournalUnavailable
+            | Error::WaitSignalUnavailable
+            | Error::Fetch(FetchFailure::OutputDestinationUnavailable) => {
+                Outcome::InfrastructureFailure
+            }
+            _ => Outcome::Unknown,
+        };
+        if let Some(diagnostic) = &mut record.error {
+            diagnostic.retry_after_seconds = retry;
+        }
+        record
+    }
+
     fn with_error(mut self, error: Option<Error>, reason: Option<ReadIssue>) -> Self {
         if let Some(code) = error {
             self.error = Some(Diagnostic {
                 code,
                 message: code.message(),
                 reason,
+                retry_after_seconds: None,
             });
             self.next_action = Some(code.next_action().into());
         }
@@ -652,6 +707,15 @@ impl Record {
 
     pub(crate) fn code(&self) -> u8 {
         match self.outcome {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Outcome::Unknown
+                if matches!(
+                    self.error.as_ref().map(|error| error.code),
+                    Some(Error::Fetch(FetchFailure::FetchInterrupted))
+                ) =>
+            {
+                130
+            }
             Outcome::Refused => 2,
             #[cfg(unix)]
             Outcome::CommandExited => match self.command {
@@ -767,6 +831,7 @@ fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
             "status" => writeln!(out, "Submission status for {id}")?,
             "dispatch" => writeln!(out, "Submission request {id}")?,
             "wait" => writeln!(out, "Wait result for {id}")?,
+            "fetch" => writeln!(out, "Public output retrieval for {id}")?,
             _ => {}
         }
     }
@@ -799,7 +864,8 @@ fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
             }
             Some(TaskOutcome::StartFailed {}) => writeln!(out, "The command could not start.")?,
             Some(TaskOutcome::Signaled {}) => writeln!(out, "A signal terminated the command.")?,
-            None => writeln!(out, "Task execution result is unknown.")?,
+            None if record.phase != "fetch" => writeln!(out, "Task execution result is unknown.")?,
+            None => {}
         }
         #[cfg(not(unix))]
         writeln!(out, "Task execution result is unknown.")?;
@@ -813,6 +879,10 @@ fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
         if let Some(collection) = record.public_output_collection {
             writeln!(out, "{}", collection.message())?;
         }
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(retrieval) = &record.retrieval {
+        retrieval.summary(out)?;
     }
     if let Some(plan) = &record.plan {
         match plan.task {
@@ -933,7 +1003,7 @@ fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
     }
     if let Some(error) = &record.error {
         writeln!(out, "{}", error.message)?;
-        if matches!(record.phase, "status" | "dispatch" | "wait")
+        if matches!(record.phase, "status" | "dispatch" | "wait" | "fetch")
             && let Some(reason) = error.reason
         {
             writeln!(out, "{}", reason.message())?;

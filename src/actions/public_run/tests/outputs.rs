@@ -164,6 +164,13 @@ fn cli_public_outputs_reach_the_rendered_runner() {
             &[BINARY, REPORT][..],
             false,
         ),
+        (
+            &["report.xml", "build/tool"][..],
+            17,
+            "",
+            &[BINARY, REPORT][..],
+            false,
+        ),
         (&["report.xml"][..], 17, "", &[REPORT][..], false),
         (&[][..], 0, "", &[][..], false),
         (&["build/tool", "missing.xml"][..], 17, "", &[][..], true),
@@ -246,8 +253,9 @@ fn cli_public_outputs_reach_the_rendered_runner() {
                 let run = rendered.run(&event, &[], &workflow);
                 assert_eq!(run.output.status.code(), Some(exit), "{:?}", run.output);
                 assert_eq!(run.collection_failed, failed);
+                let receipt = run.receipt.unwrap();
                 assert_eq!(
-                    expected.validate(&run.receipt.unwrap()),
+                    expected.validate(&receipt),
                     Ok(TaskOutcome::Exited {
                         exit_code: exit.try_into().unwrap()
                     })
@@ -255,7 +263,13 @@ fn cli_public_outputs_reach_the_rendered_runner() {
                 if entries.is_empty() {
                     assert!(run.archive.is_none());
                 } else {
-                    assert_archive(&run.archive.unwrap(), &source, entries);
+                    let archive = run.archive.unwrap();
+                    assert_archive(&archive, &source, entries);
+                    if exit == 17 && entries == [BINARY, REPORT] {
+                        crate::actions::observe::tests::fetch::round_trip(
+                            endpoint, ID, &archive, &receipt, entries,
+                        );
+                    }
                 }
             },
         );

@@ -17,6 +17,8 @@ use crate::github::transport::fixture::{self, Endpoint, TOKEN};
 use crate::github::transport::observe::JOBS_PER_PAGE;
 use crate::journal::{Id, Journal};
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(in crate::actions) mod fetch;
 mod verified_wait;
 mod wait;
 
@@ -36,6 +38,7 @@ struct Reply {
     body: Vec<u8>,
     close: bool,
     stall: bool,
+    declared_length: Option<usize>,
 }
 
 impl Reply {
@@ -47,6 +50,7 @@ impl Reply {
             body: body.into(),
             close: false,
             stall: false,
+            declared_length: None,
         }
     }
 
@@ -96,6 +100,16 @@ fn with_api_claim(
         token,
     };
     seed(&endpoint, bound, outputs);
+    serve_api(&endpoint, listener, replies, test);
+}
+
+fn serve_api(
+    endpoint: &Endpoint,
+    listener: TcpListener,
+    replies: Vec<Reply>,
+    test: impl FnOnce(&Endpoint),
+) {
+    let token = endpoint.token;
     let tls = Arc::new(fixture::server_tls());
     let done = AtomicBool::new(false);
     thread::scope(|scope| {
@@ -113,7 +127,7 @@ fn with_api_claim(
             assert!(replies.next().is_none(), "expected more HTTP requests");
         });
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            endpoint.scope(|| test(&endpoint));
+            endpoint.scope(|| test(endpoint));
         }));
         done.store(true, Ordering::Release);
         let _ = TcpStream::connect(endpoint.address);
@@ -184,7 +198,7 @@ fn serve(
         stream.get_mut(),
         "HTTP/1.1 {} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{}\r\n",
         reply.status,
-        reply.body.len(),
+        reply.declared_length.unwrap_or(reply.body.len()),
         reply.headers
     )
     .unwrap();

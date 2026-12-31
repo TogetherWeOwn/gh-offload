@@ -17,7 +17,7 @@ gh-offload agent --provider codex --offline --repo TogetherWeOwn/gh-offload
 - `snapshot create|list|show|remove` manages local snapshots on Linux, macOS, and Windows. Select a saved alias or exact digest with `run --dry-run --snapshot NAME|sha256:DIGEST` to preview it offline. [Read the snapshot commands and recipe reference](snapshots.md).
 - `--public` acknowledges publication of the command, arguments, run metadata, and output. In a dry run it records the acknowledgement for the preview.
 - `agent --provider codex|claude-code|antigravity` uses known visibility to explain the applicable refusal. The optional `--prompt-stdin` flag is recognized so callers can inspect the refusal without the CLI consuming their input.
-- `--help` and `--version` describe the local binary. `logs`, `fetch`, and `cancel` are unavailable.
+- `--help` and `--version` describe the local binary. `logs` and `cancel` are unavailable.
 
 ## Preview repository setup
 
@@ -100,7 +100,7 @@ Use the same selection with `run --dry-run --public` to list the exact paths wit
 
 The runner collects regular files at these paths after the command returns, including after a nonzero exit. Duplicate declarations are refused. Directories, hidden paths, globs, and links are refused. If any file is missing, unsafe, changes during collection, or exceeds the limit, the workflow reports a collection failure and uploads no selected files. With no selection, the workflow only collects the result receipt.
 
-The artifact `gh-offload-outputs-v1-RUN_ID-ATTEMPT.zip` contains `manifest.json` and members named `file-01` through `file-08` in sorted selection order. The [manifest schema](../schema/public-outputs-v1.json) records the request, attempt, workflow and source revisions, and each member's exact path, byte count, and SHA-256 digest. The archive stores bytes without the original file permissions. View the artifact on the GitHub Actions run page. CLI retrieval and verification of the selected files are pending.
+The artifact `gh-offload-outputs-v1-RUN_ID-ATTEMPT.zip` contains `manifest.json` and members named `file-01` through `file-08` in sorted selection order. The [manifest schema](../schema/public-outputs-v1.json) records the request, attempt, workflow and source revisions, and each member's exact path, byte count, and SHA-256 digest. The archive stores bytes without the original file permissions. View the artifact on the GitHub Actions run page or retrieve the verified files with [fetch](#fetch-selected-public-files).
 
 ## Find an interrupted submission
 
@@ -152,6 +152,25 @@ Inspect `outcome`, `command.state`, and `error.reason` in automation. A verified
 
 A remote cancellation returns `cancelled` and exit 130. A remote timeout returns `timed_out` and exit 124. A local timeout returns `unknown` and exit 3 with `error.reason: "wait_timed_out"`. Local Ctrl-C returns `unknown` and exit 130 with `error.reason: "wait_interrupted"`.
 
+### Fetch selected public files
+
+```sh
+	gh-offload fetch req_0123456789abcdef0123456789abcdef --output ./results
+	gh-offload fetch req_0123456789abcdef0123456789abcdef --output ./results --jsonl
+```
+
+On Linux and macOS, use the original request ID and the private journal that recorded the selection and run binding. If the binding is missing, recover it with plain `status REQUEST_ID`. Fetch requires the original completed `public-check` job and its successful selected output upload. The workflow can have conclusion `failure` after the child exits nonzero. Supply `GH_OFFLOAD_GITHUB_TOKEN` with Actions read access for the download. GitHub's API receives the token. Approved storage receives a separate HTTPS GET without credentials.
+
+Choose a new directory under an existing, caller-controlled parent on a local filesystem that supports atomic directory rename without replacement. Fetch checks the exact artifact name, original run metadata, archive length and SHA-256, manifest identity, saved file selection, and each file's size and SHA-256. It accepts the producer's stored ZIP layout and up to 64 MiB total file content. It stages the ZIP and files privately beside the destination, then publishes the whole directory at once. Published files have owner read and write permissions and no execute bits. To run a downloaded binary, inspect it and set its executable bit explicitly.
+
+A repeat with the same destination checks the files and directory layout against the verified evidence in the journal. If they match, the CLI returns success without a network request, even after expiry. If the destination changed or has unrelated files, choose a fresh directory. Concurrent first fetches can both download while the destination is absent. Only one can publish to the same path. The other verifies the winning files.
+
+After Ctrl-C or a failed transfer, repeat fetch with the same request ID and destination. Fetch either verifies the completed directory or starts the download again while the artifact is available. If the process was killed abruptly, remove only the abandoned `.gh-offload-fetch-*` staging directory after confirming no fetch is using it. Wait for GitHub's rate limit to reset before retrying a rate-limited fetch. Individual API requests have a five-second timeout and the storage read has a 30-second timeout, within a 90-second overall budget.
+
+Human output reports the run link and retrieval result. JSON uses `phase: "fetch"` and `outcome: "fetched"` on success. `retrieval.state` is `published` or `already_verified`, with verified archive metadata and file paths, sizes, and digests in `retrieval`. JSONL writes a single `result` event with sequence 1. Success exits 0. Unresolved retrieval exits 3, local staging or journal errors exit 4, and Ctrl-C exits 130. Inspect `error.code` and `next_action` when fetch fails. Fetch leaves `exit_code` null and leaves the saved command receipt to `wait`, which can still return the child's exit 17 after a successful fetch.
+
+GitHub's upload action uses the exact filename for a single-file `archive: false` upload. Fetch expects the artifact API redirect to serve those bytes and checks the reported size and digest. A live trial of that API behavior is pending. [Pinned upload action contract](https://github.com/actions/upload-artifact/blob/cf430e030ddbb5b0abf93d22962f4752f3646cd9/action.yml), [GitHub artifact API](https://docs.github.com/en/rest/actions/artifacts#download-an-artifact).
+
 ## Result contract
 
 `--json` writes one object with `schema_version: 1`. `--jsonl` adds `sequence` and `event` to the object. Only `wait` can emit more than one record. Both formats cover parse errors and refusals. Place format flags before the command delimiter `--`.
@@ -159,12 +178,12 @@ A remote cancellation returns `cancelled` and exit 130. A remote timeout returns
 | Process exit | Typed outcome |
 | --- | --- |
 | 0–255 | `command_exited` with the verified child exit |
-| 0 | `diagnosed`, `previewed`, `snapshot`, `bound`, `setup_pull_verified`, `help`, or `version` |
+| 0 | `diagnosed`, `previewed`, `snapshot`, `bound`, `setup_pull_verified`, `fetched`, `help`, or `version` |
 | 2 | `refused` |
 | 3 | `unknown` when the requested observation or command result is unresolved, or `command_signaled` |
 | 4 | `infrastructure_failure` for a verified child start failure or a local request ID, journal, or snapshot store failure. Output failure also exits 4. |
 | 124 | `timed_out` for a remote workflow timeout |
-| 130 | `cancelled` for a remote workflow cancellation, or `unknown` for local Ctrl-C during `wait` |
+| 130 | `cancelled` for a remote workflow cancellation, or `unknown` for local Ctrl-C during `wait` or `fetch` |
 
 The result includes `request_id`, `backend`, `repo_id`, `source`, `snapshot_digest`, `remote`, `phase`, `outcome`, `exit_code`, `outputs`, `error`, and `next_action`. Provider IDs are strings. An available dry run includes authentication, repository and workflow observations, and a plan. Its request ID is for correlation. A verified numeric child exit appears in `exit_code`. Other records leave it null. A saved binding supplies the `remote` run and attempt.
 

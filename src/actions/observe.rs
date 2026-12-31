@@ -171,13 +171,7 @@ impl Timeline {
     }
 
     pub(crate) fn receipt_producer(&self) -> Option<ReceiptProducer<'_>> {
-        let [job] = self.jobs.as_slice() else {
-            return None;
-        };
-        let conclusion = self.run.state.conclusion.as_deref()?;
-        let [setup, check, upload, outputs @ ..] = job.action_steps() else {
-            return None;
-        };
+        let (producer, conclusion, upload, outputs) = self.checked_job()?;
         let output_failed = match (self.expects_public_outputs, outputs) {
             (false, []) => false,
             (false, outputs)
@@ -194,14 +188,42 @@ impl Timeline {
             ),
             _ => return None,
         };
-        let check_succeeded = check.completed(2, CHECK_STEP, "success");
-        let expected = if check_succeeded && !output_failed {
-            "success"
-        } else {
-            "failure"
+        let passed = producer.check_succeeded && !output_failed;
+        (conclusion == if passed { "success" } else { "failure" }
+            && upload.completed(3, UPLOAD_STEP, "success"))
+        .then_some(producer)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn output_producer(&self) -> Option<ReceiptProducer<'_>> {
+        let (producer, conclusion, receipt, outputs) = self.checked_job()?;
+        let receipt_uploaded = receipt.completed(3, UPLOAD_STEP, "success");
+        if !self.expects_public_outputs
+            || !(receipt_uploaded
+                || receipt.completed(3, UPLOAD_STEP, "failure")
+                || receipt.completed(3, UPLOAD_STEP, "skipped"))
+            || !matches!(
+                PublicOutputCollection::from_steps(outputs)?,
+                PublicOutputCollection::Uploaded
+            )
+        {
+            return None;
+        }
+        let passed = producer.check_succeeded && receipt_uploaded;
+        (conclusion == if passed { "success" } else { "failure" }).then_some(producer)
+    }
+
+    fn checked_job(&self) -> Option<(ReceiptProducer<'_>, &str, &Step, &[Step])> {
+        let [job] = self.jobs.as_slice() else {
+            return None;
         };
+        let conclusion = self.run.state.conclusion.as_deref()?;
+        let [setup, check, upload, outputs @ ..] = job.action_steps() else {
+            return None;
+        };
+        let check_succeeded = check.completed(2, CHECK_STEP, "success");
         if !job.public_check
-            || conclusion != expected
+            || !matches!(conclusion, "success" | "failure")
             || !self.run.completed_with(conclusion)
             || !job.progress.completed_with(conclusion)
             || job.steps.last().is_some_and(|step| {
@@ -209,15 +231,19 @@ impl Timeline {
             })
             || !setup.completed(1, SETUP_STEP, "success")
             || !(check_succeeded || check.completed(2, CHECK_STEP, "failure"))
-            || !upload.completed(3, UPLOAD_STEP, "success")
         {
             return None;
         }
-        Some(ReceiptProducer {
-            job_id: &job.id,
-            workflow_sha: self.workflow_sha.as_str(),
-            check_succeeded,
-        })
+        Some((
+            ReceiptProducer {
+                job_id: &job.id,
+                workflow_sha: self.workflow_sha.as_str(),
+                check_succeeded,
+            },
+            conclusion,
+            upload,
+            outputs,
+        ))
     }
 
     pub(crate) fn terminal(&self) -> Result<Option<Terminal>, ReadIssue> {
@@ -530,4 +556,4 @@ impl JobResponse {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

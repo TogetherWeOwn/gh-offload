@@ -317,6 +317,7 @@ dependencies = [
  "libc",
  "log",
  "ring",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",

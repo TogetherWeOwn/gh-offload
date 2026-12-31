@@ -12,7 +12,8 @@ use crate::request::{
 };
 use crate::snapshot::{self, Name, Selector};
 
-pub(crate) const HELP: &str = "gh-offload previews, submits, and looks up GitHub Actions requests.
+pub(crate) const HELP: &str =
+    "gh-offload previews and submits GitHub Actions requests and retrieves their results.
 
 Usage
   gh-offload doctor [--repo OWNER/PROJECT [--sha FULL_COMMIT]]
@@ -28,6 +29,7 @@ Usage
   gh-offload agent --provider PROVIDER --repo OWNER/PROJECT [--sha FULL_COMMIT]
   gh-offload status REQUEST_ID [--offline | --refresh]  (Unix)
   gh-offload wait REQUEST_ID [--timeout SECONDS]  (Unix)
+  gh-offload fetch REQUEST_ID --output DIRECTORY  (Linux and macOS)
 
 Options
   --offline          Skip GitHub and all credential reads
@@ -42,6 +44,7 @@ Options
   --disposable       Confirm the task needs no secrets, lasting changes, or private recovery
   --detach           Return the submission state without waiting for the task
   --request-id       Use a caller-supplied ID. An existing ID is only looked up.
+  --output           Publish selected public files to a fresh directory
   --timeout          Wait locally for 1 to 3600 seconds (default 300)
   --help             Show this help
   --version          Show the version
@@ -63,6 +66,11 @@ pub(crate) enum Invocation {
         request_id: Id,
         #[cfg(unix)]
         timeout: std::time::Duration,
+    },
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Fetch {
+        request_id: Id,
+        output: PathBuf,
     },
     Snapshot {
         operation: snapshot::Operation,
@@ -110,6 +118,7 @@ struct Options {
     dispatch_id: Option<Id>,
     prompt_stdin: bool,
     timeout: Option<u64>,
+    output: Option<PathBuf>,
 }
 
 fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Invocation, Error> {
@@ -159,6 +168,17 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
             }
             "--offline" => set_flag(&mut options.offline, inline)?,
             "--refresh" => set_flag(&mut options.refresh, inline)?,
+            "--output" => {
+                let value = inline
+                    .map(OsString::from)
+                    .or_else(|| args.next())
+                    .filter(|value| {
+                        !value.is_empty()
+                            && (inline.is_some() || !value.to_string_lossy().starts_with('-'))
+                    })
+                    .ok_or(Error::OptionValueRequired)?;
+                options.output = Some(once(options.output, PathBuf::from(value))?);
+            }
             "--timeout" => {
                 let value = inline_or_next(inline, &mut args)?;
                 let seconds = value
@@ -194,10 +214,12 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
                 options.snapshot = Some(once(options.snapshot, Selector::parse(&value)?)?);
             }
             "--from-checkpoint" => return Err(Error::Unavailable),
-            "doctor" | "init" | "run" | "agent" | "status" | "wait" if command.is_none() => {
+            "doctor" | "init" | "run" | "agent" | "status" | "wait" | "fetch"
+                if command.is_none() =>
+            {
                 command = Some(arg);
             }
-            "snapshot" | "checkpoint" | "logs" | "fetch" | "cancel" | "recover" | "batch"
+            "snapshot" | "checkpoint" | "logs" | "cancel" | "recover" | "batch"
                 if command.is_none() =>
             {
                 return Err(Error::Unavailable);
@@ -205,7 +227,7 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
             value
                 if matches!(
                     command.as_deref().and_then(OsStr::to_str),
-                    Some("status" | "wait")
+                    Some("status" | "wait" | "fetch")
                 ) && !value.starts_with('-') =>
             {
                 request_id = Some(once(request_id, parse_id(value)?)?);
@@ -233,6 +255,9 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
     if options.refresh && (command != Some("status") || options.offline) {
         return Err(Error::InvalidOption);
     }
+    if options.output.is_some() && command != Some("fetch") {
+        return Err(Error::InvalidOption);
+    }
     if options.timeout.is_some() && command != Some("wait") {
         return Err(Error::InvalidOption);
     }
@@ -249,7 +274,7 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
         return Err(Error::InvalidOption);
     }
     let operation = match command {
-        Some("status" | "wait")
+        Some("status" | "wait" | "fetch")
             if tail.is_none()
                 && !options.dry_run
                 && !options.public
@@ -260,6 +285,19 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
                 && options.snapshot.is_none() =>
         {
             let request_id = request_id.ok_or(Error::InvalidRequestId)?;
+            if command == Some("fetch") {
+                if options.offline {
+                    return Err(Error::InvalidOption);
+                }
+                let output = options.output.ok_or(Error::OptionValueRequired)?;
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                return Ok(Invocation::Fetch { request_id, output });
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                {
+                    let _ = output;
+                    return Err(Error::Unavailable);
+                }
+            }
             if command == Some("wait") {
                 if options.offline {
                     return Err(Error::InvalidOption);

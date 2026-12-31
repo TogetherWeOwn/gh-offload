@@ -15,7 +15,7 @@ fn completed(conclusion: &str) -> Vec<Reply> {
     completed_with_outputs(conclusion, conclusion, None)
 }
 
-fn completed_with_outputs(
+pub(super) fn completed_with_outputs(
     conclusion: &str,
     command: &str,
     outputs: Option<(&str, &str, &str)>,
@@ -154,7 +154,7 @@ fn receipt(outcome: Value) -> Value {
     })
 }
 
-fn transfer(receipt: &Value) -> ([Reply; 2], Reply) {
+pub(super) fn transfer(receipt: &Value) -> ([Reply; 2], Reply) {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     zip.start_file("result.json", SimpleFileOptions::default())
         .unwrap();

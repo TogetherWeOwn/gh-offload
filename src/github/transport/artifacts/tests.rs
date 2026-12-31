@@ -16,7 +16,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use super::*;
-use crate::actions::artifacts::{PublicResultBinding, VerifiedArtifact, read_with};
+use crate::actions::artifacts::{PublicResultBinding, VerifiedArtifact, ZIP_LIMIT, read_with};
 use crate::github::transport::API_VERSION;
 
 const API_HOST: &str = "api.github.com";

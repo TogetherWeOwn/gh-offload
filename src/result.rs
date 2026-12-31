@@ -105,7 +105,7 @@ fn is_canonical_sha(text: &str) -> bool {
     CommitSha::parse(text).is_some_and(|sha| sha.as_str() == text)
 }
 
-fn deserialize_object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+pub(crate) fn deserialize_object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
 ) -> Result<T, D::Error> {
     struct Object<T>(PhantomData<T>);
