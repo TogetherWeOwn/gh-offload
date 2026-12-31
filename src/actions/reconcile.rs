@@ -121,7 +121,7 @@ pub(super) struct Run {
     event: String,
     path: String,
     head_branch: Option<String>,
-    head_sha: String,
+    pub(super) head_sha: String,
     created_at: String,
     repository: Repository,
     head_repository: Option<Repository>,

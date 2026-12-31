@@ -46,6 +46,10 @@ impl AttemptReader {
         })
     }
 
+    pub(crate) fn http(&self) -> &Http {
+        &self.http
+    }
+
     pub(crate) fn exhausted(&self) -> bool {
         self.exhausted.get()
     }

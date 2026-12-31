@@ -3,7 +3,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::actions::observe::Observer;
+use crate::actions::artifacts::ArtifactError;
+use crate::actions::collect;
+use crate::actions::observe::{Observer, Terminal};
 use crate::github::ReadIssue;
 use crate::journal::Id;
 use crate::output::{self, Error, Format, Record, WaitEnd};
@@ -53,7 +55,7 @@ pub(crate) fn run_with_clock(
                     .and_then(|_| Observer::new(&claim, binding))
                 {
                     Ok(observer) => {
-                        follow(&observer, &timing, &mut record, |record| match format {
+                        let end = follow(&observer, &timing, &mut record, |record| match format {
                             Format::Terminal => {
                                 output::wait_progress(progress, record)?;
                                 progress.flush()
@@ -64,7 +66,35 @@ pub(crate) fn run_with_clock(
                                 sequence += 1;
                                 stdout.flush()
                             }
-                        })?
+                        })?;
+                        match end {
+                            WaitEnd::Terminal(Terminal::Completed) => {
+                                let budget = || {
+                                    timing
+                                        .remaining()
+                                        .map(Some)
+                                        .map_err(|_| ArtifactError::TransportFailure)
+                                };
+                                match timing.remaining() {
+                                    Ok(_) => {
+                                        let result = collect::read(
+                                            &journal,
+                                            &claim,
+                                            binding,
+                                            &observer,
+                                            record.receipt_producer(),
+                                            &budget,
+                                        );
+                                        match timing.remaining() {
+                                            Ok(_) => WaitEnd::Collected(result),
+                                            Err(reason) => WaitEnd::Read(reason),
+                                        }
+                                    }
+                                    Err(reason) => WaitEnd::Read(reason),
+                                }
+                            }
+                            _ => end,
+                        }
                     }
                     Err(reason) => WaitEnd::Read(reason),
                 };

@@ -9,6 +9,9 @@ use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 
 use super::{Agent, Credential, Http};
 
+pub(crate) const STORAGE_HOST: &str = "productionresultssa0.blob.core.windows.net";
+const STORAGE_CERT: &[u8] = include_bytes!("artifacts/test-storage.pem");
+
 pub(crate) const TOKEN: &str = "ghs_synthetic_dispatch_fixture";
 
 #[derive(Clone, Debug)]
@@ -21,6 +24,7 @@ pub(crate) struct Endpoint {
 
 thread_local! {
     static ENDPOINT: RefCell<Option<Endpoint>> = const { RefCell::new(None) };
+    static STORAGE: RefCell<Option<Agent>> = const { RefCell::new(None) };
 }
 
 impl Endpoint {
@@ -78,10 +82,62 @@ pub(crate) fn http() -> Option<Http> {
     })
 }
 
+pub(crate) fn storage() -> Option<Agent> {
+    STORAGE.with_borrow(Clone::clone)
+}
+
+pub(crate) fn storage_scope<T>(address: SocketAddr, run: impl FnOnce() -> T) -> T {
+    #[derive(Debug)]
+    struct Storage(SocketAddr);
+
+    impl Resolver for Storage {
+        fn resolve(
+            &self,
+            uri: &Uri,
+            _: &ureq::config::Config,
+            _: NextTimeout,
+        ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+            assert_eq!(uri.scheme_str(), Some("https"));
+            assert_eq!(uri.host(), Some(STORAGE_HOST));
+            let mut addresses = self.empty();
+            addresses.push(self.0);
+            Ok(addresses)
+        }
+    }
+
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            STORAGE.take();
+        }
+    }
+
+    let cert = Certificate::from_pem(STORAGE_CERT).unwrap();
+    let tls = TlsConfig::builder()
+        .root_certs(RootCerts::new_with_certs(&[cert]))
+        .build();
+    let agent = Agent::with_parts(
+        Http::config(tls),
+        DefaultConnector::default(),
+        Storage(address),
+    );
+    assert!(STORAGE.replace(Some(agent)).is_none());
+    let _reset = Reset;
+    run()
+}
+
+pub(crate) fn storage_tls() -> rustls::ServerConfig {
+    server_tls_with_cert(STORAGE_CERT)
+}
+
 pub(crate) fn server_tls() -> rustls::ServerConfig {
+    server_tls_with_cert(include_bytes!("fixture/server.pem"))
+}
+
+fn server_tls_with_cert(certificate: &[u8]) -> rustls::ServerConfig {
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 
-    let leaf = CertificateDer::from_pem_slice(include_bytes!("fixture/server.pem")).unwrap();
+    let leaf = CertificateDer::from_pem_slice(certificate).unwrap();
     let key = PrivateKeyDer::from_pem_slice(include_bytes!("fixture/test-only-key.pem")).unwrap();
     let provider = rustls::crypto::aws_lc_rs::default_provider();
     rustls::ServerConfig::builder_with_provider(provider.into())

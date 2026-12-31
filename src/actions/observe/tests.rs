@@ -17,6 +17,7 @@ use crate::github::transport::fixture::{self, Endpoint, TOKEN};
 use crate::github::transport::observe::JOBS_PER_PAGE;
 use crate::journal::{Id, Journal};
 
+mod verified_wait;
 mod wait;
 
 const ID: &str = "0123456789abcdef0123456789abcdef";
@@ -25,19 +26,20 @@ const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const RUN: &str = "/repos/example/checks/actions/runs/421/attempts/1";
 const ID_JOBS: &str = "/repositories/11/actions/runs/421/attempts/1/jobs";
 const REDACT: &str = "synthetic-arbitrary-metadata";
+const SOURCE_SHA: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const CLAIMED: u64 = 1735689610;
 
 struct Reply {
     path: String,
     status: u16,
     headers: String,
-    body: String,
+    body: Vec<u8>,
     close: bool,
     stall: bool,
 }
 
 impl Reply {
-    fn new(path: impl Into<String>, status: u16, headers: &str, body: impl Into<String>) -> Self {
+    fn new(path: impl Into<String>, status: u16, headers: &str, body: impl Into<Vec<u8>>) -> Self {
         Self {
             path: path.into(),
             status,
@@ -54,6 +56,24 @@ impl Reply {
 }
 
 fn loopback(bound: bool, replies: Vec<Reply>, test: impl FnOnce(&Endpoint)) {
+    let token = if replies.is_empty() {
+        "invalid read credential"
+    } else {
+        TOKEN
+    };
+    with_api(bound, replies, Some(token), |endpoint| {
+        let initial = journal_files(endpoint);
+        test(endpoint);
+        assert_eq!(journal_files(endpoint), initial);
+    });
+}
+
+fn with_api(
+    bound: bool,
+    replies: Vec<Reply>,
+    token: Option<&'static str>,
+    test: impl FnOnce(&Endpoint),
+) {
     let dir = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir()
@@ -63,14 +83,9 @@ fn loopback(bound: bool, replies: Vec<Reply>, test: impl FnOnce(&Endpoint)) {
         journal: dir.path().join("journal-v1"),
         address: listener.local_addr().unwrap(),
         setup_home: dir.path().to_owned(),
-        token: Some(if replies.is_empty() {
-            "invalid read credential"
-        } else {
-            TOKEN
-        }),
+        token,
     };
     seed(&endpoint, bound);
-    let initial = journal_files(&endpoint);
     let tls = Arc::new(fixture::server_tls());
     let done = AtomicBool::new(false);
     thread::scope(|scope| {
@@ -83,13 +98,12 @@ fn loopback(bound: bool, replies: Vec<Reply>, test: impl FnOnce(&Endpoint)) {
                     break;
                 }
                 let reply = replies.next().expect("unexpected HTTP request");
-                serve(socket, tls.clone(), reply);
+                serve(socket, tls.clone(), reply, "api.github.com", token);
             }
             assert!(replies.next().is_none(), "expected more HTTP requests");
         });
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             endpoint.scope(|| test(&endpoint));
-            assert_eq!(journal_files(&endpoint), initial);
         }));
         done.store(true, Ordering::Release);
         let _ = TcpStream::connect(endpoint.address);
@@ -99,7 +113,13 @@ fn loopback(bound: bool, replies: Vec<Reply>, test: impl FnOnce(&Endpoint)) {
     });
 }
 
-fn serve(socket: TcpStream, tls: Arc<rustls::ServerConfig>, reply: Reply) {
+fn serve(
+    socket: TcpStream,
+    tls: Arc<rustls::ServerConfig>,
+    reply: Reply,
+    host: &str,
+    token: Option<&str>,
+) {
     socket
         .set_read_timeout(Some(Duration::from_secs(8)))
         .unwrap();
@@ -121,12 +141,26 @@ fn serve(socket: TcpStream, tls: Arc<rustls::ServerConfig>, reply: Reply) {
         let (key, value) = line.split_once(':').unwrap();
         headers.insert(key.to_ascii_lowercase(), value.trim().to_owned());
     }
-    assert_eq!(stream.get_ref().conn.server_name(), Some("api.github.com"));
-    assert_eq!(headers["host"], "api.github.com");
-    assert_eq!(headers["accept"], "application/vnd.github+json");
-    assert_eq!(headers["x-github-api-version"], "2026-03-10");
-    assert_eq!(headers["authorization"], format!("Bearer {TOKEN}"));
-    assert_eq!(headers["cache-control"], "no-cache");
+    assert_eq!(stream.get_ref().conn.server_name(), Some(host));
+    assert_eq!(headers["host"], host);
+    assert_eq!(
+        headers.get("authorization").cloned(),
+        token.map(|token| format!("Bearer {token}"))
+    );
+    if host == "api.github.com" {
+        assert_eq!(headers["accept"], "application/vnd.github+json");
+        assert_eq!(headers["x-github-api-version"], "2026-03-10");
+        assert_eq!(headers["cache-control"], "no-cache");
+    } else {
+        for header in [
+            "x-github-api-version",
+            "cookie",
+            "proxy-authorization",
+            "referer",
+        ] {
+            assert!(!headers.contains_key(header));
+        }
+    }
     assert!(!headers.contains_key("content-length"));
     if reply.close {
         return;
@@ -138,13 +172,13 @@ fn serve(socket: TcpStream, tls: Arc<rustls::ServerConfig>, reply: Reply) {
     }
     write!(
         stream.get_mut(),
-        "HTTP/1.1 {} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{}\r\n{}",
+        "HTTP/1.1 {} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{}\r\n",
         reply.status,
         reply.body.len(),
-        reply.headers,
-        reply.body
+        reply.headers
     )
     .unwrap();
+    stream.get_mut().write_all(&reply.body).unwrap();
     stream.get_mut().flush().unwrap();
 }
 
@@ -156,7 +190,7 @@ fn seed(endpoint: &Endpoint, bound: bool) {
     let request = PublicRequest {
         id,
         workflow_sha: SHA,
-        source_sha: SHA,
+        source_sha: SOURCE_SHA,
         issued_at: CLAIMED,
         expires_at: CLAIMED + 50,
         argv: &[],

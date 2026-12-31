@@ -6,12 +6,12 @@ use std::io::{Cursor, Read};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use zip::{CompressionMethod, ZipArchive};
 
-use crate::github::transport::artifacts::ArtifactTransport;
+use crate::github::transport::{Credential, Http, artifacts::ArtifactTransport};
 use crate::request::{CommitSha, Repository};
 
 pub(crate) const ZIP_LIMIT: usize = 256 * 1024;
@@ -49,13 +49,27 @@ impl PublicResultBinding {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct ArtifactIdentity {
     pub id: NonZeroU64,
     pub name: String,
     /// Lowercase GitHub SHA-256 digest, including the `sha256:` prefix.
     pub digest: String,
     pub archive_size: usize,
+}
+
+#[cfg(unix)]
+impl ArtifactIdentity {
+    pub(crate) fn is_valid(&self) -> bool {
+        (1..=ZIP_LIMIT).contains(&self.archive_size)
+            && self.digest.strip_prefix("sha256:").is_some_and(|hex| {
+                hex.len() == 64
+                    && hex
+                        .bytes()
+                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            })
+    }
 }
 
 pub struct VerifiedArtifact {
@@ -96,12 +110,14 @@ pub fn read_public_result(
     binding: &PublicResultBinding,
     token: &str,
 ) -> Result<VerifiedArtifact, ArtifactError> {
-    read_with(binding, &ArtifactTransport::new(token)?)
+    let credential = Credential::parse(token).map_err(|_| ArtifactError::InvalidCredential)?;
+    let http = Http::new(Some(credential));
+    read_with(binding, &ArtifactTransport::new(&http, &|| Ok(None))?)
 }
 
 pub(crate) fn read_with(
     binding: &PublicResultBinding,
-    transport: &ArtifactTransport,
+    transport: &ArtifactTransport<'_>,
 ) -> Result<VerifiedArtifact, ArtifactError> {
     let name = format!(
         "gh-offload-result-v1-{}-{}",

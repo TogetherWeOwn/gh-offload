@@ -3,7 +3,7 @@ use std::marker::PhantomData;
 use std::num::{NonZeroU32, NonZeroU64};
 
 use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::journal::Id;
 use crate::request::CommitSha;
@@ -23,7 +23,7 @@ pub struct ExpectedReceipt<'a> {
     pub source_sha: &'a str,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TaskOutcome {
     Exited { exit_code: u8 },

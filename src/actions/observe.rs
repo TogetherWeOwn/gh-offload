@@ -9,7 +9,17 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use super::dispatch::{Record, RunBinding};
 use super::reconcile::{Run, timestamp};
 use crate::github::ReadIssue;
+use crate::github::transport::artifacts::ArtifactTransport;
+use crate::request::CommitSha;
+
+use super::artifacts::ArtifactError;
 use crate::github::transport::observe::{AttemptReader, JOBS_PER_PAGE};
+
+const PUBLIC_CHECK: &str = "public-check";
+const SETUP_STEP: &str = "Set up job";
+const CHECK_STEP: &str = "Validate and run the public check";
+const UPLOAD_STEP: &str = "Upload the public result receipt";
+const COMPLETE_STEP: &str = "Complete job";
 
 const MAX_JOBS: usize = 100;
 const MAX_STEPS_PER_JOB: usize = 100;
@@ -19,6 +29,8 @@ pub(crate) struct Timeline {
     #[serde(flatten)]
     pub(crate) run: Progress,
     pub(crate) jobs: Vec<Job>,
+    #[serde(skip)]
+    workflow_sha: CommitSha,
 }
 
 #[derive(PartialEq, Eq, Serialize)]
@@ -27,6 +39,8 @@ pub(crate) struct Job {
     #[serde(flatten)]
     pub(crate) progress: Progress,
     pub(crate) steps: Vec<Step>,
+    #[serde(skip)]
+    public_check: bool,
 }
 
 #[derive(PartialEq, Eq, Serialize)]
@@ -61,7 +75,47 @@ pub(crate) enum Terminal {
     TimedOut,
 }
 
+pub(crate) struct ReceiptProducer<'a> {
+    pub(crate) job_id: &'a str,
+    pub(crate) workflow_sha: &'a str,
+    pub(crate) check_succeeded: bool,
+}
+
 impl Timeline {
+    pub(crate) fn receipt_producer(&self) -> Option<ReceiptProducer<'_>> {
+        let [job] = self.jobs.as_slice() else {
+            return None;
+        };
+        let conclusion = self.run.state.conclusion.as_deref()?;
+        let (steps, complete) = match job.steps.as_slice() {
+            [setup, check, upload] => ([setup, check, upload], None),
+            [setup, check, upload, complete] => ([setup, check, upload], Some(complete)),
+            _ => return None,
+        };
+        if !job.public_check
+            || !matches!(conclusion, "success" | "failure")
+            || !self.run.completed_with(conclusion)
+            || !job.progress.completed_with(conclusion)
+            || complete.is_some_and(|step| {
+                step.name != Some(COMPLETE_STEP) || !step.progress.completed_with("success")
+            })
+        {
+            return None;
+        }
+        let [setup, check, upload] = steps;
+        if !setup.completed(1, SETUP_STEP, "success")
+            || !check.completed(2, CHECK_STEP, conclusion)
+            || !upload.completed(3, UPLOAD_STEP, "success")
+        {
+            return None;
+        }
+        Some(ReceiptProducer {
+            job_id: &job.id,
+            workflow_sha: self.workflow_sha.as_str(),
+            check_succeeded: conclusion == "success",
+        })
+    }
+
     pub(crate) fn terminal(&self) -> Result<Option<Terminal>, ReadIssue> {
         match self.run.state.status.as_deref() {
             Some("completed") => Ok(Some(match self.run.state.conclusion.as_deref() {
@@ -72,6 +126,21 @@ impl Timeline {
             Some(_) => Ok(None),
             None => Err(ReadIssue::InvalidResponse),
         }
+    }
+}
+
+impl Step {
+    fn completed(&self, number: u32, name: &str, conclusion: &str) -> bool {
+        self.number.get() == number
+            && self.name == Some(name)
+            && self.progress.completed_with(conclusion)
+    }
+}
+
+impl Progress {
+    fn completed_with(&self, conclusion: &str) -> bool {
+        self.state.status.as_deref() == Some("completed")
+            && self.state.conclusion.as_deref() == Some(conclusion)
     }
 }
 
@@ -152,6 +221,8 @@ struct JobsResponse {
 #[derive(Deserialize)]
 struct JobResponse {
     id: NonZeroU64,
+    #[serde(default, rename = "name", deserialize_with = "public_check_name")]
+    public_check: bool,
     run_id: NonZeroU64,
     #[serde(default, deserialize_with = "present_attempt")]
     run_attempt: Option<u32>,
@@ -169,6 +240,10 @@ struct StepResponse {
     name: String,
     #[serde(flatten)]
     progress: Progress,
+}
+
+fn public_check_name<'de, D: Deserializer<'de>>(value: D) -> Result<bool, D::Error> {
+    Ok(serde_json::Value::deserialize(value)?.as_str() == Some(PUBLIC_CHECK))
 }
 
 fn present_attempt<'de, D: Deserializer<'de>>(value: D) -> Result<Option<u32>, D::Error> {
@@ -192,6 +267,13 @@ impl<'a> Observer<'a> {
             binding,
             reader: AttemptReader::new(record.repository(), binding)?,
         })
+    }
+
+    pub(crate) fn artifact_transport<'b>(
+        &'b self,
+        budget: &'b dyn Fn() -> Result<Option<Duration>, ArtifactError>,
+    ) -> Result<ArtifactTransport<'b>, ArtifactError> {
+        ArtifactTransport::new(self.reader.http(), budget)
     }
 
     pub(crate) fn exhausted(&self) -> bool {
@@ -224,6 +306,7 @@ fn read_timeline(
         return Err(ReadIssue::IdentityMismatch);
     }
     attempt.state.validate()?;
+    let workflow_sha = CommitSha::parse(&attempt.run.head_sha).ok_or(ReadIssue::InvalidResponse)?;
 
     let (repo, repo_id) = record.repository();
     let run_url = format!(
@@ -276,7 +359,11 @@ fn read_timeline(
                 started_at: attempt.run_started_at,
                 completed_at: None,
             };
-            return Ok(Timeline { run, jobs });
+            return Ok(Timeline {
+                run,
+                jobs,
+                workflow_sha,
+            });
         }
     }
     Err(ReadIssue::TimelineLimit)
@@ -298,10 +385,10 @@ impl JobResponse {
             }
             step.progress.state.validate()?;
             let name = match step.name.as_str() {
-                "Set up job" => Some("Set up job"),
-                "Validate and run the public check" => Some("Validate and run the public check"),
-                "Upload the public result receipt" => Some("Upload the public result receipt"),
-                "Complete job" => Some("Complete job"),
+                SETUP_STEP => Some(SETUP_STEP),
+                CHECK_STEP => Some(CHECK_STEP),
+                UPLOAD_STEP => Some(UPLOAD_STEP),
+                COMPLETE_STEP => Some(COMPLETE_STEP),
                 _ => None,
             };
             steps.push(Step {
@@ -321,6 +408,7 @@ impl JobResponse {
             id: self.id.to_string(),
             progress: self.progress,
             steps,
+            public_check: self.public_check,
         })
     }
 }

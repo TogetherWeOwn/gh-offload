@@ -118,13 +118,19 @@ If GitHub denies access, rate-limits the read, or returns missing or inconsisten
 	gh-offload wait req_0123456789abcdef0123456789abcdef --jsonl
 ```
 
-On Unix, `wait` follows the exact saved GitHub Actions attempt using HTTPS GET requests. If the binding is missing, use plain `status REQUEST_ID` to recover it first. `wait` reads the original journal without changing it.
+On Unix, `wait` follows the original saved GitHub Actions attempt using HTTPS GET requests. If the binding is missing, use plain `status REQUEST_ID` to recover it first. Supply `GH_OFFLOAD_GITHUB_TOKEN` with Actions read access to download the public result receipt. The CLI sends the token only to GitHub's API.
 
-The local timeout defaults to 300 seconds. `--timeout` accepts whole seconds from 1 to 3600. The CLI polls about every 12 seconds and stops on a read failure or rate limit. Wait until GitHub allows reads again after a rate limit. On local timeout or Ctrl-C, repeat `wait` with the same request ID to reconnect. The remote job continues independently. If a read is in flight when you press Ctrl-C, the client can take up to five seconds to return.
+After GitHub confirms the original attempt finished and the expected job uploaded its receipt, `wait` checks the archive digest and validates the receipt against the saved request. A workflow with conclusion `failure` can have a verified child exit such as 17. On a later wait, the CLI rechecks the attempt and job and can reuse the verified receipt evidence in the private journal.
+
+The local timeout covers polling and receipt collection and defaults to 300 seconds. `--timeout` accepts whole seconds from 1 to 3600. The CLI polls about every 12 seconds and stops on a read failure or rate limit. Wait until GitHub allows reads again after a rate limit. On local timeout or Ctrl-C, repeat `wait` with the same request ID to reconnect. The remote job continues independently. If a read is in flight when you press Ctrl-C, the client can take up to five seconds to return.
 
 Human progress goes to stderr. It shows the attempt link and changes in workflow, job, and step state. Stdout holds the final report. `--json` writes just the final record. `--jsonl` writes a `progress` record for each changed timeline and one final `result` record. `sequence` starts at 1 for each invocation. Reconnecting reads the current timeline. `--json` and `--jsonl` are mutually exclusive. `wait` accepts neither `--offline` nor `--refresh`.
 
-The final record uses `phase: "wait"`. It keeps the last verified timeline in `provider` when available. `exit_code` stays null because `wait` cannot yet verify a command receipt. Even a successful workflow returns outcome `unknown` and process exit 3. A remote cancellation returns `cancelled` and exit 130. A remote timeout returns `timed_out` and exit 124. A local timeout returns `unknown` and exit 3 with `error.reason: "wait_timed_out"`. Local Ctrl-C returns `unknown` and exit 130 with `error.reason: "wait_interrupted"`. Inspect the typed outcome and reason to tell these cases apart.
+The final record uses `phase: "wait"`. The last verified timeline appears in `provider` when available. `collection.state` reports `verified` or `failed` once the wait evaluates a terminal attempt for a receipt. A failed collection includes `collection.reason.code` and any available `retry_after_seconds`. Missing or invalid evidence leaves the outcome `unknown` with exit 3.
+
+Inspect `outcome`, `command.state`, and `error.reason` in automation. A verified numeric exit reports `command_exited` and returns the child's code from 0 to 255. `command.state` distinguishes `exited`, `start_failed`, and `signaled`. A start failure returns 4. A signal returns 3. Both leave `exit_code` null. If the CLI verifies an exit but cannot save the evidence, it returns 4 and still reports the verified exit in `command` and `exit_code`.
+
+A remote cancellation returns `cancelled` and exit 130. A remote timeout returns `timed_out` and exit 124. A local timeout returns `unknown` and exit 3 with `error.reason: "wait_timed_out"`. Local Ctrl-C returns `unknown` and exit 130 with `error.reason: "wait_interrupted"`.
 
 ## Result contract
 
@@ -132,13 +138,14 @@ The final record uses `phase: "wait"`. It keeps the last verified timeline in `p
 
 | Process exit | Typed outcome |
 | --- | --- |
+| 0–255 | `command_exited` with the verified child exit |
 | 0 | `diagnosed`, `previewed`, `snapshot`, `bound`, `setup_pull_verified`, `help`, or `version` |
 | 2 | `refused` |
-| 3 | `unknown` when the requested observation or command result is unresolved |
-| 4 | `infrastructure_failure` for a local request ID, journal, or snapshot store failure. Output failure also exits 4. |
+| 3 | `unknown` when the requested observation or command result is unresolved, or `command_signaled` |
+| 4 | `infrastructure_failure` for a verified child start failure or a local request ID, journal, or snapshot store failure. Output failure also exits 4. |
 | 124 | `timed_out` for a remote workflow timeout |
 | 130 | `cancelled` for a remote workflow cancellation, or `unknown` for local Ctrl-C during `wait` |
 
-The result includes `request_id`, `backend`, `repo_id`, `source`, `snapshot_digest`, `remote`, `phase`, `outcome`, `exit_code`, `outputs`, `error`, and `next_action`. Provider IDs are strings. An available dry run includes authentication, repository and workflow observations, and a plan. Its request ID is for correlation. All results leave the task `exit_code` null. Only a bound submission reports a `remote` run and attempt.
+The result includes `request_id`, `backend`, `repo_id`, `source`, `snapshot_digest`, `remote`, `phase`, `outcome`, `exit_code`, `outputs`, `error`, and `next_action`. Provider IDs are strings. An available dry run includes authentication, repository and workflow observations, and a plan. Its request ID is for correlation. A verified numeric child exit appears in `exit_code`. Other records leave it null. A saved binding supplies the `remote` run and attempt.
 
 Snapshot creation, inspection, and dry runs with a selected snapshot report its exact revision in `snapshot_digest`. Other results leave this field null. A snapshot dry run also reports the requested platform in `snapshot.platform`.

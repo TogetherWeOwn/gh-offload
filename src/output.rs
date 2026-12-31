@@ -3,9 +3,11 @@ use std::io::{self, Write};
 
 use serde::Serialize;
 
+#[cfg(unix)]
+use crate::actions::collect::{Collected, Collection, Failure};
 use crate::actions::init;
 #[cfg(unix)]
-use crate::actions::observe::{Terminal, Timeline};
+use crate::actions::observe::{ReceiptProducer, Terminal, Timeline};
 use crate::cli::HELP;
 use crate::github::{
     Authentication, CommitLookup, Metadata, Observation, ReadIssue, RepositoryMetadata, Workflow,
@@ -14,6 +16,8 @@ use crate::github::{
 use crate::journal::Id;
 use crate::policy::{Plan, Preparation, Task};
 use crate::request::{CommitSha, Publication, ReadMode, Repository};
+#[cfg(unix)]
+use crate::result::TaskOutcome;
 use crate::snapshot;
 
 pub(crate) enum Format {
@@ -226,6 +230,10 @@ enum Outcome {
     Cancelled,
     #[cfg(unix)]
     TimedOut,
+    #[cfg(unix)]
+    CommandExited,
+    #[cfg(unix)]
+    CommandSignaled,
     Help,
     Version,
 }
@@ -233,6 +241,7 @@ enum Outcome {
 #[cfg(unix)]
 pub(crate) enum WaitEnd {
     Terminal(Terminal),
+    Collected(Collected),
     Read(ReadIssue),
 }
 
@@ -285,6 +294,12 @@ pub(crate) struct Record {
     #[cfg(unix)]
     #[serde(skip_serializing_if = "Option::is_none")]
     provider: Option<Timeline>,
+    #[cfg(unix)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    command: Option<TaskOutcome>,
+    #[cfg(unix)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    collection: Option<Collection>,
 }
 
 impl Record {
@@ -312,6 +327,10 @@ impl Record {
             snapshot: None,
             #[cfg(unix)]
             provider: None,
+            #[cfg(unix)]
+            command: None,
+            #[cfg(unix)]
+            collection: None,
         }
     }
 
@@ -498,6 +517,11 @@ impl Record {
     }
 
     #[cfg(unix)]
+    pub(crate) fn receipt_producer(&self) -> Option<ReceiptProducer<'_>> {
+        self.provider.as_ref()?.receipt_producer()
+    }
+
+    #[cfg(unix)]
     pub(crate) fn finish_wait(mut self, end: WaitEnd) -> Self {
         let reconnect_after = match end {
             WaitEnd::Terminal(terminal) => {
@@ -507,6 +531,31 @@ impl Record {
                     Terminal::TimedOut => Outcome::TimedOut,
                 };
                 return self;
+            }
+            WaitEnd::Collected(result) => {
+                match result {
+                    Collected::Verified(command) => {
+                        self.collection = Some(Collection::Verified);
+                        self.set_command(command);
+                        return self;
+                    }
+                    Collected::SaveFailed(command) => {
+                        self.collection = Some(Collection::Failed {
+                            reason: Failure::JournalUnavailable,
+                        });
+                        self.set_command(command);
+                        self.outcome = Outcome::InfrastructureFailure;
+                    }
+                    Collected::Failed(reason) => {
+                        self.collection = Some(Collection::Failed { reason });
+                        self.outcome = if matches!(reason, Failure::JournalUnavailable) {
+                            Outcome::InfrastructureFailure
+                        } else {
+                            Outcome::Unknown
+                        };
+                    }
+                }
+                ""
             }
             WaitEnd::Read(reason @ (ReadIssue::WaitTimedOut | ReadIssue::WaitInterrupted)) => {
                 self.outcome = Outcome::Unknown;
@@ -531,6 +580,19 @@ impl Record {
                 Some(format!("{reconnect_after}Run gh-offload wait {id} to reconnect.").into());
         }
         self
+    }
+
+    #[cfg(unix)]
+    fn set_command(&mut self, command: TaskOutcome) {
+        self.command = Some(command);
+        self.outcome = match command {
+            TaskOutcome::Exited { exit_code } => {
+                self.exit_code = Some(i32::from(exit_code));
+                Outcome::CommandExited
+            }
+            TaskOutcome::StartFailed {} => Outcome::InfrastructureFailure,
+            TaskOutcome::Signaled {} => Outcome::CommandSignaled,
+        };
     }
 
     #[cfg(unix)]
@@ -573,6 +635,13 @@ impl Record {
     pub(crate) fn code(&self) -> u8 {
         match self.outcome {
             Outcome::Refused => 2,
+            #[cfg(unix)]
+            Outcome::CommandExited => match self.command {
+                Some(TaskOutcome::Exited { exit_code }) => exit_code,
+                _ => 3,
+            },
+            #[cfg(unix)]
+            Outcome::CommandSignaled => 3,
             #[cfg(unix)]
             Outcome::Unknown
                 if self.error.as_ref().and_then(|error| error.reason)
@@ -692,12 +761,34 @@ fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
             timeline(out, provider)?;
         }
         #[cfg(unix)]
+        if record.phase == "wait"
+            && let Some(provider) = &record.provider
+        {
+            writeln!(out, "GitHub Actions workflow {}", provider.run)?;
+        }
+        #[cfg(unix)]
         match record.outcome {
             Outcome::Cancelled => writeln!(out, "The GitHub Actions attempt was cancelled.")?,
             Outcome::TimedOut => writeln!(out, "The GitHub Actions attempt timed out.")?,
             _ => {}
         }
+        #[cfg(unix)]
+        match record.command {
+            Some(TaskOutcome::Exited { exit_code }) => {
+                writeln!(out, "Command exited with code {exit_code}.")?
+            }
+            Some(TaskOutcome::StartFailed {}) => writeln!(out, "The command could not start.")?,
+            Some(TaskOutcome::Signaled {}) => writeln!(out, "A signal terminated the command.")?,
+            None => writeln!(out, "Task execution result is unknown.")?,
+        }
+        #[cfg(not(unix))]
         writeln!(out, "Task execution result is unknown.")?;
+        #[cfg(unix)]
+        match record.collection {
+            Some(Collection::Verified) => writeln!(out, "Verified the public result receipt.")?,
+            Some(Collection::Failed { reason }) => writeln!(out, "{}", reason.message())?,
+            None => {}
+        }
     }
     if let Some(plan) = &record.plan {
         match plan.task {

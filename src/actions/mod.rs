@@ -2,6 +2,8 @@
 
 pub mod admission;
 pub mod artifacts;
+#[cfg(unix)]
+pub(crate) mod collect;
 pub(crate) mod init;
 #[cfg(unix)]
 pub(crate) mod observe;

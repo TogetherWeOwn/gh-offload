@@ -135,7 +135,7 @@ pub(super) struct Intent {
     pub(super) actor_id: NonZeroU64,
     pub(super) branch: String,
     pub(super) workflow_sha: String,
-    source_sha: String,
+    pub(super) source_sha: String,
     issued_at: u64,
     pub(super) expires_at: u64,
 }
@@ -280,6 +280,13 @@ impl Record {
             return Err(ClaimError::Conflict.into());
         }
         Ok(self.finish(journal, None)?)
+    }
+
+    pub(super) fn fingerprint(&self) -> [u8; 32] {
+        ring::digest::digest(&ring::digest::SHA256, &encode_record(self))
+            .as_ref()
+            .try_into()
+            .expect("SHA-256 contains 32 bytes")
     }
 
     pub(crate) fn repository(&self) -> (&str, NonZeroU64) {

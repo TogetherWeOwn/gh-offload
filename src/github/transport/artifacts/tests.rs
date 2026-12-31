@@ -510,9 +510,15 @@ fn read_fixture(api: Vec<Reply>, storage: Vec<Reply>) -> Result<VerifiedArtifact
         storage,
         Arc::clone(&done),
     );
-    let mut transport = ArtifactTransport::new(TOKEN).unwrap();
-    transport.api.agent = api_agent;
-    transport.storage = storage_agent;
+    let api = Http {
+        agent: api_agent,
+        credential: Some(super::super::Credential::parse(TOKEN).unwrap()),
+    };
+    let transport = ArtifactTransport {
+        api: &api,
+        storage: storage_agent,
+        budget: &|| Ok(None),
+    };
     let binding = PublicResultBinding::new(
         "example/fixture",
         NonZeroU64::new(3).unwrap(),

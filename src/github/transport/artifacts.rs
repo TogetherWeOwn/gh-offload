@@ -6,22 +6,33 @@ use time::OffsetDateTime;
 use ureq::http::{HeaderMap, Response, StatusCode, Uri, header};
 use ureq::{Agent, Body, tls::TlsConfig};
 
-use super::{API, Credential, Http, JSON, PageLinks, page_links, read_body};
+use super::{API, HTTP_TIMEOUT, Http, JSON, PageLinks, page_links, read_body};
 use crate::actions::artifacts::{ArtifactError, PAGE_SIZE, ZIP_LIMIT};
 
 const PAGE_LIMIT: usize = 128 * 1024;
 
-pub(crate) struct ArtifactTransport {
-    api: Http,
+pub(crate) struct ArtifactTransport<'a> {
+    api: &'a Http,
     storage: Agent,
+    budget: &'a dyn Fn() -> Result<Option<Duration>, ArtifactError>,
 }
 
-impl ArtifactTransport {
-    pub(crate) fn new(token: &str) -> Result<Self, ArtifactError> {
-        let credential = Credential::parse(token).map_err(|_| ArtifactError::InvalidCredential)?;
+impl<'a> ArtifactTransport<'a> {
+    pub(crate) fn new(
+        api: &'a Http,
+        budget: &'a dyn Fn() -> Result<Option<Duration>, ArtifactError>,
+    ) -> Result<Self, ArtifactError> {
+        if !api.has_credential() {
+            return Err(ArtifactError::AuthenticationRequired);
+        }
+        #[cfg(all(test, unix))]
+        let storage = super::fixture::storage();
+        #[cfg(not(all(test, unix)))]
+        let storage = None;
         Ok(Self {
-            api: Http::new(Some(credential)),
-            storage: Http::config(TlsConfig::default()).into(),
+            api,
+            storage: storage.unwrap_or_else(|| Http::config(TlsConfig::default()).into()),
+            budget,
         })
     }
 
@@ -66,9 +77,14 @@ impl ArtifactTransport {
             .flatten()
             .ok_or(ArtifactError::UnsafeRedirect)?;
         let uri = storage_uri(raw).ok_or(ArtifactError::UnsafeRedirect)?;
-        let mut response = self
-            .storage
-            .get(uri)
+        let mut request = self.storage.get(uri);
+        if let Some(budget) = (self.budget)()? {
+            request = request
+                .config()
+                .timeout_global(Some(budget.min(HTTP_TIMEOUT)))
+                .build();
+        }
+        let mut response = request
             .call()
             .map_err(|_| ArtifactError::TransportFailure)?;
         check_status(&response, StatusCode::OK)?;
@@ -107,7 +123,7 @@ impl ArtifactTransport {
 
     fn api_get(&self, path: &str) -> Result<Response<Body>, ArtifactError> {
         self.api
-            .request_get(path, JSON, None)
+            .request_get(path, JSON, (self.budget)()?)
             .map_err(|_| ArtifactError::TransportFailure)
     }
 }

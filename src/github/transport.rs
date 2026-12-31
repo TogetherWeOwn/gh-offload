@@ -137,7 +137,11 @@ impl Http {
         read_body(&mut response, 256 * 1024)
     }
 
-    fn get_response(&self, path: &str, media_type: &str) -> Result<Response<ureq::Body>, ReadIssue> {
+    fn get_response(
+        &self,
+        path: &str,
+        media_type: &str,
+    ) -> Result<Response<ureq::Body>, ReadIssue> {
         self.get_response_with_budget(path, media_type, None)
     }
 
