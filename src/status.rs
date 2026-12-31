@@ -22,8 +22,8 @@ pub(crate) enum Mode {
 pub(crate) fn inspect(request_id: Id, mode: Mode) -> Record {
     match load(request_id) {
         Ok((journal, claim)) => match mode {
-            Mode::Online => resolve(request_id, ReadMode::Online, &journal, &claim),
-            Mode::Offline => resolve(request_id, ReadMode::Offline, &journal, &claim),
+            Mode::Online => resolve(request_id, ReadMode::Online, &journal, &claim, None),
+            Mode::Offline => resolve(request_id, ReadMode::Offline, &journal, &claim, None),
             Mode::Refresh => refresh(request_id, &journal, &claim),
         },
         Err(error) => Record::status_error(request_id, None, error, None),
@@ -74,11 +74,18 @@ pub(crate) fn resolve(
     mode: ReadMode,
     journal: &Journal,
     claim: &ClaimRecord,
+    acknowledged: Option<RunBinding>,
 ) -> Record {
-    let mut reader = RunReader::default();
-    let result = claim.resolve(journal, |query, page| match mode {
+    let mut reader = None;
+    let result = claim.resolve(journal, acknowledged, |query, page| match mode {
         ReadMode::Offline => Err(ReadIssue::Offline),
-        ReadMode::Online => reader.list(query, page),
+        ReadMode::Online => {
+            let reader = match &mut reader {
+                Some(reader) => reader,
+                slot @ None => slot.insert(RunReader::new(claim.installation_http(|| Ok(None))?)),
+            };
+            reader.list(query, page)
+        }
     });
     let (_, repo_id) = claim.repository();
     let error =

@@ -2,7 +2,7 @@
 
 `gh-offload agent --provider codex --stdio` gives a local Codex session three MCP tools for one approved project check on GitHub Actions. The official Codex CLI and Harness Switch handle control and sign-in on the trusted client. The runner receives the approved public argument vector and runs it against the pinned source. It receives no local environment, workspace files, Codex prompt, session files, or credentials from the client.
 
-Use the Unix client and a public repository with the [reviewed disposable workflow](cli.md#submit-a-disposable-public-check). The workflow must allow the exact source SHA and the GitHub user who submits the check. Review the program, arguments, source, and likely output before opting in. The workflow passes the arguments literally. Use public-safe arguments and repository-relative paths. GitHub can publish all task output. A disposable check needs no secrets, lasting changes, or private recovery.
+Use the Unix client and a public repository with the [reviewed disposable workflow](cli.md#submit-a-disposable-public-check). The workflow must allow the exact source SHA and the numeric actor ID of the GitHub user or app bot that submits the check. Review the program, arguments, source, and likely output before opting in. The workflow passes the arguments literally. Use public-safe arguments and repository-relative paths. GitHub can publish all task output. A disposable check needs no secrets, lasting changes, or private recovery.
 
 ## Connect Codex in Harness Switch or T3 Code
 
@@ -32,6 +32,8 @@ Set `GH_OFFLOAD_GITHUB_TOKEN` in the trusted launch environment using your appro
 
 - **CLI.** From the trusted project directory, start a session with `harness-switch codex`. The client discovers `public_check` from the project config.
 - **T3 Code.** Use the Codex entry whose binary path points to `harness-switch-codex` and whose Codex home override is unset. Start the project's Codex session with the project as its working directory. Supply the GitHub variable in the environment of the T3 Code process that launches Codex. The same project config is loaded by the official Codex app-server. [Harness Switch setup for T3 Code](https://github.com/TogetherWeOwn/harness-switch#use-it)
+
+For a GitHub App installation, add `"--github-app-installation"` to `args` before `"--"`. Add `"GH_OFFLOAD_TRUSTED_APP_GRANT"` to `env_vars` alongside `"GH_OFFLOAD_GITHUB_TOKEN"`. The [trusted launcher handoff](cli.md#trusted-launcher-handoff) must supply both values. The workflow runs the approved command. Codex and its sign-in run on the trusted client.
 
 ## Submit and reconnect
 

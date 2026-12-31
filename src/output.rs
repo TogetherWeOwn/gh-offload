@@ -156,7 +156,7 @@ impl Error {
             Self::InvalidWaitTimeout => "Supply a whole number of seconds from 1 to 3600.",
             #[cfg(unix)]
             Self::CancelUnsupportedRequest => {
-                "Cancellation requires a saved detached public command and its first attempt."
+                "Cancellation requires a saved user-submitted detached public command and its first attempt."
             }
             #[cfg(unix)]
             Self::CancelPreflight => {

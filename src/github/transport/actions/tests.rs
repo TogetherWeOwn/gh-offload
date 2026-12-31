@@ -227,14 +227,14 @@ fn recovers_after_dropped_reads_by_scanning_all_pages_once() {
     let claim = Record::read(&journal, id).unwrap().unwrap();
     for expected in ["transport_failure", "no_matching_run"] {
         let result = claim
-            .resolve(&journal, |query, page| reader.list(query, page))
+            .resolve(&journal, None, |query, page| reader.list(query, page))
             .unwrap();
         assert!(
             matches!(result, Resolution::Uncertain(reason) if serde_json::to_value(reason).unwrap() == expected)
         );
     }
     let result = claim
-        .resolve(&journal, |query, page| reader.list(query, page))
+        .resolve(&journal, None, |query, page| reader.list(query, page))
         .unwrap();
     assert!(
         matches!(result, Resolution::Bound(binding) if binding.attempt == 1 && binding.run_id.get() == 421)
@@ -244,7 +244,9 @@ fn recovers_after_dropped_reads_by_scanning_all_pages_once() {
         .unwrap();
     let claim = Record::read(&reopened, id).unwrap().unwrap();
     let result = claim
-        .resolve(&reopened, |_, _| panic!("stored binding must skip HTTP"))
+        .resolve(&reopened, None, |_, _| {
+            panic!("stored binding must skip HTTP")
+        })
         .unwrap();
     assert!(matches!(result, Resolution::Bound(binding) if binding.run_id.get() == 421));
     assert_gets(&fixture, &[1, 1, 1, 2]);
@@ -301,7 +303,7 @@ fn refuses_to_bind_ambiguous_limited_or_invalid_http_listings() {
         let claim = Record::read(&journal, id).unwrap().unwrap();
         let (mut reader, fixture) = reader([reply]);
         let result = claim
-            .resolve(&journal, |query, page| reader.list(query, page))
+            .resolve(&journal, None, |query, page| reader.list(query, page))
             .unwrap();
         match result {
             Resolution::Conflict => assert_eq!(expected, None),

@@ -3,8 +3,9 @@ use std::num::NonZeroU64;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::dispatch::{Intent, Record as Claim, Response, Submission};
+use super::dispatch::{Intent, Record as Claim, Response, Submission, parse_acknowledgement};
 use super::workflow::{MAX_VALIDITY_SECONDS, PublicRequest, WorkflowPolicy, valid_branch};
+use crate::github::installation::Grant;
 use crate::github::setup::{Client, Project, WorkflowFile};
 use crate::github::transport::Http;
 use crate::github::{ReadIssue, WorkflowState};
@@ -19,12 +20,14 @@ pub(crate) struct Request {
     pub(crate) argv: Argv,
     pub(crate) id: Option<Id>,
     pub(crate) mode: ReadMode,
+    pub(crate) github_app: bool,
 }
 
 pub(crate) struct Command {
     pub(crate) repo: Repository,
     pub(crate) sha: CommitSha,
     argv: Vec<String>,
+    github_app: bool,
 }
 
 struct Target {
@@ -39,28 +42,40 @@ pub(crate) fn run(request: Request, progress: &mut impl Write) -> io::Result<Rec
         Some(id) => id,
         None => return Ok(Record::error(Error::RequestIdUnavailable).into_dispatch()),
     };
-    let command = match Command::new(request.repo, request.sha, request.argv) {
+    let command = match Command::new(request.repo, request.sha, request.argv, request.github_app) {
         Ok(command) => command,
         Err(error) => return Ok(Record::dispatch_refusal(id, error, None)),
     };
     progress.write_all(format!("Submission request req_{id}\n").as_bytes())?;
     progress.flush()?;
     Ok(dispatch(id, &command, request.mode, |journal, claim| {
-        status::resolve(id, request.mode, journal, claim)
+        status::resolve(id, request.mode, journal, claim, None)
     }))
 }
 
 impl Command {
-    pub(crate) fn new(repo: Repository, sha: CommitSha, argv: Argv) -> Result<Self, Error> {
+    pub(crate) fn new(
+        repo: Repository,
+        sha: CommitSha,
+        argv: Argv,
+        github_app: bool,
+    ) -> Result<Self, Error> {
         let argv = argv.into_utf8().ok_or(Error::InvalidPublicCommand)?;
-        Ok(Self { repo, sha, argv })
+        Ok(Self {
+            repo,
+            sha,
+            argv,
+            github_app,
+        })
     }
 
     pub(crate) fn verify_claim(&self, claim: &Claim) -> Result<(), Error> {
-        claim
-            .matches_command(self.repo.as_str(), self.sha.as_str(), &self.argv)
-            .then_some(())
-            .ok_or(Error::SubmissionConflict)
+        if claim.installation().is_some() != self.github_app
+            || !claim.matches_command(self.repo.as_str(), self.sha.as_str(), &self.argv)
+        {
+            return Err(Error::SubmissionConflict);
+        }
+        Ok(())
     }
 }
 
@@ -101,8 +116,12 @@ pub(crate) fn dispatch(
         Ok(http) => http,
         Err(reason) => return preflight(reason),
     };
+    let installation = match command.github_app.then(|| Grant::read(&http)).transpose() {
+        Ok(installation) => installation,
+        Err(reason) => return preflight(reason),
+    };
     let prepared = Client::read_with(&http, |mut client| {
-        let target = Target::inspect(&mut client, command)?;
+        let target = Target::inspect(&mut client, &http, command, installation.as_ref())?;
         let policy = reviewed_policy(
             &mut client,
             &target.project,
@@ -120,14 +139,21 @@ pub(crate) fn dispatch(
         Ok(journal) => journal,
         Err(error) => return journal_error(error),
     };
-    let fresh = Client::read_with(&http, |mut client| Target::inspect(&mut client, command));
+    let fresh = Client::read_with(&http, |mut client| {
+        Target::inspect(&mut client, &http, command, installation.as_ref())
+    });
     match fresh {
         Ok(current) if target.same_as(&current) => {}
         Ok(_) => return preflight(ReadIssue::Changed),
         Err(reason) => return preflight(reason),
     }
 
-    let (claim, wire) = match prepare_claim(id, command, &target, &policy) {
+    if let Some(grant) = &installation
+        && let Err(reason) = grant.require_current(time::OffsetDateTime::now_utc())
+    {
+        return preflight(reason);
+    }
+    let (claim, wire) = match prepare_claim(id, command, &target, &policy, installation.as_ref()) {
         Ok(prepared) => prepared,
         Err(error) => return Record::dispatch_refusal(id, error, None),
     };
@@ -137,7 +163,7 @@ pub(crate) fn dispatch(
         Err(error) => return journal_error(error),
     }
 
-    let (reply, reason) = match http.post_json(&claim.dispatch_endpoint(), &wire) {
+    let (reply, mut reason) = match http.post_json(&claim.dispatch_endpoint(), &wire) {
         Ok(response) => (
             Some(Response {
                 status: response.status,
@@ -147,6 +173,15 @@ pub(crate) fn dispatch(
         ),
         Err(reason) => (None, Some(reason)),
     };
+    if installation.is_some() && reason.is_none() {
+        if let Some(ack) = reply
+            .as_ref()
+            .and_then(|reply| parse_acknowledgement(&claim, reply))
+        {
+            return status::resolve(id, mode, &journal, &claim, Some(ack)).into_dispatch();
+        }
+        reason = Some(ReadIssue::InvalidResponse);
+    }
     let (_, repo_id) = claim.repository();
     match claim.acknowledge(&journal, reply) {
         Ok(Submission::Bound(binding)) => status::bound(id, &claim, binding),
@@ -187,6 +222,7 @@ fn prepare_claim<'a>(
     command: &Command,
     target: &Target,
     policy: &'a WorkflowPolicy,
+    installation: Option<&Grant>,
 ) -> Result<(Claim, super::Dispatch<'a>), Error> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -205,7 +241,7 @@ fn prepare_claim<'a>(
     };
     let intent = Intent::new(policy, target.workflow, intent_id, &public)
         .map_err(|_| Error::DispatchClockUnavailable)?
-        .with_command(&command.argv);
+        .with_command(&command.argv, installation.map(Grant::identity));
     let wire = policy
         .encode_request(public, now)
         .map_err(|_| Error::InvalidPublicCommand)?;
@@ -214,8 +250,13 @@ fn prepare_claim<'a>(
 }
 
 impl Target {
-    fn inspect(client: &mut Client<'_>, command: &Command) -> Result<Self, ReadIssue> {
-        let actor = client.actor()?;
+    fn inspect(
+        client: &mut Client<'_>,
+        http: &Http,
+        command: &Command,
+        installation: Option<&Grant>,
+    ) -> Result<Self, ReadIssue> {
+        let user = installation.is_none().then(|| client.actor()).transpose()?;
         let project = client.project(&command.repo)?;
         let metadata = &project.metadata;
         if metadata.visibility != Visibility::Public
@@ -225,9 +266,11 @@ impl Target {
         {
             return Err(ReadIssue::RepositoryIneligible);
         }
-        if project.push != Some(true) {
-            return Err(ReadIssue::PushPermissionUnverified);
-        }
+        let actor = match (installation, user) {
+            (Some(grant), _) => grant.verify(http, &project, || Ok(None))?,
+            (None, Some(actor)) if project.push == Some(true) => actor,
+            _ => return Err(ReadIssue::PushPermissionUnverified),
+        };
         if !client.actions_enabled(&project)? {
             return Err(ReadIssue::ActionsDisabled);
         }

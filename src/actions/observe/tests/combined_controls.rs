@@ -8,6 +8,8 @@ use time::format_description::well_known::Rfc3339;
 use super::*;
 use crate::actions::public_run::tests::{Reply as ApiReply, ack, loopback_with_auth, metadata};
 
+mod app_dispatch;
+
 const DISPATCH: &str = "/repos/example/checks/actions/workflows/33/dispatches";
 const LATEST: &str = "/repos/example/checks/actions/runs/421";
 const CANCEL: &str = "/repos/example/checks/actions/runs/421/cancel";
@@ -285,7 +287,17 @@ fn mcp(
     task_arg: &str,
     lines: &[&str],
 ) -> Vec<Value> {
-    let args = [
+    mcp_with_grant(endpoint, storage, task_arg, lines, None)
+}
+
+fn mcp_with_grant(
+    endpoint: &Endpoint,
+    storage: Option<SocketAddr>,
+    task_arg: &str,
+    lines: &[&str],
+    grant: Option<&Value>,
+) -> Vec<Value> {
+    let mut args = vec![
         "agent",
         "--provider",
         "codex",
@@ -298,11 +310,16 @@ fn mcp(
         "--disposable",
         "--request-id",
         ID,
-        "--",
-        COMMAND,
-        task_arg,
     ];
-    let mut child = cli_process(endpoint, storage, &args)
+    if grant.is_some() {
+        args.push("--github-app-installation");
+    }
+    args.extend(["--", COMMAND, task_arg]);
+    let mut child = cli_process(endpoint, storage, &args);
+    if let Some(grant) = grant {
+        child.env("GH_OFFLOAD_TRUSTED_APP_GRANT", grant.to_string());
+    }
+    let mut child = child
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

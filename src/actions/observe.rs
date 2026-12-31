@@ -276,10 +276,23 @@ pub(crate) struct Observer<'a> {
 
 impl<'a> Observer<'a> {
     pub(crate) fn new(record: &'a Record, binding: RunBinding) -> Result<Self, ReadIssue> {
+        Self::with_budget(record, binding, || Ok(None))
+    }
+
+    pub(crate) fn with_budget(
+        record: &'a Record,
+        binding: RunBinding,
+        budget: impl Fn() -> Result<Option<Duration>, ReadIssue>,
+    ) -> Result<Self, ReadIssue> {
+        let repository = record.repository();
+        let reader = match record.installation_http(budget)? {
+            Some(http) => AttemptReader::with_http(repository, binding, http),
+            None => AttemptReader::new(repository, binding)?,
+        };
         Ok(Self {
             record,
             binding,
-            reader: AttemptReader::new(record.repository(), binding)?,
+            reader,
         })
     }
 

@@ -85,6 +85,46 @@ Use `--request-id REQUEST_ID` if you need to choose the ID before launching the 
 
 Local HTTPS tests cover submission and recovery. Live GitHub dispatch, execution, and recovery still require an approved P0 trial.
 
+### Submit with a GitHub App installation
+
+Add `--github-app-installation` to the detached public command when your trusted launcher supplies a dedicated installation token in `GH_OFFLOAD_GITHUB_TOKEN` and its verified grant in `GH_OFFLOAD_TRUSTED_APP_GRANT`. The reviewed workflow must already pin the numeric ID of the app's bot account and approve the source SHA. The regular user mode checks the user's repository push permission.
+
+The CLI checks the token's single-repository scope using GitHub's installation repository list. It checks the public, non-fork repository, discovered app and bot identity, enabled Actions, and exact workflow policy before dispatch. It binds a run only after GitHub identifies both the actor and triggering actor as the pinned bot.
+
+Use the same opt-in flag and request ID when repeating `run`. For online recovery with `status`, status refresh, and `wait`, supply a current token and grant for the same installation. A saved binding can be read locally. The CLI's cancellation command requires a user-submitted run.
+
+#### Trusted launcher handoff
+
+The trusted launcher must verify its approved app, app owner, installation, and repository owner against GitHub's installation and app APIs. It must derive the grant from GitHub's successful issuance of the exact token passed to the CLI. Scope that token to the one approved repository and to Actions write, Administration read, Contents read, and Metadata read. Administration read is required to verify that Actions is enabled. Use the grant for development of the approved repository. [Token issuance](https://docs.github.com/en/rest/apps/apps?apiVersion=2026-03-10#create-an-installation-access-token-for-an-app) · [Repository Actions settings](https://docs.github.com/en/rest/actions/permissions#get-github-actions-permissions-for-a-repository)
+
+The installation token can list its repository access. Installation identity is available to the issuer via app-authenticated endpoints, and effective permissions are part of the issuance response. The app registration's permissions describe the app. A token can carry a narrower grant. If your trusted launcher cannot verify and pass the issuance metadata, the CLI refuses installation-mode dispatch. [Installation repository list](https://docs.github.com/en/rest/apps/installations?apiVersion=2026-03-10#list-repositories-accessible-to-the-app-installation) · [App-authenticated repository installation](https://docs.github.com/en/rest/apps/apps?apiVersion=2026-03-10#get-a-repository-installation-for-the-authenticated-app)
+
+Pass one JSON object in `GH_OFFLOAD_TRUSTED_APP_GRANT`. The environment must be controlled by the verified launcher. Keep both variables out of prompts and repository configuration. The following shape uses synthetic values.
+
+```json
+{
+  "version": 1,
+  "identity": {
+    "installation_id": 935,
+    "app_id": 707,
+    "app_owner_id": 824,
+    "repository_owner_id": 146
+  },
+  "repository_id": 11,
+  "app_slug": "synthetic-runner",
+  "expires_at": "2026-12-31T12:00:00Z",
+  "token_sha256": "<64 lowercase hexadecimal digits>",
+  "permissions": {
+    "actions": "write",
+    "administration": "read",
+    "contents": "read",
+    "metadata": "read"
+  }
+}
+```
+
+Use GitHub's RFC 3339 expiration and hash the exact bearer token bytes with SHA-256, excluding the `Bearer ` prefix and any newline. The CLI uses the hash to match the grant to the token. It looks up the numeric bot ID on GitHub and checks that ID against the reviewed workflow. [GitHub's bot identity lookup example](https://github.com/actions/create-github-app-token#configure-git-cli-for-an-apps-bot-user)
+
 ## Find an interrupted submission
 
 ```sh
@@ -96,7 +136,7 @@ Use the original 32-digit hexadecimal request ID. The `req_` prefix is optional.
 
 On Unix, status looks for `journal-v1` under the same per-user data directory used for snapshots. Set `GH_OFFLOAD_DATA_DIR` to an absolute path to override it. The usual base directory is `$XDG_DATA_HOME/gh-offload` or `~/.local/share/gh-offload` on Linux and `~/Library/Application Support/gh-offload` on macOS. Use a private, local journal owned by your user. Looking up an absent request creates no directory or record. Windows returns `journal_unsupported`.
 
-Status uses the repository recorded in the claim. It returns a saved run and attempt without network access. Otherwise it searches the original submission window with bounded GitHub Actions HTTPS GET requests. It saves a binding only after checking the matching run and all pages. Public runs can be read anonymously. For private runs, provide an approved credential with Actions read access through `GH_OFFLOAD_GITHUB_TOKEN`. Offline status skips both network and credential reads. [List workflow runs for a workflow](https://docs.github.com/en/rest/actions/workflow-runs?apiVersion=2026-03-10#list-workflow-runs-for-a-workflow).
+Status uses the repository recorded in the claim. It returns a saved run and attempt without network access. Otherwise it searches the original submission window with bounded GitHub Actions HTTPS GET requests. It saves a binding only after checking the matching run and all pages. Recovery for GitHub App submissions needs the [trusted launcher handoff](#trusted-launcher-handoff). Other public runs can be read anonymously. For private runs, provide an approved credential with Actions read access through `GH_OFFLOAD_GITHUB_TOKEN`. Offline status skips both network and credential reads. [List workflow runs for a workflow](https://docs.github.com/en/rest/actions/workflow-runs?apiVersion=2026-03-10#list-workflow-runs-for-a-workflow).
 
 Status returns `bound` with `remote.run_id`, `remote.attempt`, and `remote.url` when it identifies the original attempt. The task exit remains unknown. Exit 3 means the submission is unresolved. Use `error.code` to distinguish a missing claim, conflicting evidence, and an uncertain submission. For uncertain submissions, `error.reason` describes limits such as delayed visibility, inaccessible runs, incomplete pages, or rate limiting. An empty listing leaves submission uncertain. Repeat status with the original ID to check for delayed visibility. A conflicting match stays on hold in the journal.
 

@@ -1,14 +1,19 @@
 use std::num::NonZeroU64;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use time::OffsetDateTime;
 
 use super::reconcile::{self, Resolution, RunQuery};
 use super::workflow::{
     Dispatch, MAX_VALIDITY_SECONDS, PublicRequest, WorkflowError, WorkflowPolicy,
 };
+use crate::github::installation::{Grant, Identity};
+use crate::github::setup::Client;
+use crate::github::transport::Http;
 use crate::github::{API_VERSION, ReadIssue};
 use crate::journal::{ClaimError, ClaimStatus, Id, Journal, claim_name};
-use crate::request::CommitSha;
+use crate::request::{CommitSha, Repository};
 
 const RECORD_VERSION: u8 = 2;
 
@@ -103,7 +108,10 @@ pub fn recover(
     transport: &mut impl ActionsTransport,
 ) -> Result<Submission, SubmissionError> {
     let record = Record::read(journal, request_id)?.ok_or(SubmissionError::MissingClaim)?;
-    let result = record.resolve(journal, |query, page| {
+    if record.installation().is_some() {
+        return Ok(Submission::Uncertain);
+    }
+    let result = record.resolve(journal, None, |query, page| {
         transport
             .list_runs(API_VERSION, &query.path(page))
             .ok_or(ReadIssue::TransportFailure)
@@ -129,6 +137,8 @@ pub(super) struct Intent {
     intent_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     command_fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    installation: Option<Identity>,
     pub(super) repository: String,
     pub(super) repository_id: NonZeroU64,
     pub(super) workflow_id: NonZeroU64,
@@ -159,6 +169,7 @@ impl Intent {
         Ok(Self {
             intent_id: intent_id.to_string(),
             command_fingerprint: None,
+            installation: None,
             repository: policy.repository.as_str().to_owned(),
             repository_id: policy.repository_id,
             workflow_id,
@@ -171,8 +182,9 @@ impl Intent {
         })
     }
 
-    pub(super) fn with_command(mut self, argv: &[String]) -> Self {
+    pub(super) fn with_command(mut self, argv: &[String], installation: Option<Identity>) -> Self {
         self.command_fingerprint = Some(self.fingerprint(argv));
+        self.installation = installation;
         self
     }
 
@@ -297,15 +309,63 @@ impl Record {
         (&self.intent.repository, self.intent.repository_id)
     }
 
+    pub(crate) fn installation(&self) -> Option<Identity> {
+        self.intent.installation
+    }
+
+    pub(crate) fn installation_http(
+        &self,
+        budget: impl Fn() -> Result<Option<Duration>, ReadIssue>,
+    ) -> Result<Option<Http>, ReadIssue> {
+        let Some(expected) = self.installation() else {
+            return Ok(None);
+        };
+        let http = Http::authenticated()?;
+        let grant = Grant::read(&http)?;
+        if grant.identity() != expected {
+            return Err(ReadIssue::IdentityMismatch);
+        }
+        let (repository, id) = self.repository();
+        let repo = Repository::parse(repository).map_err(|_| ReadIssue::InvalidResponse)?;
+        let mut get = |path: &str, media: &str| http.get_path_with_budget(path, media, budget()?);
+        let mut client = Client::new(true, &mut get);
+        let project = client.project(&repo)?;
+        if project.metadata.id.nonzero() != id
+            || grant.verify(&http, &project, &budget)?.nonzero() != self.intent.actor_id
+        {
+            return Err(ReadIssue::IdentityMismatch);
+        }
+        if !client.actions_enabled(&project)? {
+            return Err(ReadIssue::ActionsDisabled);
+        }
+        grant.require_current(OffsetDateTime::now_utc())?;
+        Ok(Some(http))
+    }
+
     pub(crate) fn resolve(
         &self,
         journal: &Journal,
+        acknowledged: Option<RunBinding>,
         list: impl FnMut(&RunQuery, u32) -> Result<RunPage, ReadIssue>,
     ) -> Result<Resolution, ClaimError> {
-        if let Some(binding) = self.binding(journal)? {
-            return Ok(Resolution::Bound(binding));
-        }
-        let resolution = reconcile::scan(self, list).unwrap_or_else(Resolution::Uncertain);
+        let resolution = match self.binding(journal)? {
+            Some(binding) if acknowledged.is_none_or(|ack| ack == binding) => {
+                return Ok(Resolution::Bound(binding));
+            }
+            Some(_) => Resolution::Conflict,
+            None => match reconcile::scan(self, list).unwrap_or_else(Resolution::Uncertain) {
+                resolution @ Resolution::Uncertain(_) => {
+                    self.binding(journal)?.map_or(resolution, Resolution::Bound)
+                }
+                resolution => resolution,
+            },
+        };
+        let resolution = match resolution {
+            Resolution::Bound(binding) if acknowledged.is_some_and(|ack| ack != binding) => {
+                Resolution::Conflict
+            }
+            resolution => resolution,
+        };
         match resolution {
             Resolution::Conflict => {
                 journal.publish(
@@ -314,9 +374,7 @@ impl Record {
                 )?;
                 Ok(resolution)
             }
-            Resolution::Uncertain(_) => {
-                Ok(self.binding(journal)?.map_or(resolution, Resolution::Bound))
-            }
+            Resolution::Uncertain(_) => Ok(resolution),
             Resolution::Bound(binding) => {
                 self.finish(journal, Some(binding))?;
                 Ok(resolution)
@@ -340,10 +398,14 @@ impl Record {
         journal: &Journal,
         reply: Option<Response>,
     ) -> Result<Submission, ClaimError> {
-        self.finish(
-            journal,
-            reply.and_then(|reply| parse_acknowledgement(self, reply)),
-        )
+        let binding = if self.installation().is_none() {
+            reply
+                .as_ref()
+                .and_then(|reply| parse_acknowledgement(self, reply))
+        } else {
+            None
+        };
+        self.finish(journal, binding)
     }
 
     fn binding_name(&self) -> String {
@@ -417,7 +479,7 @@ fn read_record<T: DeserializeOwned>(
         .transpose()
 }
 
-fn parse_acknowledgement(record: &Record, reply: Response) -> Option<RunBinding> {
+pub(super) fn parse_acknowledgement(record: &Record, reply: &Response) -> Option<RunBinding> {
     #[derive(Deserialize)]
     struct Acknowledgement {
         workflow_run_id: NonZeroU64,

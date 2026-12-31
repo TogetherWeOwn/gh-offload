@@ -92,10 +92,10 @@ fn observe(
             Ok(binding) => {
                 let mut record = status::bound(id, &claim, binding).into_wait();
                 progress(&record, true)?;
-                let end = match timing
-                    .remaining()
-                    .and_then(|_| Observer::new(&claim, binding))
-                {
+                let observer = timing.remaining().and_then(|_| {
+                    Observer::with_budget(&claim, binding, || timing.remaining().map(Some))
+                });
+                let end = match timing.remaining().and(observer) {
                     Ok(observer) => {
                         let end = follow(&observer, &timing, &mut record, |record| {
                             progress(record, false)

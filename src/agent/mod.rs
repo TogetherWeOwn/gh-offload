@@ -44,7 +44,7 @@ impl Task {
             &self.command,
             ReadMode::Online,
             |journal, claim| match self.verify_public(claim) {
-                Ok(()) => status::resolve(self.id, ReadMode::Online, journal, claim),
+                Ok(()) => status::resolve(self.id, ReadMode::Online, journal, claim, None),
                 Err(reason) => self.public_read_error(claim, reason).into_dispatch(),
             },
         )
@@ -58,7 +58,7 @@ impl Task {
         match status::saved_binding(&journal, &claim) {
             Ok(binding) => status::refresh_bound(self.id, &claim, binding),
             Err(Error::RefreshNeedsBinding) => {
-                status::resolve(self.id, ReadMode::Online, &journal, &claim)
+                status::resolve(self.id, ReadMode::Online, &journal, &claim, None)
             }
             Err(error) => {
                 Record::status_error(self.id, Some(claim.repository().1.to_string()), error, None)

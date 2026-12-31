@@ -20,14 +20,14 @@ Usage
   gh-offload run --dry-run --repo OWNER/PROJECT --sha FULL_COMMIT [--public]
     [--snapshot NAME|sha256:DIGEST] -- PROGRAM [ARG...]
   gh-offload run --public --disposable --detach --repo OWNER/PROJECT --sha FULL_COMMIT
-    [--request-id REQUEST_ID] -- PROGRAM [ARG...]  (Unix)
+    [--github-app-installation] [--request-id REQUEST_ID] -- PROGRAM [ARG...]  (Unix)
   gh-offload snapshot create NAME --from FILE [--repo OWNER/PROJECT]
   gh-offload snapshot list [--repo OWNER/PROJECT]
   gh-offload snapshot show NAME|sha256:DIGEST [--repo OWNER/PROJECT]
   gh-offload snapshot remove NAME [--repo OWNER/PROJECT]
   gh-offload agent --provider PROVIDER --repo OWNER/PROJECT [--sha FULL_COMMIT]
   gh-offload agent --provider codex --stdio --repo OWNER/PROJECT --sha FULL_COMMIT
-    --public --disposable --request-id REQUEST_ID -- PROGRAM [ARG...]  (Unix)
+    --public --disposable [--github-app-installation] --request-id REQUEST_ID -- PROGRAM [ARG...]  (Unix)
   gh-offload status REQUEST_ID [--offline | --refresh]  (Unix)
   gh-offload wait REQUEST_ID [--timeout SECONDS]  (Unix)
   gh-offload cancel REQUEST_ID [--ack-run-scope]  (Unix)
@@ -45,6 +45,7 @@ Options
   --disposable       Confirm the task needs no secrets, lasting changes, or private recovery
   --detach           Return the submission state without waiting for the task
   --stdio            Serve a Codex GitHub Actions tool for one approved public command
+  --github-app-installation  Use a dedicated installation token and trusted launcher grant
   --request-id       Use a caller-supplied ID. An existing ID is only looked up.
   --timeout          Wait locally for 1 to 3600 seconds (default 300)
   --ack-run-scope    Authorize cancellation of the entire GitHub Actions run
@@ -130,6 +131,7 @@ struct Options {
     dispatch_id: Option<Id>,
     prompt_stdin: bool,
     stdio: bool,
+    github_app: bool,
     timeout: Option<u64>,
     ack_run_scope: bool,
 }
@@ -210,6 +212,7 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
             }
             "--prompt-stdin" => set_flag(&mut options.prompt_stdin, inline)?,
             "--stdio" => set_flag(&mut options.stdio, inline)?,
+            "--github-app-installation" => set_flag(&mut options.github_app, inline)?,
             "--snapshot" => {
                 let value = inline_or_next(inline, &mut args)?;
                 options.snapshot = Some(once(options.snapshot, Selector::parse(&value)?)?);
@@ -266,6 +269,9 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
             return Err(Error::InvalidOption);
         }
         return parse_dispatch(options, mode, tail);
+    }
+    if options.github_app {
+        return Err(Error::InvalidOption);
     }
     if command == Some("init") {
         return parse_init(options, mode, tail.is_none());
@@ -385,7 +391,7 @@ fn parse_agent_tool(options: Options, tail: Option<Vec<OsString>>) -> Result<Inv
     #[cfg(unix)]
     return Ok(Invocation::AgentTool(crate::agent::Task::new(
         id,
-        public_run::Command::new(repo, sha, argv)?,
+        public_run::Command::new(repo, sha, argv, options.github_app)?,
     )));
     #[cfg(not(unix))]
     {
@@ -421,6 +427,7 @@ fn parse_dispatch(
         argv,
         id: options.dispatch_id,
         mode,
+        github_app: options.github_app,
     }));
     #[cfg(not(unix))]
     {
