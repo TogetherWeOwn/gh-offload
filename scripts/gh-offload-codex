@@ -27,7 +27,7 @@ Options:
                           (default: the model's default; not every model supports every level)
   -t, --timeout MINUTES   job time limit, 5 to 300 (default: 60)
   -o, --out DIR           where to save the result (default: ./gh-offload-results/JOB_ID)
-      --apply             apply Codex's changes to the Git checkout in the current directory
+      --apply             apply a successful job’s changes to the current Git checkout
       --detach            start the task, print its JOB_ID and return
       --json              print a JSON summary on standard output instead of the reply
   -h, --help              show this help
@@ -156,7 +156,7 @@ fi
 codex_exit=$(jq -r '.codex_exit' "$out/result.json")
 changed=$(jq -r '.changed_files' "$out/result.json")
 applied=false
-if ((apply)) && [[ -s "$out/changes.patch" ]]; then
+if ((apply)) && [[ "$codex_exit" == 0 && -s "$out/changes.patch" ]]; then
 	git apply --3way "$out/changes.patch" || die "the changes did not apply cleanly; the patch is in $out/changes.patch"
 	applied=true
 	note "Applied $changed changed files to $(git rev-parse --show-toplevel)."
