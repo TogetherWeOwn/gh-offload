@@ -63,6 +63,8 @@ The patch reported a write failure and both commands failed with exit 1 when
 bubblewrap could not create a user namespace. The client checkout was unchanged.
 The test failed. The sandbox stayed enabled.
 
-The experiment covers an official Codex turn with deterministic tool calls.
-Live model behavior, subscription sign-in, Harness Switch, T3 integration,
-private repositories, and a remote executor on a separate machine remain open.
+The [hosted comparison](https://github.com/TogetherWeOwn/gh-offload/actions/runs/52907811334/job/163797747874)
+passed at `9a7b120`. Direct Codex and Harness Switch both changed only
+`note.txt` in the worker checkout and returned command exit codes 0 and 17.
+The scripted replies leave live model behavior, sign-in, account switching,
+T3 integration and private repositories unverified.
