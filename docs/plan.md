@@ -1,6 +1,6 @@
 # Release plan for gh offload
 
-**P1 standalone preview and P3 public dispatch preview.** The Rust CLI can inspect GitHub metadata and preview setup. On Unix it can open an explicitly approved draft setup pull request and submit or recover an approved disposable public check against an installed workflow. P0 live proofs and owner review are pending.
+**P1 standalone preview and P3 public dispatch preview.** The Rust CLI can inspect GitHub metadata and preview setup. On Unix it can open an explicitly approved draft setup pull request and submit or recover an approved disposable public check against an installed workflow. Public Codex dispatch and retrieval have run on GitHub. The remaining P0 trials still apply.
 
 Start with [the preview commands](cli.md), [the planned command contract](design.md), [platform evidence](research.md), or [the revised engineering brief](brief.md).
 
@@ -33,7 +33,13 @@ Each row below owns its listed files, corresponding tests and manual page. Branc
 | P9a | P4, P9 | Dispatch a child task from an equipped agent |
 | P10 | P9a | Verify and package the first release |
 
-P2 and P3 can proceed independently, then P4 and P5. P7 can proceed alongside P5a. P6 and P8a can proceed independently. P0 reports evidence before the design is fixed. Each user-facing change after P0 requires owner review before merge. Publishing a release requires a separate go-ahead.
+P2 and P3 can proceed independently, then P4 and P5. P7 can proceed alongside P5a. P6 and P8a can proceed independently. P0 reports evidence before the design is fixed. The owner has authorized autonomous implementation and merging of current and future gh-offload pull requests. Continue through the plan without requesting individual merge approvals.
+
+## Merge and release policy
+
+- Have a non-author review the exact head against the current base, exercise the change, and record the evidence. Keep private evidence private.
+- Resolve blocking findings, preserve existing review requests and holds, and verify all required checks before merging. Recheck any changed head. Respect branch and deployment protections.
+- This standing authorization covers merging. It does not change task permissions, cost limits, deployment approvals, or the separate approval required to publish a release.
 
 ## Decisions for review
 
