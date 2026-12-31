@@ -6,6 +6,8 @@ import http.client
 import json
 import os
 import runpy
+import select
+import signal
 import subprocess
 import sys
 import tempfile
@@ -49,10 +51,20 @@ class OfflineConnection:
         route = path.removeprefix(PREFIX)
         if route.startswith("events/") and responses.get("event_delay"):
             time.sleep(responses["event_delay"])
+        if route == "events/2" and responses.get("slow_failure"):
+            assert json.loads(body)["data"] == "checkpoint_failed"
+            Path(responses["slow_failure"]).touch()
+            time.sleep(4)
+        if route == responses.get("inflight"):
+            time.sleep(4)
+        if route == responses.get("after_alarm"):
+            assert select.select([alarm_read], [], [], 3)[0]
+            assert os.read(alarm_read, 1) == bytes([signal.SIGALRM])
+            time.sleep(0.001)
         if route == responses.get("slow_ack"):
             # Confirm the direct process already exited before delaying the upload.
             result = os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOWAIT)
-            assert result.si_status == 17
+            assert result.si_status == responses.get("ack_exit", 17)
             time.sleep(1.2)
         if route == responses.get("delay_on"):
             before = time.monotonic
@@ -241,6 +253,7 @@ print('::error::' + sys.argv[1], file=sys.stderr)
             {
                 "version": 1,
                 "request_id": ID,
+                "repo": REPO,
                 "sha": self.sha,
                 "exit_code": 0,
                 "process": {"kind": "exited", "code": 0},
@@ -309,6 +322,53 @@ raise SystemExit(9)
             self.events,
             [{"stream": "stdout", "data": "first"}, {"stream": "stderr", "data": "second"}],
         )
+
+    def test_lost_last_event_marks_delivery_incomplete_after_successful_exit(self):
+        self.task.update(timeout_seconds=1, argv=["sh", "-c", "echo only"])
+        self.launch(responses={"event_delay": 1.4, "events/1": [[503, {}]]})
+        self.assertEqual(self.completed, {"state": "failed", "exit_code": 74})
+        receipt = json.loads(self.outputs["receipt.json"])
+        self.assertEqual(receipt["process"], {"kind": "exited", "code": 0})
+        self.assertTrue(receipt["delivery_incomplete"])
+        self.assertEqual(self.events[-1], {"stream": "system", "data": "output_incomplete"})
+
+    def test_response_arriving_in_the_same_wait_as_timeout(self):
+        for action, process, delivery in [("exit 0", 0, 74), ("exec sleep 8", 124, 124)]:
+            with self.subTest(action=action):
+                self.task.update(timeout_seconds=1, argv=["sh", "-c", "echo ready; " + action])
+                self.launch(responses={"after_alarm": "events/1", "events/1": [[503, {}]]})
+                self.assertEqual(self.completed, {"state": "failed", "exit_code": delivery})
+                receipt = json.loads(self.outputs["receipt.json"])
+                self.assertEqual(receipt["process"]["code"], process)
+                self.assertTrue(receipt["delivery_incomplete"])
+                self.assertIn({"stream": "system", "data": "output_incomplete"}, self.events)
+
+    def test_late_checkpoint_failure_is_reported_without_replacing_exit(self):
+        self.task.update(
+            timeout_seconds=1, outputs=["tracked"],
+            argv=["sh", "-c", "printf state > tracked; echo ready; sleep 0.3; exit 17"],
+        )
+        key = "outputs/blob-" + hashlib.sha256(b"state").hexdigest()
+        self.launch(responses={"delay_on": "events/1", "slow_ack": key, key: [[503, {}]]})
+        self.assertEqual(self.completed, {"state": "failed", "exit_code": 17})
+        self.assertEqual(self.outputs["file-1"], b"state")
+        self.assertEqual(self.events[-1], {"stream": "system", "data": "checkpoint_failed"})
+        self.assertTrue(json.loads(self.outputs["receipt.json"])["delivery_incomplete"])
+
+    def test_checkpoint_error_after_successful_command_before_alarm(self):
+        self.task.update(
+            timeout_seconds=6, outputs=["tracked"],
+            argv=["sh", "-c", "printf state > tracked; echo ready; sleep 0.3; exit 0"],
+        )
+        key = "outputs/blob-" + hashlib.sha256(b"state").hexdigest()
+        self.launch(responses={
+            "delay_on": "events/1", "slow_ack": key, "ack_exit": 0, key: [[503, {}]],
+        })
+        self.assertEqual(self.completed, {"state": "failed", "exit_code": 74})
+        receipt = json.loads(self.outputs["receipt.json"])
+        self.assertEqual(receipt["process"], {"kind": "exited", "code": 0})
+        self.assertTrue(receipt["delivery_incomplete"])
+        self.assertIn({"stream": "system", "data": "checkpoint_failed"}, self.events)
 
     def test_timeout_keeps_checkpoint_while_large_child_closes_pipes(self):
         for close in (False, True):
@@ -457,6 +517,197 @@ os.write(2, b'x' * 100000)
         self.assertEqual(self.calls.count("claim"), 1)
         self.assertEqual(self.completed, {"state": "succeeded", "exit_code": 0})
 
+    def test_checkpoints_reuse_unchanged_files_and_publish_the_manifest_last(self):
+        self.task.update(
+            argv=["python3", "-c", """
+from pathlib import Path
+import time
+Path("tracked").write_text("milestone")
+print("updated", flush=True)
+time.sleep(0.5)
+"""],
+            outputs=["tracked", "nested/in"],
+            files=[{"path": "nested/in", "data": encoded(b"input")}],
+        )
+        self.launch(success=True, responses={"delay_on": "events/1"})
+        names = [name for name in self.outputs if name.startswith("save-")]
+        self.assertEqual(len(names), 2)
+        for generation, name in enumerate(names, 1):
+            raw = self.outputs[name]
+            self.assertEqual(name, f"save-{generation:02}-" + hashlib.sha256(raw).hexdigest())
+            manifest = json.loads(raw)
+            self.assertEqual(manifest["generation"], generation)
+            self.assertEqual(manifest["request_id"], ID)
+            self.assertEqual(manifest["repo"], REPO)
+            self.assertEqual(manifest["sha"], self.sha)
+            for item in manifest["files"]:
+                key = "blob-" + item["sha256"]
+                self.assertEqual(self.calls.count("outputs/" + key), 1)
+                self.assertLess(self.calls.index("outputs/" + key), self.calls.index("outputs/" + name))
+                data = self.outputs[key]
+                self.assertEqual(hashlib.sha256(data).hexdigest(), item["sha256"])
+                if item["name"] == "file-1":
+                    self.assertEqual(data, b"base\n" if generation == 1 else b"milestone")
+
+    def test_restore_binary_patch_on_clean_checkout_before_task(self):
+        self.task["argv"] = ["python3", "-c", "open('tracked', 'wb').write(bytes([0, 255]))"]
+        self.launch(success=True)
+        patch = self.outputs["changes.patch"]
+        self.task.update(restore_patch=encoded(patch),
+                         argv=["python3", "-c", "assert open('tracked','rb').read()==bytes([0,255])"])
+        self.launch(success=True)
+        self.assertEqual(self.outputs["changes.patch"], patch)
+        self.assertEqual((self.repo / "tracked").read_bytes(), b"base\n")
+        for value in (encoded(b"invalid"), "=", 1):
+            self.task["restore_patch"] = value
+            self.launch()
+            self.assertEqual(self.completed["exit_code"], 78)
+            self.assertEqual(self.calls, ["claim", "complete"])
+
+    def test_lost_periodic_upload_preserves_baseline_and_final_collection(self):
+        self.task.update(
+            argv=["sh", "-c", "printf state > tracked; echo ready; exec sleep 6"],
+            outputs=["tracked"],
+        )
+        key = "outputs/blob-" + hashlib.sha256(b"state").hexdigest()
+        self.launch(responses={"delay_on": "events/1", key: [[503, {}]]})
+        self.assertEqual(self.events[-1], {"stream": "system", "data": "checkpoint_failed"})
+        self.assertEqual(self.completed["exit_code"], 137)
+        self.assertEqual(self.outputs["file-1"], b"state")
+        self.assertIn(b"+state", self.outputs["changes.patch"])
+        self.assertEqual([key[:7] for key in self.outputs if key.startswith("save-")], ["save-01"])
+
+    def test_excessive_diff_or_selected_output_stops_work_at_the_save(self):
+        for tracked in [False, True]:
+            with self.subTest(tracked=tracked):
+                marker = self.root / "continued"
+                self.task.update(
+                    argv=["python3", "-c", f"""
+from pathlib import Path
+import sys, time
+if {tracked}:
+    Path('tracked').write_bytes(b'x' * (64 * 1024 * 1024 + 1))
+else:
+    Path('tracked').write_text('edit')
+    with open('large', 'wb') as file:
+        file.truncate(64 * 1024 * 1024)
+print('ready', flush=True)
+time.sleep(4)
+Path(sys.argv[1]).touch()
+""", str(marker)],
+                    outputs=[] if tracked else ["large"],
+                )
+                self.launch(responses={"delay_on": "events/1"})
+                self.assertFalse(marker.exists())
+                self.assertEqual(self.completed["exit_code"], 137)
+                self.assertEqual(self.events[-1]["data"], "checkpoint_failed")
+                self.assertFalse(any(key.startswith("save-02-") for key in self.outputs))
+
+    def test_failed_save_and_event_still_drain_and_collect(self):
+        self.task.update(
+            argv=["python3", "-c", """
+from pathlib import Path
+import subprocess, time
+subprocess.Popen(["sh", "-c", "sleep 4; echo late"], start_new_session=True)
+Path("tracked").write_text("state")
+print("updated", flush=True)
+time.sleep(6)
+"""],
+            outputs=["tracked"],
+        )
+        key = "outputs/blob-" + hashlib.sha256(b"state").hexdigest()
+        self.launch(responses={"delay_on": "events/1", key: [[503, {}]], "events/2": [[503, {}]]})
+        self.assertEqual(self.completed["exit_code"], 137)
+        self.assertEqual(self.events[-1]["data"], "output_incomplete")
+        self.assertNotIn("late", "".join(event["data"] for event in self.events))
+        self.assertEqual(self.outputs["file-1"], b"state")
+        self.assertIn("receipt.json", self.outputs)
+
+    def test_slow_save_failure_report_cannot_change_final_files_or_streams(self):
+        stopped = self.root / "stopped"
+        writer = """
+import sys, time
+from pathlib import Path
+for _ in range(500):
+    if Path(sys.argv[1]).exists():
+        time.sleep(3)
+        Path("tracked").write_text("post-stop")
+        print("late", flush=True)
+        break
+    time.sleep(0.01)
+"""
+        self.task.update(
+            timeout_seconds=12,
+            argv=["python3", "-c", """
+import subprocess, sys, time
+from pathlib import Path
+Path("tracked").write_text("state")
+subprocess.Popen(["python3", "-c", *sys.argv[1:]], start_new_session=True)
+print("updated", flush=True)
+time.sleep(10)
+""", writer, str(stopped)],
+            outputs=["tracked"],
+        )
+        key = "outputs/blob-" + hashlib.sha256(b"state").hexdigest()
+        self.launch(responses={
+            "delay_on": "events/1", key: [[503, {}]], "events/2": [[503, {}]],
+            "slow_failure": str(stopped),
+        })
+        self.assertTrue(stopped.exists())
+        self.assertEqual(self.completed["exit_code"], 137)
+        self.assertEqual(self.outputs["file-1"], b"state")
+        self.assertIn(b"+state", self.outputs["changes.patch"])
+        self.assertNotIn(b"post-stop", self.outputs["changes.patch"])
+        self.assertEqual([event["data"] for event in self.events],
+                         ["updated\n", "checkpoint_failed", "output_incomplete"])
+
+    def test_timeout_freezes_results_during_an_inflight_write(self):
+        writer = """
+import os, sys, time
+from pathlib import Path
+for _ in range(600):
+    if os.getppid() != int(sys.argv[1]):
+        time.sleep(2.4)
+        Path("tracked").write_text("post-stop")
+        print("late", flush=True)
+        break
+    time.sleep(0.01)
+"""
+        self.task.update(
+            timeout_seconds=1,
+            argv=["python3", "-c", """
+import os, subprocess, sys, time
+from pathlib import Path
+Path("tracked").write_text("state")
+subprocess.Popen(["python3", "-c", sys.argv[1], str(os.getpid())], start_new_session=True)
+print("ready", flush=True)
+time.sleep(8)
+""", writer],
+            outputs=["tracked"],
+        )
+        blob = "outputs/blob-" + hashlib.sha256(b"state").hexdigest()
+        for route, status in [(blob, 503), (blob, 200), ("events/1", 200)]:
+            with self.subTest(route=route, status=status):
+                self.launch(responses={
+                    "delay_on": "events/1", "inflight": route, route: [[status, {"stored": True}]],
+                })
+                self.assertIn(route, self.calls)
+                self.assertEqual(self.completed["exit_code"], 124)
+                self.assertEqual(self.outputs["file-1"], b"state")
+                self.assertIn(b"+state", self.outputs["changes.patch"])
+                self.assertNotIn(b"post-stop", self.outputs["changes.patch"])
+                self.assertNotIn("late", [event["data"].strip() for event in self.events])
+                self.assertEqual(self.events[-1]["data"], "output_incomplete")
+
+    def test_baseline_failure_prevents_execution(self):
+        marker = self.root / "started"
+        self.task["argv"] = ["touch", str(marker)]
+        key = "outputs/blob-" + hashlib.sha256(b"").hexdigest()
+        self.launch(responses={key: [[503, {}]]})
+        self.assertFalse(marker.exists())
+        self.assertIsNone(self.completed)
+        self.assertFalse(any(name.startswith("save-") for name in self.outputs))
+
     def test_owner_binding_timeout_never_executes(self):
         self.launch(
             responses={"delay_on": "claim", "claim": [[409, {"error": "binding_conflict"}]]}
@@ -478,7 +729,7 @@ open('large', 'wb').truncate(64 * 1024 * 1024)
         )
         self.launch()
         self.assertEqual(self.completed, {"state": "failed", "exit_code": 74})
-        self.assertEqual(set(self.outputs), {"changes.patch", "receipt.json"})
+        self.assertEqual({k for k in self.outputs if not k.startswith(("blob-", "save-"))}, {"changes.patch", "receipt.json"})
         self.assertIn(b"+a private edit", self.outputs["changes.patch"])
 
     def test_exact_checkout_and_task_must_agree(self):
@@ -527,7 +778,10 @@ signal.pause()
         for status in (0, 410, 503, 200):
             with self.subTest(status=status):
                 self.launch(responses={"events/1": [[status, {"error": MARKER}]]})
-                self.assertEqual(self.calls, ["claim", "events/1"])
+                self.assertEqual(self.calls[0], "claim")
+                self.assertTrue(self.calls[1].startswith("outputs/blob-"))
+                self.assertTrue(self.calls[2].startswith("outputs/save-01-"))
+                self.assertEqual(self.calls[3:], ["events/1"])
                 self.assertIsNone(self.completed)
                 with self.assertRaises(ProcessLookupError):
                     os.kill(int(pid.read_text()), 0)
@@ -616,12 +870,16 @@ open('big','wb').truncate(64 * 1024 * 1024 + 1)
         )
         self.launch()
         self.assertEqual(self.completed, {"state": "failed", "exit_code": 74})
-        self.assertEqual(set(self.outputs), {"changes.patch", "receipt.json"})
+        self.assertEqual({k for k in self.outputs if not k.startswith(("blob-", "save-"))}, {"changes.patch", "receipt.json"})
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--offline-fixture"]:
         task, responses = json.load(sys.stdin)
+        if responses.get("after_alarm"):
+            alarm_read, alarm_write = os.pipe()
+            os.set_blocking(alarm_write, False)
+            signal.set_wakeup_fd(alarm_write)
         http.client.HTTPSConnection = OfflineConnection
         runpy.run_path(str(LAUNCHER), run_name="__main__")
     else:

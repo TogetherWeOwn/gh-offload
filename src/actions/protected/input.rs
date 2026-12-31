@@ -19,6 +19,8 @@ struct Manifest {
     files: Vec<String>,
     #[serde(default)]
     outputs: Vec<String>,
+    #[serde(default)]
+    restore_from: Option<String>,
     timeout_seconds: u16,
 }
 #[derive(Serialize)]
@@ -29,6 +31,8 @@ pub(super) struct Task {
     argv: Vec<String>,
     pub files: Vec<Value>,
     pub outputs: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restore_patch: Option<String>,
     pub timeout_seconds: u16,
 }
 
@@ -61,6 +65,37 @@ fn paths(list: &[String]) -> Result<()> {
     Ok(())
 }
 
+fn read_patch(
+    root: &Dir,
+    directory: &str,
+    repo: &str,
+    sha: &str,
+    remaining: &mut usize,
+) -> Result<String> {
+    let receipt =
+        snapshot::read_input(root, &format!("{directory}/receipt.json"), &mut (16 * 1024))
+            .map_err(|_| "invalid_local_input")?;
+    let manifest: Value = serde_json::from_slice(&receipt).map_err(|_| INVALID)?;
+    if manifest["version"] != 1 || manifest["repo"] != repo || manifest["sha"] != sha {
+        return Err(INVALID);
+    }
+    let entries = manifest["files"].as_array().ok_or(INVALID)?;
+    let mut patches = entries
+        .iter()
+        .filter(|item| item["name"] == "changes.patch");
+    let entry = patches.next().ok_or(INVALID)?;
+    let bytes = snapshot::read_input(root, &format!("{directory}/changes.patch"), remaining)
+        .map_err(|_| "invalid_local_input")?;
+    if patches.next().is_some()
+        || entry["path"] != "changes.patch"
+        || entry["size"] != bytes.len()
+        || entry["sha256"] != sha256_hex(&Sha256::digest(&bytes))
+    {
+        return Err(INVALID);
+    }
+    Ok(STANDARD.encode(bytes))
+}
+
 impl Task {
     pub fn read(input: impl Read) -> Result<Self> {
         let mut bytes = Vec::new();
@@ -89,6 +124,11 @@ impl Task {
         let mut remaining = LIMIT;
         let root =
             Dir::open_ambient_dir(".", ambient_authority()).map_err(|_| "invalid_local_input")?;
+        let restore_patch = m
+            .restore_from
+            .as_deref()
+            .map(|directory| read_patch(&root, directory, &m.repo, &m.sha, &mut remaining))
+            .transpose()?;
         for path in m.files {
             let bytes = snapshot::read_input(&root, &path, &mut remaining)
                 .map_err(|_| "invalid_local_input")?;
@@ -101,6 +141,7 @@ impl Task {
             argv: m.argv,
             files,
             outputs: m.outputs,
+            restore_patch,
             timeout_seconds: m.timeout_seconds,
         })
     }

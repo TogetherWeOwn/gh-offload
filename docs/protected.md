@@ -60,4 +60,30 @@ gh-offload private recover REQUEST_ID --output saved-result
 - Inspect `receipt.json`, `changes.patch`, and the selected files. The patch contains tracked changes against the original commit. Select new, untracked files explicitly. Inspect the patch before applying it to a clean checkout.
 - For `command_exited`, the CLI returns the child's exit code. For a launch failure, timeout, signal, or missing output, check `process` and `outcome`. The CLI exits 3 for incomplete recovery or an unknown result. A workflow conclusion alone cannot prove success.
 
-Recovery needs the local journal and the final upload. An abrupt shutdown can leave no usable receipt. The default access window is 24 hours. Expiration does not delete the underlying objects. Follow the storage cleanup procedure before expiry.
+The final command result needs the local journal and the final upload. An abrupt shutdown can leave no usable receipt. The default access window is 24 hours. Expiration does not delete the underlying objects. Follow the storage cleanup procedure before expiry.
+
+## Recover work after an interruption
+
+Before starting the command, the launcher saves a baseline that includes applied inputs. It tries another save every 60 seconds while the command runs, up to 16 generations including the baseline. Slow storage or event delivery can increase that interval. If files change between the two reads used for a save, the launcher skips that generation. Changes since the timestamp of the last verified save can be lost.
+
+On timeout or interruption the launcher stops the command and captures the remaining output, patch and selected files before waiting for a pending upload. If the upload fails after shutdown, the receipt flags `delivery_incomplete` and recovery reports `partial_recovery`. A successful command keeps process exit 0 while the failed delivery returns 74. A nonzero process exit stays intact. Inspect private events for `checkpoint_failed` or `output_incomplete`.
+
+```sh
+gh-offload private checkpoint REQUEST_ID --output saved-work
+```
+
+Choose a new private directory. The client checks the request, base commit, generation, paths, lengths and SHA-256 digests before publishing the directory. Repeating the command verifies matching files in an existing directory. Choose a different directory to retrieve a later save.
+
+Check `checkpoint.generation`, `captured_at` (Unix seconds), `missing_outputs` and `rejected_generations`. If a newer manifest or file fails verification, the client can return an earlier verified save. A generation with no published manifest cannot appear in the rejection list. Only `private recover` establishes the final result.
+
+The launcher saves the net tracked changes since the specified commit as `changes.patch` and includes selected regular output files that are available. It keeps up to 64 MiB of distinct checkpoint data per job, reuses unchanged content and uploads each manifest last. Final collection has a separate 64 MiB limit. A failed baseline stops dispatch before the command starts. If a later upload fails or the checkpoint budget runs out, the launcher stops the command and tries to report `checkpoint_failed` and collect the final result. An outage can also prevent that report.
+
+## Restore tracked changes on a fresh runner
+
+1. Inspect `saved-work/receipt.json` and `saved-work/changes.patch` privately. Check the original request, timestamp and base. Use only a trusted local recovery directory.
+2. Add `"restore_from": "saved-work"` to a new task in the parent directory. Use the same repository and commit, which must still be the current default branch tip. A final recovery directory also works.
+3. Preview the new task. Check `plan.restore_tracked_changes` and review the command, patch and any selected inputs together. Submit once with its new approval only after resolving the previous job's state.
+
+The client checks the repository, base, patch length and digest against the local receipt. Receipts from older launchers without a repository field support local recovery only. The approval includes the patch bytes. The encoded task must still fit in 1 MiB. The runner applies the binary patch to the clean checkout and compares the resulting diff before applying any selected input files. Inputs can overwrite restored files. Selected output files require explicit inclusion as new inputs.
+
+This restores the net changes to tracked files. It does not preserve commit history, staging state, other untracked files, running processes or a live database. For a database, explicitly export a consistent file and select it for recovery. Keep the local journal and retrieve files before storage access expires.
