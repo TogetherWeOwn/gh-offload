@@ -38,7 +38,6 @@ struct Reply {
     body: Vec<u8>,
     close: bool,
     stall: bool,
-    anonymous: bool,
     content_type: &'static str,
     declared_length: Option<usize>,
 }
@@ -52,7 +51,6 @@ impl Reply {
             body: body.into(),
             close: false,
             stall: false,
-            anonymous: false,
             content_type: "application/json",
             declared_length: None,
         }
@@ -185,9 +183,7 @@ fn serve(
     assert_eq!(headers["host"], host);
     assert_eq!(
         headers.get("authorization").cloned(),
-        token
-            .filter(|_| !reply.anonymous)
-            .map(|token| format!("Bearer {token}"))
+        token.map(|token| format!("Bearer {token}"))
     );
     if host == "api.github.com" {
         assert_eq!(headers["accept"], "application/vnd.github+json");

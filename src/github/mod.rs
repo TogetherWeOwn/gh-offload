@@ -46,6 +46,8 @@ pub(crate) enum ReadIssue {
     #[cfg(unix)]
     PublicLogJobUnverified,
     #[cfg(unix)]
+    PublicLogRepositoryNotPublic,
+    #[cfg(unix)]
     PublicLogUnavailable,
     #[cfg(unix)]
     PublicLogExpired,
@@ -119,6 +121,10 @@ impl ReadIssue {
             #[cfg(unix)]
             Self::PublicLogJobUnverified => {
                 "GitHub did not verify exactly one completed public-check job on the saved attempt."
+            }
+            #[cfg(unix)]
+            Self::PublicLogRepositoryNotPublic => {
+                "GitHub did not confirm that the saved repository is still public."
             }
             #[cfg(unix)]
             Self::PublicLogUnavailable => {

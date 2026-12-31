@@ -1,4 +1,5 @@
 use super::*;
+use crate::actions::public_run::tests::repo;
 
 const LOGS: &str = "/repos/example/checks/actions/jobs/601/logs";
 const STORAGE_PATH: &str = "/actions-results/fixture/job.log?sig=synthetic-location";
@@ -49,15 +50,8 @@ pub(super) fn storage(status: u16, headers: &str, body: impl Into<Vec<u8>>) -> R
     reply
 }
 
-fn public_api(bound: bool, mut replies: Vec<Reply>, test: impl FnOnce()) {
-    for reply in &mut replies {
-        reply.anonymous = true;
-    }
-    checked_api(bound, replies, test);
-}
-
-fn checked_api(bound: bool, replies: Vec<Reply>, test: impl FnOnce()) {
-    with_api(bound, replies, Some(TOKEN), |endpoint| {
+fn public_api(bound: bool, replies: Vec<Reply>, test: impl FnOnce()) {
+    with_api(bound, replies, None, |endpoint| {
         let before = journal_files(endpoint);
         test();
         assert_eq!(journal_files(endpoint), before);
@@ -138,10 +132,6 @@ fn public_logs_repeat_as_reads_and_wait_and_status_stay_log_free() {
     let mut replies = vec![Reply::new(LOGS, 404, "", REDACT), redirect(), redirect()]
         .into_iter()
         .flat_map(|download| finished().into_iter().chain([download]))
-        .map(|mut reply| {
-            reply.anonymous = true;
-            reply
-        })
         .collect::<Vec<_>>();
     let cancelled = || {
         let mut job = log_job();
@@ -153,7 +143,7 @@ fn public_logs_repeat_as_reads_and_wait_and_status_stay_log_free() {
     };
     replies.extend(cancelled());
     replies.extend(cancelled());
-    checked_api(true, replies, || {
+    public_api(true, replies, || {
         failure("public_log_unavailable");
         for _ in 0..2 {
             with_storage(storage(200, "", "synthetic repeat log\n"), || {
@@ -287,6 +277,8 @@ fn public_logs_refuse_unsafe_or_repeated_redirects_without_disclosing_locations(
 #[test]
 fn public_logs_report_expiry_unavailability_rate_limits_and_failed_transfers() {
     for (status, headers, reason) in [
+        (401, "", "authentication_required"),
+        (403, "", "forbidden"),
         (404, "", "public_log_unavailable"),
         (410, "", "public_log_expired"),
         (403, "Retry-After: 30\r\n", "rate_limited"),
@@ -296,7 +288,15 @@ fn public_logs_report_expiry_unavailability_rate_limits_and_failed_transfers() {
         let mut replies = finished();
         replies.push(Reply::new(LOGS, status, headers, REDACT));
         public_api(true, replies, || {
-            failure(reason);
+            let result = failure(reason);
+            let action = result["next_action"].as_str().unwrap();
+            match reason {
+                "authentication_required" | "forbidden" => {
+                    assert!(action.contains("GH_OFFLOAD_GITHUB_TOKEN"));
+                }
+                "rate_limited" => assert!(action.contains("rate limit resets")),
+                _ => assert!(!action.contains("GH_OFFLOAD_GITHUB_TOKEN")),
+            }
         });
     }
     let mut replies = finished();
@@ -340,6 +340,41 @@ fn public_logs_report_expiry_unavailability_rate_limits_and_failed_transfers() {
                 failure(reason);
             });
         });
+    }
+}
+
+#[test]
+fn authenticated_logs_require_the_saved_public_repository_before_and_after_the_redirect() {
+    let repository = |metadata| Reply::json(format!("/repos/{REPO}"), metadata);
+    for (field, value, reason) in [
+        ("id", json!(12), "identity_mismatch"),
+        ("full_name", json!("example/different"), "identity_mismatch"),
+        (
+            "visibility",
+            json!("private"),
+            "public_log_repository_not_public",
+        ),
+        ("private", json!(true), "invalid_response"),
+    ] {
+        let mut changed = repo();
+        changed[field] = value;
+        if field == "visibility" {
+            changed["private"] = json!(true);
+        }
+        for after_redirect in [false, true] {
+            let mut replies = Vec::new();
+            if after_redirect {
+                replies.push(repository(repo()));
+                replies.extend(finished());
+                replies.push(redirect());
+            }
+            replies.push(repository(changed.clone()));
+            with_api(true, replies, Some(TOKEN), |endpoint| {
+                let before = journal_files(endpoint);
+                fixture::storage_scope(endpoint.address, || failure(reason));
+                assert_eq!(journal_files(endpoint), before);
+            });
+        }
     }
 }
 

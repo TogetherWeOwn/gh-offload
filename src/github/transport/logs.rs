@@ -3,14 +3,36 @@ use std::num::NonZeroU64;
 
 use ureq::http::{StatusCode, header};
 
-use super::{Http, JSON, ReadIssue, check_status, storage};
+use super::{Endpoint, Http, JSON, ReadIssue, check_status, storage};
+use crate::github::parse_repository;
+use crate::request::{Repository, Visibility};
 
 pub(crate) const LOG_LIMIT: usize = 1024 * 1024;
 
-pub(crate) fn download(http: &Http, repo: &str, job: NonZeroU64) -> Result<Vec<u8>, ReadIssue> {
-    if http.has_credential() {
-        return Err(ReadIssue::InvalidResponse);
+pub(crate) fn verify_public_repository(
+    http: &Http,
+    (repo, repo_id): (&str, NonZeroU64),
+) -> Result<(), ReadIssue> {
+    if !http.has_credential() {
+        return Ok(());
     }
+    let repo = Repository::parse(repo).map_err(|_| ReadIssue::InvalidResponse)?;
+    let metadata = parse_repository(&repo, &http.get(Endpoint::Repository(&repo))?)?;
+    if metadata.id.nonzero() != repo_id {
+        return Err(ReadIssue::IdentityMismatch);
+    }
+    if metadata.visibility != Visibility::Public {
+        return Err(ReadIssue::PublicLogRepositoryNotPublic);
+    }
+    Ok(())
+}
+
+pub(crate) fn download(
+    http: &Http,
+    repository: (&str, NonZeroU64),
+    job: NonZeroU64,
+) -> Result<Vec<u8>, ReadIssue> {
+    let (repo, _) = repository;
     let response = http.request_get(
         &format!("/repos/{repo}/actions/jobs/{job}/logs"),
         JSON,
@@ -35,6 +57,7 @@ pub(crate) fn download(http: &Http, repo: &str, job: NonZeroU64) -> Result<Vec<u
             })
         })
         .ok_or(ReadIssue::UnsafeLogRedirect)?;
+    verify_public_repository(http, repository)?;
     let mut response = storage::agent()
         .get(uri)
         .call()

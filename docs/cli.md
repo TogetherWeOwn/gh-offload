@@ -161,7 +161,9 @@ Both structured formats report `phase` as `cancel` and `cancellation.scope` as `
 
 On Unix, use the request ID for a detached disposable public check. If the journal has no saved run binding, use `status REQUEST_ID` to recover it. The CLI verifies the original attempt and its single completed `public-check` job. It asks GitHub for that job's log by ID, even if the workflow has since been rerun. [GitHub's workflow job logs API](https://docs.github.com/en/rest/actions/workflow-jobs#download-job-logs-for-a-workflow-run)
 
-`logs` uses anonymous HTTPS reads for both GitHub and storage. Use disposable public checks only for commands and output you can publish permanently. Keep secrets out of the command, arguments, and all output. The CLI retrieves logs on demand after completion. Publication can lag behind job completion, and GitHub can expire, remove, or restrict access to logs. After a rate limit, retry when GitHub allows reads again.
+`logs` uses anonymous GitHub API reads when `GH_OFFLOAD_GITHUB_TOKEN` is unset. If GitHub returns 401 or 403 without a rate limit, check repository access and use an approved credential with Actions read access. When configured, the CLI sends that token only to `api.github.com`. Before reading an attempt with a token and again before downloading the log, the CLI checks that the saved repository still has the same ID and public visibility. The storage download always uses a separate anonymous HTTPS request.
+
+Use disposable public checks only for commands and output you can publish permanently. Keep secrets out of the command, arguments, and all output. GitHub may publish a log after the job finishes or make the log unavailable later. Wait until GitHub allows reads again after a rate limit.
 
 Human output prefixes each untrusted log line with `| `. All formats normalize CRLF line breaks and escape terminal controls and workflow command delimiters. Invalid UTF-8 bytes become replacement characters. The CLI keeps the first 1 MiB of source bytes and marks larger logs as truncated.
 

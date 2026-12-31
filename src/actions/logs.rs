@@ -31,8 +31,8 @@ pub(crate) fn read(id: Id) -> Record {
         Err(error) => return local_error(error),
     };
     let record = status::bound(id, &claim, binding).into_logs();
-    let observer = Observer::public(&claim, binding);
     let result = (|| {
+        let observer = Observer::for_public_logs(&claim, binding)?;
         let timeline = observer.read(|| Ok(None))?;
         if timeline.terminal()?.is_none() {
             return Err(ReadIssue::PublicLogPending);

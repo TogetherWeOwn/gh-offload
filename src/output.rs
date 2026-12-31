@@ -607,10 +607,23 @@ impl Record {
             Err(reason) => {
                 self.outcome = Outcome::Unknown;
                 let mut record = self.with_error(Some(Error::LogsUnavailable), Some(reason));
-                if reason == ReadIssue::RateLimited {
-                    record.next_action = Some(
-                        "Wait until GitHub's rate limit resets, then repeat logs with the original request ID.".into(),
-                    );
+                let action = match reason {
+                    ReadIssue::RateLimited => Some(
+                        "Wait until GitHub's rate limit resets, then repeat logs with the original request ID.",
+                    ),
+                    ReadIssue::AuthenticationRequired | ReadIssue::Forbidden => Some(
+                        "Check access to the saved public repository. If authorized, retry with an approved Actions read credential in GH_OFFLOAD_GITHUB_TOKEN.",
+                    ),
+                    ReadIssue::InvalidCredential => Some(
+                        "Check GH_OFFLOAD_GITHUB_TOKEN or unset it to try an anonymous public read.",
+                    ),
+                    ReadIssue::PublicLogRepositoryNotPublic | ReadIssue::IdentityMismatch => Some(
+                        "Verify the saved repository and attempt in GitHub before retrying logs.",
+                    ),
+                    _ => None,
+                };
+                if let Some(action) = action {
+                    record.next_action = Some(action.into());
                 }
                 record
             }

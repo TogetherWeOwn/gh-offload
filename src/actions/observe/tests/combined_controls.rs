@@ -32,7 +32,10 @@ fn cli_process_fixture() {
             .unwrap(),
         journal: std::env::var_os("GH_OFFLOAD_TEST_JOURNAL").unwrap().into(),
         setup_home: std::env::current_dir().unwrap(),
-        token: Some(TOKEN),
+        token: std::env::var("GH_OFFLOAD_GITHUB_TOKEN").ok().map(|token| {
+            assert_eq!(token, TOKEN);
+            TOKEN
+        }),
     };
     let storage = std::env::var("GH_OFFLOAD_TEST_STORAGE")
         .unwrap()
@@ -49,7 +52,8 @@ fn json_record(output: &str) -> Value {
 }
 
 fn cli(endpoint: &Endpoint, storage: Option<SocketAddr>, args: &[&str], code: i32) -> String {
-    let output = Command::new(std::env::current_exe().unwrap())
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child
         .args(["--exact", FIXTURE, "--quiet", "--nocapture"])
         .env_clear()
         .env("GH_OFFLOAD_TEST_ARGS", serde_json::to_string(args).unwrap())
@@ -59,10 +63,11 @@ fn cli(endpoint: &Endpoint, storage: Option<SocketAddr>, args: &[&str], code: i3
             "GH_OFFLOAD_TEST_STORAGE",
             storage.unwrap_or(endpoint.address).to_string(),
         )
-        .env("GH_OFFLOAD_GITHUB_TOKEN", TOKEN)
-        .current_dir(&endpoint.setup_home)
-        .output()
-        .unwrap();
+        .current_dir(&endpoint.setup_home);
+    if let Some(token) = endpoint.token {
+        child.env("GH_OFFLOAD_GITHUB_TOKEN", token);
+    }
+    let output = child.output().unwrap();
     let stdout = String::from_utf8(output.stdout).unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_eq!(output.status.code(), Some(code), "{stdout}\n{stderr}");
@@ -156,9 +161,13 @@ fn detached_command_reattaches_after_cancel_loses_completion_race() {
                     ApiReply::Http(409, String::new(), vec![])
                 }
                 path if path == log_redirect.path => {
-                    assert!(!authenticated.load(Ordering::Acquire));
                     assert!(finished);
                     if count == 1 {
+                        assert!(!authenticated.load(Ordering::Acquire));
+                        return ApiReply::Http(403, String::new(), vec![]);
+                    }
+                    assert!(authenticated.load(Ordering::Acquire));
+                    if count == 2 {
                         return ApiReply::Http(404, String::new(), vec![]);
                     }
                     ApiReply::Http(log_redirect.status, log_redirect.headers.clone(), vec![])
@@ -199,17 +208,24 @@ fn detached_command_reattaches_after_cancel_loses_completion_race() {
             let cancelled = journal_files(endpoint);
 
             authenticated.store(false, Ordering::Release);
-            let delayed = json_record(&cli(endpoint, None, &["logs", ID, "--json"], 3));
+            let logs = ["logs", ID, "--json"];
+            let anonymous = Endpoint {
+                token: None,
+                ..endpoint.clone()
+            };
+            let denied = json_record(&cli(&anonymous, None, &logs, 3));
+            assert_eq!(denied["error"]["reason"], "forbidden");
+            assert!(denied.get("logs").is_none());
+            authenticated.store(true, Ordering::Release);
+            let delayed = json_record(&cli(endpoint, None, &logs, 3));
             assert_eq!(delayed["error"]["reason"], "public_log_unavailable");
             assert!(delayed.get("logs").is_none());
             with_storage_endpoint(public_logs::storage(200, "", LOG_TEXT), |address| {
-                let read = json_record(&cli(endpoint, Some(address), &["logs", ID, "--json"], 0));
+                let read = json_record(&cli(endpoint, Some(address), &logs, 0));
                 assert_eq!(read["outcome"], "logs_read");
                 assert_eq!(read["logs"]["job_id"], "601");
                 assert_eq!(read["logs"]["text"], LOG_TEXT);
             });
-            authenticated.store(true, Ordering::Release);
-
             let status = json_record(&cli(
                 endpoint,
                 None,
