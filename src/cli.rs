@@ -74,8 +74,8 @@ Options
 
 Snapshot commands and previews that select a snapshot are offline.
 Codex --stdio keeps control and sign-in local.
-Codex publishes the prompt, reply and patch in the dispatch repository.
---via overrides GH_OFFLOAD_AGENT_REPO (default TogetherWeOwn/gh-offload).
+Codex publishes the prompt, reply and patch in the target repository.
+--via overrides GH_OFFLOAD_AGENT_REPO. If specified, it must match --repo.
 Private commands are experimental on Linux and macOS. Use synthetic fixtures only.
 The claude-code and antigravity providers only explain refusals.
 All other operations require a future release.";
@@ -609,19 +609,21 @@ fn parse_codex(options: Options, tail: Option<Vec<OsString>>) -> Result<Invocati
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let via = match options.via {
-            Some(repo) => repo,
+            Some(repo) => Some(repo),
             None => match std::env::var("GH_OFFLOAD_AGENT_REPO") {
-                Ok(value) => repository(&value)?,
-                Err(std::env::VarError::NotPresent) => repository("TogetherWeOwn/gh-offload")?,
+                Ok(value) => Some(repository(&value)?),
+                Err(std::env::VarError::NotPresent) => None,
                 Err(_) => return Err(Error::InvalidOption),
             },
         };
+        if via.is_some_and(|host| !host.matches(repo.as_str())) {
+            return Err(Error::AgentRepositoryMismatch);
+        }
         Ok(Invocation::Codex(crate::actions::codex::Request {
             repo,
             reference,
             model,
             effort: options.effort.unwrap_or_default(),
-            via,
             minutes,
             prompt,
             detach: options.detach,

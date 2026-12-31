@@ -12,27 +12,26 @@ use crate::cli::{Invocation, parse};
 
 const POST: &str = "/repos/example/checks/actions/workflows/codex-agent.yml/dispatches";
 const LIST: &str = "/repos/example/checks/actions/workflows/codex-agent.yml/runs?event=workflow_dispatch&per_page=100&page=1";
-const TARGET: &str = "/repos/other/project";
+const ENROLLMENT: &str = "/repos/example/checks/actions/variables/GH_OFFLOAD_CODEX_REPO_ID";
+const FILE: &str = "/repos/example/checks/contents/.github/workflows/codex-agent.yml";
+const WORKFLOW: &[u8] = include_bytes!("../../../../.github/workflows/codex-agent.yml");
 const RUN_URL: &str = "/repos/example/checks/actions/runs/421";
 const ARTIFACTS: &str = "/repos/example/checks/actions/runs/421/artifacts?per_page=20&page=1";
 const STORAGE: &str = "/fixture/codex.zip?sig=synthetic-location";
-const BASE: &[&str] = &[
-    "agent",
-    "--provider",
-    "codex",
-    "--public",
-    "--repo",
-    "other/project",
-    "--via",
-    REPO,
-];
+const BASE: &[&str] = &["agent", "--provider", "codex", "--public", "--repo", REPO];
 const PROMPT: &str = "test 雪\nsecond line\n";
 
-fn target() -> Value {
-    let mut value = repo();
-    value["id"] = json!(12);
-    value["full_name"] = json!("other/project");
-    value
+fn enrollment(id: &str) -> ApiReply {
+    ApiReply::json(json!({"name":"GH_OFFLOAD_CODEX_REPO_ID", "value":id}))
+}
+
+fn ready(path: &str) -> ApiReply {
+    match path {
+        "/repos/example/checks" => ApiReply::json(repo()),
+        ENROLLMENT => enrollment("11"),
+        FILE => ApiReply::Http(200, String::new(), WORKFLOW.to_vec()),
+        _ => panic!("unexpected request {path}"),
+    }
 }
 
 fn stdin_dispatch(endpoint: &Endpoint, input: impl Read) -> (u8, Value) {
@@ -65,26 +64,29 @@ fn rejects_private_internal_and_unknown_targets_before_stdin_or_post() {
             panic!("read a refused prompt")
         }
     }
-    for (visibility, private_via) in [
-        ("private", false),
-        ("internal", false),
-        ("unknown", false),
-        ("private", true),
+    for case in [
+        "private", "internal", "unknown", "missing", "other_id", "drift",
     ] {
         loopback_with_post(
             POST,
             || true,
             |_, path, count, _| {
                 assert_eq!(count, 1);
-                let mut project = match path {
-                    TARGET if private_via => return ApiReply::json(target()),
-                    TARGET => target(),
-                    "/repos/example/checks" if private_via => repo(),
+                match (case, path) {
+                    ("private" | "internal" | "unknown", "/repos/example/checks") => {
+                        let mut project = repo();
+                        project["visibility"] = json!(case);
+                        project["private"] = json!(true);
+                        ApiReply::json(project)
+                    }
+                    ("missing", ENROLLMENT) => ApiReply::Http(404, String::new(), vec![]),
+                    ("other_id", ENROLLMENT) => enrollment("12"),
+                    ("drift", FILE) => {
+                        ApiReply::Http(200, String::new(), b"other workflow".to_vec())
+                    }
+                    (_, "/repos/example/checks") | ("drift", ENROLLMENT) => ready(path),
                     _ => panic!("unexpected request {path}"),
-                };
-                project["visibility"] = json!(visibility);
-                project["private"] = json!(true);
-                ApiReply::json(project)
+                }
             },
             |endpoint| {
                 let (code, result) = stdin_dispatch(endpoint, Unreadable);
@@ -116,7 +118,6 @@ fn one_post_after_durable_claim_then_only_reads_for_zero_one_or_two_matches() {
             POST,
             || true,
             |endpoint, path, count, body| match path {
-                TARGET => ApiReply::json(target()),
                 "/repos/example/checks" => {
                     let mut via = repo();
                     via["default_branch"] = json!("trunk");
@@ -132,14 +133,14 @@ fn one_post_after_durable_claim_then_only_reads_for_zero_one_or_two_matches() {
                     assert_eq!(
                         serde_json::from_str::<Value>(&claim).unwrap(),
                         json!({
-                            "provider":"codex","repo":"other/project","ref":SOURCE_SHA,"via":REPO,
+                            "provider":"codex","repo":REPO,"ref":SOURCE_SHA,"via":REPO,
                             "via_id":11,"job_id":id,"prompt_sha256":"9d36af122150d0f1fdd103534792829a3a15c736ae3d01d33b5dce5ec36bd592"
                         })
                     );
                     assert_eq!(
                         body,
                         json!({"ref":"trunk","inputs":{
-                            "job_id":id,"repo":"other/project","ref":SOURCE_SHA,"prompt":PROMPT,
+                            "job_id":id,"repo":REPO,"ref":SOURCE_SHA,"prompt":PROMPT,
                             "model":"","effort":"","timeout_minutes":"60"
                         }})
                     );
@@ -157,7 +158,7 @@ fn one_post_after_durable_claim_then_only_reads_for_zero_one_or_two_matches() {
                 RUN_URL if matches == 1 => {
                     ApiReply::json(workflow_run(&job.lock().unwrap(), 421, "in_progress"))
                 }
-                _ => panic!("unexpected request {path}"),
+                _ => ready(path),
             },
             |endpoint| {
                 let (code, result) = stdin_dispatch(endpoint, PROMPT.as_bytes());
@@ -194,7 +195,8 @@ fn one_post_after_durable_claim_then_only_reads_for_zero_one_or_two_matches() {
 
 fn archive(job: &str, escape: bool) -> Vec<u8> {
     let result =
-        json!({"job_id":job, "repo":"other/project", "run_id":"421", "base_sha":SOURCE_SHA, "codex_exit":17}).to_string();
+        json!({"job_id":job, "repo":REPO, "run_id":"421", "base_sha":SOURCE_SHA, "codex_exit":17})
+            .to_string();
     let mut writer = ZipWriter::new_stream(Vec::new());
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     for (name, value) in [
@@ -221,15 +223,13 @@ fn attached_and_detached_runs_verify_the_archive_before_returning_codex_exit() {
             POST,
             || true,
             |_, path, count, body| match path {
-                TARGET => ApiReply::json(target()),
-                "/repos/example/checks" => ApiReply::json(repo()),
                 POST => {
                     assert_eq!(count, 1);
                     let id = body["inputs"]["job_id"].as_str().unwrap();
                     assert_eq!(
                         body,
                         json!({"ref":"main","inputs":{
-                            "job_id":id, "prompt":"fix the --test", "repo":"other/project",
+                            "job_id":id, "prompt":"fix the --test", "repo":REPO,
                             "ref":"topic/one", "model":"custom:1", "effort":"max", "timeout_minutes":"5"
                         }})
                     );
@@ -253,7 +253,7 @@ fn attached_and_detached_runs_verify_the_archive_before_returning_codex_exit() {
                     format!("Location: https://{}{STORAGE}\r\n", fixture::STORAGE_HOST),
                     vec![],
                 ),
-                _ => panic!("unexpected request {path}"),
+                _ => ready(path),
             },
             |endpoint| {
                 let mut args = BASE.to_vec();
@@ -350,8 +350,6 @@ fn completed_workflow_without_a_result_never_claims_success() {
         POST,
         || true,
         |_, path, count, body| match path {
-            TARGET => ApiReply::json(target()),
-            "/repos/example/checks" => ApiReply::json(repo()),
             POST => {
                 assert_eq!(count, 1);
                 let inputs = &body["inputs"];
@@ -366,7 +364,7 @@ fn completed_workflow_without_a_result_never_claims_success() {
                 ApiReply::json(run)
             }
             ARTIFACTS => ApiReply::json(json!({"total_count":0,"artifacts":[]})),
-            _ => panic!("unexpected request {path}"),
+            _ => ready(path),
         },
         |endpoint| {
             let args = [BASE, &["--json", "--detach", "--", "test"]].concat();
@@ -397,30 +395,21 @@ fn completed_workflow_without_a_result_never_claims_success() {
 
 #[test]
 fn default_dispatch_and_timed_out_wait_leave_a_recoverable_request() {
-    const DEFAULT_REPO: &str = "TogetherWeOwn/gh-offload";
-    const DEFAULT_POST: &str =
-        "/repos/TogetherWeOwn/gh-offload/actions/workflows/codex-agent.yml/dispatches";
     let job = Mutex::new(String::new());
     loopback_with_post(
-        DEFAULT_POST,
+        POST,
         || true,
         |_, path, count, body| match path {
-            "/repos/TogetherWeOwn/gh-offload" => {
-                let mut project = repo();
-                project["full_name"] = json!(DEFAULT_REPO);
-                ApiReply::json(project)
-            }
-            DEFAULT_POST => {
+            POST => {
                 assert_eq!(count, 1);
                 *job.lock().unwrap() = body["inputs"]["job_id"].as_str().unwrap().to_owned();
                 ApiReply::Http(204, String::new(), vec![])
             }
-            "/repos/TogetherWeOwn/gh-offload/actions/workflows/codex-agent.yml/runs?event=workflow_dispatch&per_page=100&page=1" =>
-            {
+            LIST => {
                 assert_eq!(count, 1);
                 listing(vec![workflow_run(&job.lock().unwrap(), 421, "queued")])
             }
-            _ => panic!("unexpected request {path}"),
+            _ => ready(path),
         },
         |endpoint| {
             let args = [
@@ -428,7 +417,7 @@ fn default_dispatch_and_timed_out_wait_leave_a_recoverable_request() {
                 "--provider",
                 "codex",
                 "--repo",
-                DEFAULT_REPO,
+                REPO,
                 "--public",
                 "--detach",
                 "--",
@@ -470,8 +459,6 @@ fn recovery_requires_consistent_counts_and_pagination_before_binding() {
             POST,
             || true,
             |_, path, calls, body| match path {
-                TARGET => ApiReply::json(target()),
-                "/repos/example/checks" => ApiReply::json(repo()),
                 POST => {
                     assert_eq!(calls, 1);
                     *job.lock().unwrap() = body["inputs"]["job_id"].as_str().unwrap().to_owned();
@@ -503,7 +490,7 @@ fn recovery_requires_consistent_counts_and_pagination_before_binding() {
                         json!({"total_count":101,"workflow_runs":[workflow_run("other", 100, "queued")]}),
                     )
                 }
-                _ => panic!("unexpected request {path}"),
+                _ => ready(path),
             },
             |endpoint| {
                 let (code, result) = stdin_dispatch(endpoint, PROMPT.as_bytes());
@@ -529,8 +516,6 @@ fn acknowledged_run_survives_initial_visibility_delays_without_resubmission() {
         POST,
         || true,
         |_, path, count, body| match path {
-            TARGET => ApiReply::json(target()),
-            "/repos/example/checks" => ApiReply::json(repo()),
             POST => {
                 assert_eq!(count, 1);
                 *job.lock().unwrap() = body["inputs"]["job_id"].as_str().unwrap().to_owned();
@@ -552,7 +537,7 @@ fn acknowledged_run_survives_initial_visibility_delays_without_resubmission() {
                 assert_eq!(count, 1);
                 ApiReply::json(json!({"total_count":0,"artifacts":[]}))
             }
-            _ => panic!("unexpected request {path}"),
+            _ => ready(path),
         },
         |endpoint| {
             let (code, result) = stdin_dispatch(endpoint, PROMPT.as_bytes());
@@ -581,7 +566,7 @@ fn acknowledged_run_survives_initial_visibility_delays_without_resubmission() {
 #[test]
 fn codex_checks_the_encoded_inputs_before_creating_a_request() {
     let empty = json!({
-        "job_id":format!("req_{}", "0".repeat(32)), "repo":"other/project",
+        "job_id":format!("req_{}", "0".repeat(32)), "repo":REPO,
         "ref":SOURCE_SHA,"prompt":"","model":"","effort":"","timeout_minutes":"60"
     });
     let available = 65_535 - empty.to_string().len();
@@ -589,14 +574,12 @@ fn codex_checks_the_encoded_inputs_before_creating_a_request() {
         POST,
         || true,
         |_, path, count, body| match path {
-            TARGET => ApiReply::json(target()),
-            "/repos/example/checks" => ApiReply::json(repo()),
             POST => {
                 assert_eq!(count, 1);
                 assert_eq!(body["inputs"].to_string().len(), 65_535);
                 crate::actions::public_run::tests::ack(421)
             }
-            _ => panic!("unexpected request {path}"),
+            _ => ready(path),
         },
         |endpoint| {
             for prompt in [
@@ -622,14 +605,12 @@ fn codex_reconnect_requires_a_read_token_and_preserves_known_run_ids() {
         POST,
         || true,
         |_, path, count, _| match path {
-            TARGET => ApiReply::json(target()),
-            "/repos/example/checks" => ApiReply::json(repo()),
             POST => {
                 assert_eq!(count, 1);
                 crate::actions::public_run::tests::ack(421)
             }
             RUN_URL => ApiReply::Http(401, String::new(), vec![]),
-            _ => panic!("unexpected request {path}"),
+            _ => ready(path),
         },
         |endpoint| {
             let (code, result) = stdin_dispatch(endpoint, PROMPT.as_bytes());
@@ -642,6 +623,45 @@ fn codex_reconnect_requires_a_read_token_and_preserves_known_run_ids() {
                 assert_eq!(value["remote"]["run_id"], "421");
                 let action = value["next_action"].as_str().unwrap();
                 assert!(action.contains("GH_OFFLOAD_GITHUB_TOKEN") && !action.contains("unset"));
+            }
+        },
+    );
+}
+
+#[test]
+fn historical_claim_still_reconnects_on_the_original_host_without_enrollment() {
+    let request = format!("req_{ID}");
+    loopback_with_post(
+        POST,
+        || true,
+        |_, path, _, _| match path {
+            RUN_URL => ApiReply::json(workflow_run(&request, 421, "in_progress")),
+            _ => panic!("unexpected request {path}"),
+        },
+        |endpoint| {
+            fs::create_dir(&endpoint.journal).unwrap();
+            fs::set_permissions(&endpoint.journal, fs::Permissions::from_mode(0o700)).unwrap();
+            for (suffix, value) in [
+                (
+                    "claim",
+                    json!({
+                        "provider":"codex","repo":"other/project","ref":SOURCE_SHA,"via":REPO,
+                        "via_id":11,"job_id":request,"prompt_sha256":"a".repeat(64)
+                    }),
+                ),
+                ("run", json!(421)),
+            ] {
+                let path = endpoint.journal.join(format!("{ID}.{suffix}"));
+                fs::write(&path, value.to_string()).unwrap();
+                fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            for _ in 0..2 {
+                let response = cli(endpoint, None, &["status", &request, "--json"], 0);
+                let result: Value = serde_json::from_str(&response).unwrap();
+                assert_eq!(
+                    result["remote"]["url"],
+                    "https://github.com/example/checks/actions/runs/421"
+                );
             }
         },
     );

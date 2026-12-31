@@ -8,7 +8,7 @@
 # Interim tool until the Rust gh-offload CLI takes this over.
 set -euo pipefail
 
-DISPATCH_REPO=${GH_OFFLOAD_REPO:-TogetherWeOwn/gh-offload}
+DISPATCH_REPO=${GH_OFFLOAD_REPO:-}
 WORKFLOW=codex-agent.yml
 POLL_SECONDS=${GH_OFFLOAD_POLL_SECONDS:-10}
 
@@ -20,7 +20,7 @@ Usage:
   gh-offload-codex wait JOB_ID [options]   wait for a started task and fetch it
 
 Options:
-  -r, --repo OWNER/NAME   public repository to work in (default: TogetherWeOwn/gh-offload)
+  -r, --repo OWNER/NAME   project for a new job, or original workflow host for wait
       --ref REF           branch, tag or commit (default: the repository's default branch)
   -m, --model MODEL       Codex model (default: Codex's default)
   -e, --effort LEVEL      reasoning effort: low, medium, high, xhigh, max, ultra or persistent
@@ -33,7 +33,8 @@ Options:
   -h, --help              show this help
 
 The prompt, the repository and the results are public: they appear in the
-public Actions run of the dispatch repository.
+public Actions run of the target repository. Use wait JOB_ID --repo OWNER/NAME
+with the original workflow host. Older jobs default to TogetherWeOwn/gh-offload.
 
 Exit status: Codex's own exit code; 2 for usage errors; 3 when the run ended
 without a result (cancelled, timed out, or setup failed).
@@ -43,7 +44,7 @@ EOF
 die() { printf 'gh-offload-codex: %s\n' "$1" >&2; exit "${2:-1}"; }
 note() { printf '%s\n' "$*" >&2; }
 
-target_repo=TogetherWeOwn/gh-offload
+target_repo=""
 ref="" model="" effort="" timeout=60 out="" apply=0 detach=0 json=0 job_id="" prompt=""
 mode="start"
 if [[ "${1:-}" == wait ]]; then
@@ -73,6 +74,20 @@ while (($#)); do
 	esac
 done
 
+if [[ $mode == start ]]; then
+	[[ -n "$target_repo" ]] || die "new jobs require --repo OWNER/NAME" 2
+	shopt -s nocasematch
+	if [[ -n "$DISPATCH_REPO" && "$DISPATCH_REPO" != "$target_repo" ]]; then
+		die "GH_OFFLOAD_REPO must match --repo for new Codex jobs" 2
+	fi
+	shopt -u nocasematch
+	DISPATCH_REPO=$target_repo
+else
+	DISPATCH_REPO=${target_repo:-${DISPATCH_REPO:-TogetherWeOwn/gh-offload}}
+fi
+[[ "$DISPATCH_REPO" =~ ^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$ && "${DISPATCH_REPO#*/}" != . && "${DISPATCH_REPO#*/}" != .. ]] ||
+	die "--repo must look like owner/name" 2
+
 command -v gh > /dev/null || die "the GitHub CLI (gh) is required"
 # A stale GH_TOKEN in the environment hides a working stored gh login. Fall
 # back to the stored login only when GitHub rejects the variable's token.
@@ -83,12 +98,25 @@ if [[ -n "${GH_TOKEN:-}" ]] && ! gh api rate_limit > /dev/null 2>&1; then
 	fi
 fi
 command -v jq > /dev/null || die "jq is required"
-[[ "$target_repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "--repo must look like owner/name" 2
 if ! [[ "$timeout" =~ ^[0-9]+$ ]] || ((timeout < 5 || timeout > 300)); then
 	die "--timeout must be 5 to 300 minutes" 2
 fi
 
 if [[ $mode == start ]]; then
+	project=$(gh api "repos/$target_repo") || die "Cannot verify the target repository"
+	branch=$(jq -er --arg repo "$target_repo" '
+		select(.private == false and .visibility == "public" and
+			(.full_name | ascii_downcase) == ($repo | ascii_downcase))
+		| .default_branch | strings | select(length > 0)' <<< "$project") ||
+		die "Codex requires a verified public project"
+	id=$(jq -er '.id | numbers | select(. > 0)' <<< "$project") || die "Missing repository ID"
+	configured=$(gh api "repos/$target_repo/actions/variables/GH_OFFLOAD_CODEX_REPO_ID" --jq .value) ||
+		die "Missing target Codex setup or access"
+	[[ "$id" == "$configured" ]] || die "Codex setup belongs to a different repository"
+	script=$(realpath "${BASH_SOURCE[0]}")
+	expected=$(dirname "$script")/../.github/workflows/$WORKFLOW
+	gh api -H 'Accept: application/vnd.github.raw+json' "repos/$target_repo/contents/.github/workflows/$WORKFLOW" |
+		cmp -s - "$expected" || die "Missing or incompatible Codex workflow on target"
 	if [[ ${#words[@]} -eq 1 && ${words[0]} == "-" ]]; then
 		prompt=$(cat)
 	else
@@ -97,7 +125,7 @@ if [[ $mode == start ]]; then
 	[[ -n "${prompt//[[:space:]]/}" ]] || die "give a prompt (see --help)" 2
 	# Bash randomness only: some systems shadow od or xxd with other programs.
 	job_id=$(printf 'codex-%s-%04x%04x%04x' "$(date -u +%Y%m%dT%H%M%SZ)" "$RANDOM" "$RANDOM" "$$")
-	gh workflow run "$WORKFLOW" --repo "$DISPATCH_REPO" --ref main \
+	gh workflow run "$WORKFLOW" --repo "$DISPATCH_REPO" --ref "$branch" \
 		-f job_id="$job_id" -f prompt="$prompt" -f repo="$target_repo" \
 		-f ref="$ref" -f model="$model" -f effort="$effort" -f timeout_minutes="$timeout" > /dev/null ||
 		die "GitHub refused the dispatch"
@@ -115,7 +143,7 @@ for _ in $(seq 1 60); do
 	[[ -n "$run_id" ]] && break
 	sleep 3
 done
-[[ -n "$run_id" ]] || die "could not find the run for $job_id; check again with: gh-offload-codex wait $job_id" 3
+[[ -n "$run_id" ]] || die "could not find the run for $job_id; check again with: gh-offload-codex wait $job_id --repo $DISPATCH_REPO" 3
 url="https://github.com/$DISPATCH_REPO/actions/runs/$run_id"
 note "Run: $url"
 

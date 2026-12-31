@@ -147,7 +147,9 @@ fn serve(
         "GET" => {
             assert!(path != post && path != CANCEL);
             assert_eq!(headers["cache-control"], "no-cache");
-            let accept = if path.contains("/git/blobs/") {
+            let accept = if path.contains("/git/blobs/")
+                || path.ends_with("/contents/.github/workflows/codex-agent.yml")
+            {
                 "application/vnd.github.raw+json"
             } else if path.contains("/commits/") && !path.contains("/git/") {
                 "application/vnd.github.sha"

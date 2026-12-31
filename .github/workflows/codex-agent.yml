@@ -16,6 +16,7 @@ run-name: codex ${{ inputs.job_id }}
 #   3. Codex points at the local Switcher, exactly as `switcher setup codex`
 #      configures it. There is no auth.json on the runner.
 #
+# Set GH_OFFLOAD_CODEX_REPO_ID to this repository’s numeric ID after setup.
 # Start it with scripts/gh-offload-codex. Workflow inputs are public on a
 # public repository, so the prompt, the job id and the results are public.
 # Secrets of the codex-live environment:
@@ -34,9 +35,8 @@ on:
         required: true
         type: string
       repo:
-        description: Public repository to work in, as owner/name
-        required: false
-        default: TogetherWeOwn/gh-offload
+        description: This public repository, as owner/name
+        required: true
         type: string
       ref:
         description: Branch, tag or commit to check out (default branch when empty)
@@ -74,7 +74,11 @@ env:
 jobs:
   codex:
     name: Codex task through the server's Switcher
-    if: github.repository == 'TogetherWeOwn/gh-offload'
+    if: >-
+      github.repository == inputs.repo &&
+      github.repository_id == vars.GH_OFFLOAD_CODEX_REPO_ID &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      github.event.repository.private == false
     runs-on: ubuntu-24.04
     environment: codex-live
     timeout-minutes: ${{ fromJSON(inputs.timeout_minutes) }}
@@ -95,6 +99,7 @@ jobs:
           fail() { echo "::error::$1"; exit 1; }
           [[ "$JOB_ID" =~ ^[A-Za-z0-9._-]{8,80}$ ]] || fail "job_id must be 8 to 80 letters, digits, dots, dashes or underscores."
           [[ "$TARGET_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "repo must look like owner/name."
+          [[ "${TARGET_REPO,,}" == "${GITHUB_REPOSITORY,,}" ]] || fail "Codex must run in the target repository."
           [[ -z "$TARGET_REF" || "$TARGET_REF" =~ ^[A-Za-z0-9._/@-]{1,200}$ ]] || fail "ref has characters a Git ref cannot use here."
           [[ -z "$MODEL" || "$MODEL" =~ ^[A-Za-z0-9._:-]{1,80}$ ]] || fail "model has unexpected characters."
           [[ -z "$EFFORT" || "$EFFORT" =~ ^(low|medium|high|xhigh|max|ultra|persistent)$ ]] || fail "effort must be low, medium, high, xhigh, max, ultra or persistent."
@@ -110,7 +115,6 @@ jobs:
       - name: Check out the target repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: ${{ inputs.repo }}
           ref: ${{ inputs.ref }}
           path: work
           persist-credentials: false

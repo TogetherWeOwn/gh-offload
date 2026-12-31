@@ -78,6 +78,8 @@ pub(crate) enum Error {
     InvalidAgentTimeout,
     InvalidAgentEffort,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    AgentRepositoryMismatch,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     AgentPreflight,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     AgentInputsTooLarge,
@@ -209,8 +211,12 @@ impl Error {
                 "Supply a whole number of minutes from 5 to 300 for Codex."
             }
             #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::AgentRepositoryMismatch => {
+                "Codex must run in the target repository. Remove the conflicting --via or GH_OFFLOAD_AGENT_REPO setting."
+            }
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Self::AgentPreflight => {
-                "Codex requires verified public target and dispatch repositories."
+                "Codex needs a public target with its own reviewed workflow and setup."
             }
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             Self::AgentInputsTooLarge => {
@@ -277,7 +283,7 @@ impl Error {
             }
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             Self::AgentPreflight => {
-                "Check repository visibility and GH_OFFLOAD_GITHUB_TOKEN access to the workflow."
+                "Check the target repository, codex-agent.yml, GH_OFFLOAD_CODEX_REPO_ID and token access. Do not retry on a different host."
             }
             Self::AgentOfflinePreview => Self::AgentOffline.message(),
             Self::AgentUnavailable => {

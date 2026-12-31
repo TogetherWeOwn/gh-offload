@@ -27,7 +27,6 @@ const MAX_INPUT_BYTES: usize = 65_535;
 
 pub(crate) struct Request {
     pub(crate) repo: Repository,
-    pub(crate) via: Repository,
     pub(crate) reference: String,
     pub(crate) model: String,
     pub(crate) effort: String,
@@ -124,19 +123,13 @@ fn prepare(
 ) -> Result<(Saved, Http, serde_json::Value), (Error, Option<ReadIssue>)> {
     let preflight = |reason| (Error::AgentPreflight, Some(reason));
     let http = Http::authenticated().map_err(preflight)?;
-    let via = Client::read_with(&http, |mut client| {
-        let target = client.project(&request.repo)?.metadata;
-        if target.visibility != Visibility::Public {
+    let target = Client::read_with(&http, |mut client| {
+        let project = client.project(&request.repo)?;
+        if project.metadata.visibility != Visibility::Public {
             return Err(ReadIssue::AgentTargetNotPublic);
         }
-        if request.via.matches(&target.name) {
-            return Ok(target);
-        }
-        let via = client.project(&request.via)?.metadata;
-        if via.visibility != Visibility::Public {
-            return Err(ReadIssue::AgentTargetNotPublic);
-        }
-        Ok(via)
+        client.verify_codex_workflow(&project)?;
+        Ok(project.metadata)
     })
     .map_err(preflight)?;
 
@@ -163,13 +156,13 @@ fn prepare(
         provider: "codex".into(),
         repo: request.repo.as_str().to_owned(),
         reference: request.reference,
-        via: via.name,
-        via_id: via.id.nonzero(),
+        via: target.name,
+        via_id: target.id.nonzero(),
         job_id: format!("req_{id}"),
         prompt_sha256: sha256_hex(&Sha256::digest(prompt.as_bytes())),
     };
     let body = json!({
-        "ref": via.default_branch,
+        "ref": target.default_branch,
         "inputs": {
             "job_id": claim.job_id, "prompt": prompt, "repo": claim.repo,
             "ref": claim.reference, "model": request.model, "effort": request.effort,

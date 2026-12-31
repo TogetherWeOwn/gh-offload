@@ -946,6 +946,7 @@ fn explicit_agent_repo_overrides_the_environment() {
     for (flags, code) in [
         (&[][..], "source_decision_required"),
         (&["--via", REPO], "agent_preflight"),
+        (&["--via", "another/project"], "agent_repository_mismatch"),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_gh-offload"))
             .env_clear()
@@ -965,4 +966,26 @@ fn explicit_agent_repo_overrides_the_environment() {
             .unwrap();
         assert_eq!(record(&output, 2)["error"]["code"], code);
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn cross_project_agent_environment_is_refused_before_github_access() {
+    let output = Command::new(env!("CARGO_BIN_EXE_gh-offload"))
+        .env_clear()
+        .env("GH_OFFLOAD_AGENT_REPO", "another/project")
+        .args([
+            "agent",
+            "--provider",
+            "codex",
+            "--repo",
+            REPO,
+            "--json",
+            "--public",
+            "--prompt-stdin",
+        ])
+        .output()
+        .unwrap();
+    let value = record(&output, 2);
+    assert_eq!(value["error"]["code"], "agent_repository_mismatch");
 }
