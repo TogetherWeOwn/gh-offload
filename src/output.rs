@@ -74,6 +74,8 @@ pub(crate) enum Error {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     AgentPreflight,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    AgentInputsTooLarge,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     AgentRunPending,
     InvalidRequestId,
     InvalidWaitTimeout,
@@ -191,6 +193,10 @@ impl Error {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             Self::AgentPreflight => {
                 "Codex requires verified public target and dispatch repositories."
+            }
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::AgentInputsTooLarge => {
+                "The encoded workflow inputs exceed 65,535 bytes. Shorten the prompt or other inputs."
             }
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             Self::AgentRunPending => {
@@ -905,6 +911,24 @@ impl Record {
         record.remote = remote;
         record.next_action = Some(format!("gh-offload wait req_{id}").into());
         record
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn codex_reconnect(mut self) -> Self {
+        if matches!(
+            self.error.as_ref().and_then(|error| error.reason),
+            Some(
+                ReadIssue::AuthenticationRequired
+                    | ReadIssue::Forbidden
+                    | ReadIssue::InvalidCredential
+                    | ReadIssue::MissingOrInaccessible
+            )
+        ) {
+            self.next_action = Some(
+                "Check the dispatch repository and set GH_OFFLOAD_GITHUB_TOKEN to an approved token with Actions read access. Retry with the same request ID.".into(),
+            );
+        }
+        self
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

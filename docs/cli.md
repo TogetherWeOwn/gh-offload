@@ -31,7 +31,7 @@ gh-offload agent --provider codex --repo OWNER/NAME --public --ref topic/fix \
   --model gpt-6.2-sol --effort max --timeout 30 --detach --prompt-stdin < prompt.txt
 ```
 
-Choose one prompt source. The CLI joins words after `--` with spaces. Use `--prompt-stdin` to preserve line breaks. The prompt must be nonempty UTF-8 and fit within 65,535 bytes.
+Choose one prompt source. The CLI joins words after `--` with spaces. Use `--prompt-stdin` to preserve line breaks. The prompt must be nonempty UTF-8. GitHub [limits the combined workflow inputs](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onworkflow_dispatchinputs) to 65,535 characters. The CLI uses a conservative 65,535-byte limit on the UTF-8 JSON for all inputs, including the job ID, settings and escaped characters. If the inputs are too large, the CLI refuses them before saving a request or dispatching a job.
 
 GitHub checks out the target's default branch unless you select `--sha FULL_SHA` with 40 hexadecimal digits or `--ref REF` with a branch, tag, or commit. Local edits stay on your machine. Set `--model MODEL` and `--effort LEVEL` independently for each task. Supported effort names are `low`, `medium`, `high`, `xhigh`, `max`, `ultra` and `persistent`. The chosen model must support the requested level. Omit either flag to keep its default. Explicitly empty values for `--ref` or `--model` are rejected.
 

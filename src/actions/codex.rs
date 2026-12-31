@@ -23,7 +23,7 @@ use crate::wait::{self, Clock, Interrupt, Timing};
 
 const WORKFLOW: &str = "actions/workflows/codex-agent.yml";
 const LOOKUP_ATTEMPTS: usize = 15;
-const MAX_PROMPT: usize = 65_535;
+const MAX_INPUT_BYTES: usize = 65_535;
 
 pub(crate) struct Request {
     pub(crate) repo: Repository,
@@ -141,18 +141,22 @@ fn prepare(
     .map_err(preflight)?;
 
     let invalid = (Error::AgentPromptRequired, None);
+    let too_large = (Error::AgentInputsTooLarge, None);
     let prompt = match request.prompt {
         Some(text) => text,
         None => {
-            let mut text = String::new();
+            let mut bytes = Vec::new();
             input
-                .take(MAX_PROMPT as u64 + 1)
-                .read_to_string(&mut text)
+                .take(MAX_INPUT_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
                 .map_err(|_| invalid)?;
-            text
+            if bytes.len() > MAX_INPUT_BYTES {
+                return Err(too_large);
+            }
+            String::from_utf8(bytes).map_err(|_| invalid)?
         }
     };
-    if prompt.trim().is_empty() || prompt.contains('\0') || prompt.len() > MAX_PROMPT {
+    if prompt.trim().is_empty() || prompt.contains('\0') {
         return Err(invalid);
     }
     let claim = Claim {
@@ -172,6 +176,9 @@ fn prepare(
             "timeout_minutes": request.minutes.to_string(),
         }
     });
+    if body["inputs"].to_string().len() > MAX_INPUT_BYTES {
+        return Err(too_large);
+    }
     let local = |error| (status::journal_error(error), None);
     let journal = open_journal(&journal::request_path().map_err(local)?).map_err(local)?;
     let bytes = serde_json::to_vec(&claim).expect("serializable Codex claim");
@@ -300,7 +307,7 @@ impl Saved {
                 return Ok(self.error(Error::WaitSignalUnavailable, None));
             };
             let timing = Timing::new(&signal, timeout);
-            let record = self.follow(&action, &timing, update)?;
+            let record = self.follow(&action, &timing, update)?.codex_reconnect();
             Ok(match action {
                 Action::Wait(_) => record.into_wait(),
                 Action::Attached(_) | Action::Fetch(_) => record.into_fetch(),

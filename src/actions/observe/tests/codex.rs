@@ -559,3 +559,72 @@ fn acknowledged_run_survives_initial_visibility_delays_without_resubmission() {
         },
     );
 }
+
+#[test]
+fn codex_checks_the_encoded_inputs_before_creating_a_request() {
+    let empty = json!({
+        "job_id":format!("req_{}", "0".repeat(32)), "repo":"other/project",
+        "ref":SOURCE_SHA,"prompt":"","model":"","effort":"","timeout_minutes":"60"
+    });
+    let available = 65_535 - empty.to_string().len();
+    loopback_with_post(
+        POST,
+        || true,
+        |_, path, count, body| match path {
+            TARGET => ApiReply::json(target()),
+            "/repos/example/checks" => ApiReply::json(repo()),
+            POST => {
+                assert_eq!(count, 1);
+                assert_eq!(body["inputs"].to_string().len(), 65_535);
+                crate::actions::public_run::tests::ack(421)
+            }
+            _ => panic!("unexpected request {path}"),
+        },
+        |endpoint| {
+            for prompt in [
+                "a".repeat(available + 1),
+                "\u{1b}".repeat(45_000),
+                "雪".repeat(22_000),
+            ] {
+                let (code, result) = stdin_dispatch(endpoint, prompt.as_bytes());
+                assert_eq!(code, 2);
+                assert_eq!(result["error"]["code"], "agent_inputs_too_large");
+                assert!(!endpoint.journal.exists());
+            }
+            let (code, result) = stdin_dispatch(endpoint, "a".repeat(available).as_bytes());
+            assert_eq!(code, 0);
+            assert_eq!(result["remote"]["run_id"], "421");
+        },
+    );
+}
+
+#[test]
+fn codex_reconnect_requires_a_read_token_and_preserves_known_run_ids() {
+    loopback_with_post(
+        POST,
+        || true,
+        |_, path, count, _| match path {
+            TARGET => ApiReply::json(target()),
+            "/repos/example/checks" => ApiReply::json(repo()),
+            POST => {
+                assert_eq!(count, 1);
+                crate::actions::public_run::tests::ack(421)
+            }
+            RUN_URL => ApiReply::Http(401, String::new(), vec![]),
+            _ => panic!("unexpected request {path}"),
+        },
+        |endpoint| {
+            let (code, result) = stdin_dispatch(endpoint, PROMPT.as_bytes());
+            assert_eq!(code, 0);
+            let id = result["request_id"].as_str().unwrap();
+            for cmd in ["status", "wait", "fetch"] {
+                let value: Value =
+                    serde_json::from_str(&cli(endpoint, None, &[cmd, id, "--json"], 3)).unwrap();
+                assert_eq!(value["error"]["reason"], "authentication_required");
+                assert_eq!(value["remote"]["run_id"], "421");
+                let action = value["next_action"].as_str().unwrap();
+                assert!(action.contains("GH_OFFLOAD_GITHUB_TOKEN") && !action.contains("unset"));
+            }
+        },
+    );
+}
