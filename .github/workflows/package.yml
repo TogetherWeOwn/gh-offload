@@ -24,3 +24,11 @@ jobs:
       - run: cargo +stable fmt --all -- --check
       - run: cargo +stable test --locked
       - run: cargo +stable clippy --locked --all-targets -- -D warnings
+      - name: Check Antigravity from a clean home
+        if: >-
+          runner.os == 'Linux' && runner.arch == 'X64' && github.event_name == 'pull_request' &&
+          github.repository == 'TogetherWeOwn/gh-offload' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.head_ref == 'agents/antigravity-hosted' && github.base_ref == 'p5/combined-downloads'
+        timeout-minutes: 5
+        run: bash experiments/antigravity/run-pinned.sh
