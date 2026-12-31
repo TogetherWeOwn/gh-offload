@@ -119,7 +119,7 @@ impl ProposalPull {
 }
 
 impl<'a> Client<'a> {
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn with_post(mut self, post: &'a mut Post<'a>) -> Self {
         self.post = Some(post);
         self
