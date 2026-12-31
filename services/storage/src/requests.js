@@ -86,14 +86,35 @@ export async function remove(bucket, prefix, record) {
   return json({ deleted: true });
 }
 
-export async function confirmWrite(bucket, prefix, key) {
+export async function requireIdle(bucket, prefix) {
+  const page = await bucket.list({ prefix: prefix + "writers/", limit: 1 });
+  if (page.objects.length || page.truncated) throw new HttpError(409, "upload_in_progress");
+}
+
+async function checkDeletion(bucket, prefix, key) {
   try {
     await load(bucket, prefix);
   } catch (error) {
     if (error instanceof HttpError && error.status === 404) await bucket.delete(key);
     throw error;
   }
-  return json({ stored: true });
+}
+
+export async function storeWrite(bucket, prefix, record, key, write) {
+  const marker = prefix + "writers/" + crypto.randomUUID();
+  try {
+    await bucket.put(marker, "");
+    const current = await load(bucket, prefix);
+    if (current.etag !== record.etag) throw new HttpError(409, "request_changed");
+    try {
+      await write();
+    } finally {
+      await checkDeletion(bucket, prefix, key);
+    }
+    return json({ stored: true });
+  } finally {
+    await bucket.delete(marker);
+  }
 }
 
 export async function bind(bucket, prefix, record, request) {
@@ -142,10 +163,12 @@ export async function complete(bucket, prefix, record, request) {
   }
   let { meta } = record;
   if (meta.state === "running") {
+    await requireIdle(bucket, prefix);
     meta = await transition(bucket, prefix, record, { state, exit_code });
   }
   if (meta.state !== state || meta.exit_code !== exit_code) {
     throw new HttpError(409, "result_conflict");
   }
+  await requireIdle(bucket, prefix);
   return json({ state });
 }

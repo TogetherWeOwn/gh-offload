@@ -495,26 +495,102 @@ test("the Worker keeps private request and response bodies out of the console an
   assert.deepEqual(calls, []);
 });
 
-test("an upload that finishes after deletion leaves no private object behind", async () => {
-  const { start, env } = fixture();
-  const task = await start();
-  await task.claim();
-  const originalPut = env.STORE.put.bind(env.STORE);
+function pauseWrite(bucket, matches, loseReply = false) {
+  const put = bucket.put.bind(bucket);
   let notify, resume;
   const started = new Promise(resolve => { notify = resolve; });
   const paused = new Promise(resolve => { resume = resolve; });
-  env.STORE.put = async (key, value, options) => {
-    if (key.endsWith("outputs/late")) {
-      notify();
-      await paused;
-    }
-    return originalPut(key, value, options);
+  bucket.put = async (key, body, options) => {
+    if (!matches(key)) return put(key, body, options);
+    notify();
+    await paused;
+    const saved = await put(key, body, options);
+    if (loseReply) throw new Error("reply lost");
+    return saved;
   };
-  const upload = task.put("outputs/late", marker);
-  await started;
-  assert.equal((await task.remove()).status, 200);
-  resume();
-  const response = await upload;
-  assert.equal(env.STORE.files.size, 0);
-  await denied(response, 404);
+  return { started, resume };
+}
+
+test("late uploads leave nothing after deletion, even when storage loses the reply", async () => {
+  for (const loseReply of [false, true]) {
+    const { start, env } = fixture();
+    const task = await start();
+    await task.claim();
+    const pause = pauseWrite(env.STORE, key => key.endsWith("outputs/late"), loseReply);
+    const upload = task.put("outputs/late", marker);
+    await pause.started;
+    assert.equal((await task.remove()).status, 200);
+    pause.resume();
+    const response = await upload;
+    assert.equal(env.STORE.files.size, 0);
+    await denied(response, 404);
+  }
+});
+
+test("completion waits for delayed events and files and never changes after success", async () => {
+  for (const [name, value] of [
+    ["events/1", { stream: "stdout", data: "done" }], ["outputs/final", "ready"],
+  ]) {
+    const { env, start } = fixture();
+    const task = await start();
+    await task.claim();
+    const pause = pauseWrite(env.STORE, key => key.includes("/events/") || key.includes("/outputs/"));
+    const uploading = task.put(name, value);
+    await pause.started;
+    const result = { state: "succeeded", exit_code: 0 };
+    try {
+      await denied(await task.finish(result), 409);
+      const during = await task.get("/events");
+      if (during.ok) assert.equal((await during.json()).complete, false);
+      else await denied(during, 409);
+    } finally {
+      pause.resume();
+    }
+    assert.equal((await uploading).status, 200);
+    assert.equal((await task.finish(result)).status, 200);
+    const saved = await (await task.get()).json();
+    assert.equal(saved.state, "succeeded");
+    assert.equal((await (await task.get("/events")).json()).complete, true);
+    if (name.startsWith("events/")) assert.equal(saved.event_count, 1);
+    else assert.equal(await (await task.get("/outputs/final")).text(), value);
+    await denied(await task.put(name, value), 409);
+    assert.equal((await task.finish(result)).status, 200);
+    assert.deepEqual(await (await task.get()).json(), saved);
+  }
+});
+
+test("an upload starting during completion delays publication of the final result", async () => {
+  const { env, start } = fixture();
+  const task = await start();
+  await task.claim();
+  const finishing = pauseWrite(env.STORE, key => key.endsWith("meta.json"));
+  const result = { state: "failed", exit_code: 1 };
+  const completion = task.finish(result);
+  await finishing.started;
+  const writing = pauseWrite(env.STORE, key => key.includes("/events/"));
+  const uploading = task.put("events/1", { stream: "stderr", data: "last" });
+  await writing.started;
+  finishing.resume();
+  await denied(await completion, 409);
+  await denied(await task.get(), 409);
+  await denied(await task.get("/events"), 409);
+  writing.resume();
+  assert.equal((await uploading).status, 200);
+  assert.equal((await task.finish(result)).status, 200);
+  const page = await (await task.get("/events")).json();
+  assert.equal(page.events[0].data, "last");
+  assert.equal(page.complete, true);
+});
+
+test("a delayed upload must recheck the request after registering", async () => {
+  const { env, start } = fixture();
+  const task = await start();
+  await task.claim();
+  const pause = pauseWrite(env.STORE, key => key.includes("/writers/"));
+  const uploading = task.put("outputs/late", "late");
+  await pause.started;
+  assert.equal((await task.finish({ state: "cancelled" })).status, 200);
+  pause.resume();
+  await denied(await uploading, 409);
+  assert.deepEqual((await (await task.get()).json()).outputs, []);
 });

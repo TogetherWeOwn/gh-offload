@@ -12,22 +12,23 @@ function eventKey(prefix, seq) {
   return prefix + "events/" + String(seq).padStart(16, "0");
 }
 
-export async function writeEvent(bucket, prefix, number, request) {
-  const seq = sequence(number, 1);
+export function eventWriteKey(prefix, number) {
+  return eventKey(prefix, sequence(number, 1));
+}
+
+export async function writeEvent(bucket, key, request) {
   const event = await readJson(request, 256 * 1024);
   if (typeof event.stream !== "string" || !event.stream || !("data" in event)
       || Object.keys(event).length !== 2) {
     throw new HttpError(400, "invalid_event");
   }
 
-  const key = eventKey(prefix, seq);
   const body = JSON.stringify({ stream: event.stream, data: event.data });
   const result = await bucket.put(key, body, { onlyIf: { etagDoesNotMatch: "*" } });
   if (!result) {
     const stored = await bucket.get(key);
     if (!stored || await stored.text() !== body) throw new HttpError(409, "event_conflict");
   }
-  return key;
 }
 
 export async function* objects(bucket, prefix, startAfter) {
