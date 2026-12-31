@@ -9,6 +9,7 @@ Use this mode when Codex itself should work remotely. With `agent --provider cod
 - The prompt, reply, patch, transcript, and diagnostics are public. Keep unpublished findings out of the job.
 - The Rust CLI accepts `--sha` for a full commit ID. Both clients accept `--ref` for a branch, tag, or commit. Otherwise the runner uses the default branch.
 - State the goal, relevant files, and checks to run. Ask Codex to leave edits uncommitted and report test results. The supplied workflow returns a patch and has read-only repository access.
+- The hosted session is noninteractive. A command that needs approval can fail even if the rest of the assignment succeeds. Ask the agent to report skipped steps. Leave disposable build directories outside the checkout for runner disposal. Keep approval controls in place.
 
 ## Start a job with the Rust CLI
 

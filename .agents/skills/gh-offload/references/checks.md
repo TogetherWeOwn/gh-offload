@@ -4,6 +4,8 @@ Replace `OWNER/NAME` and `FULL_SHA` with the target repository and the full 40-d
 
 ## Preview and check setup
 
+Put all CLI flags **before** `--`. Everything after it goes to the remote program. Appending `--dry-run` to an otherwise live command can start a job. Check that the preview reports `previewed` before proceeding. If a run ID is already present, reconnect to that run.
+
 ```sh
 gh-offload run --dry-run --offline --json --repo OWNER/NAME \
   --sha FULL_SHA -- cargo test --locked
