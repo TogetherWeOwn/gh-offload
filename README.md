@@ -2,13 +2,14 @@
 
 Preview a development task against an exact commit on GitHub.com. The standalone Rust CLI reports the source, potential runner charges, who could see a future run, and which prerequisites still need verification.
 
-**P1 read-only preview.** Install from source with stable Rust. Dispatch, setup pull requests, saved templates, and recovery are planned. The P0 live dispatch, recovery, storage, and subscription isolation proofs are pending. Landing this preview requires P0 readiness and owner review.
+**Read-only preview.** Install from source with stable Rust. Guided setup previews the proposed workflow and can find an existing setup pull request. The P0 live dispatch, recovery, storage, and subscription isolation proofs are pending. Landing this preview requires P0 readiness and owner review.
 
 ## Install and preview
 
 ```sh
 cargo install --locked --path .
 gh-offload doctor --offline
+gh-offload init --repo TogetherWeOwn/gh-offload
 gh-offload run --dry-run --repo TogetherWeOwn/gh-offload \
   --sha a400234dcb6b577818ac2bb612d376fb6b25a0b5 -- cargo test --locked
 ```

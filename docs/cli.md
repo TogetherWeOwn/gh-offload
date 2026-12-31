@@ -11,11 +11,22 @@ gh-offload agent --provider codex --offline --repo TogetherWeOwn/gh-offload
 ```
 
 - `doctor` can check the metadata credential alone. Add `--repo OWNER/PROJECT` to check a repository and its expected workflow. Add `--sha FULL_COMMIT` to check a specific commit.
+- `init --repo OWNER/PROJECT` checks the workflow setup for a public GitHub.com project. See [Preview repository setup](#preview-repository-setup).
 - `run --dry-run` requires one GitHub.com `OWNER/PROJECT`, a full 40-character commit SHA, and a nonempty executable after `--`. Quote arguments as needed for your shell. The CLI treats the resulting argument vector literally. It reports the argument count and redacts all elements, including the executable.
 - `--offline` skips network and credential reads. The result marks GitHub metadata unknown. A syntactically valid offline preview can still return exit 0.
 - `--public` records a publication acknowledgement for the proposed request. Public Actions metadata can be seen by anyone. The acknowledgement grants no authority to publish task data.
 - `agent --provider codex|claude-code|antigravity` uses known visibility to explain the applicable refusal. The optional `--prompt-stdin` flag is recognized so callers can inspect the refusal without the CLI consuming their input.
-- `--help` and `--version` describe the local binary. Job operations such as `init`, `status`, and `cancel` return a refusal.
+- `--help` and `--version` describe the local binary. Job operations such as `status` and `cancel` return a refusal.
+
+## Preview repository setup
+
+1. Run `gh-offload init --repo OWNER/PROJECT`. GitHub Actions needs a workflow file to define the job the repository will allow. The command checks the repository and its default branch for `.github/workflows/gh-offload.yml`. Add `--dry-run` for the same read-only check.
+2. To see the exact file when it is missing, use an approved GitHub user token through `GH_OFFLOAD_GITHUB_TOKEN`. The preview identifies the actor the workflow would allow and pins the default branch commit you reviewed. The workflow accepts only checks with public inputs and output. [Read the workflow policy](actions-template.md).
+3. If a setup pull request already exists, follow its review link. The lookup covers the same repository's `gh-offload/setup` branch to the default branch and verifies that the proposed change adds only the setup workflow. If setup is missing, share the proposed file and base commit with a maintainer. Automated creation is disabled. An explicit `--open-pr` returns the existing setup pull request or a refusal.
+
+Private, internal, archived, and fork repositories are outside the setup policy. The command reports unknown data when an access check fails. GitHub may require Administration read access to report repository-wide Actions settings. A repository push role alone leaves the token's setup write permissions unknown. If the file exists but differs from the preview, ask a maintainer to review the drift. An active workflow with matching bytes can report ready while the repository-wide setting is unknown. Dispatch remains disabled.
+
+The `setup` field in `--json` and `--jsonl` contains the repository and base SHA, actor, observed Actions setting, write permission diagnosis, setup state, and submission result. For a missing workflow and verified actor, `setup.state.preview.contents` contains the proposed file bytes as a string.
 
 ## Metadata and prerequisites
 

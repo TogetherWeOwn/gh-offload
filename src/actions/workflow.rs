@@ -194,7 +194,7 @@ impl WorkflowPolicy {
     }
 }
 
-fn valid_branch(branch: &str) -> bool {
+pub(crate) fn valid_branch(branch: &str) -> bool {
     !branch.is_empty()
         && branch.len() <= 200
         && branch != "HEAD"

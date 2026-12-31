@@ -66,11 +66,15 @@ impl Http {
     }
 
     pub(super) fn get(&self, endpoint: Endpoint<'_>) -> Result<Vec<u8>, ReadIssue> {
-        let url = format!("{API}{}", endpoint.path());
+        self.get_path(&endpoint.path(), endpoint.media_type())
+    }
+
+    pub(super) fn get_path(&self, path: &str, media_type: &str) -> Result<Vec<u8>, ReadIssue> {
+        let url = format!("{API}{path}");
         let mut request = self
             .agent
             .get(&url)
-            .header("Accept", endpoint.media_type())
+            .header("Accept", media_type)
             .header("X-GitHub-Api-Version", API_VERSION)
             .header("Cache-Control", "no-cache");
         if let Some(credential) = &self.credential {

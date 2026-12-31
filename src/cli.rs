@@ -1,5 +1,6 @@
 use std::ffi::{OsStr, OsString};
 
+use crate::actions::init;
 use crate::output::{Error, Format};
 use crate::request::{
     Argv, CommitSha, Operation, Provider, Publication, ReadMode, Repository, RepositoryError,
@@ -10,11 +11,13 @@ pub(crate) const HELP: &str = "gh-offload previews GitHub Actions requests.
 
 Usage
   gh-offload doctor [--repo OWNER/PROJECT [--sha FULL_COMMIT]]
+  gh-offload init --repo OWNER/PROJECT [--dry-run | --open-pr]
   gh-offload run --dry-run --repo OWNER/PROJECT --sha FULL_COMMIT [--public] -- PROGRAM [ARG...]
   gh-offload agent --provider PROVIDER --repo OWNER/PROJECT [--sha FULL_COMMIT]
 
 Options
   --offline          Skip GitHub and all credential reads
+  --open-pr          Look for an existing setup PR. Creation is disabled.
   --json             Write one versioned result
   --jsonl            Write one sequenced final result
   --public           Acknowledge potential publication in a future public Actions run
@@ -26,6 +29,7 @@ All other operations require a future release.";
 
 pub(crate) enum Invocation {
     Inspect(Request),
+    Init(init::Request),
     Help,
     Version,
 }
@@ -56,6 +60,7 @@ struct Options {
     provider: Option<Provider>,
     offline: bool,
     dry_run: bool,
+    open_pr: bool,
     public: bool,
     prompt_stdin: bool,
 }
@@ -98,12 +103,13 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
             }
             "--offline" => set_flag(&mut options.offline, inline)?,
             "--dry-run" => set_flag(&mut options.dry_run, inline)?,
+            "--open-pr" => set_flag(&mut options.open_pr, inline)?,
             "--public" => set_flag(&mut options.public, inline)?,
             "--prompt-stdin" => set_flag(&mut options.prompt_stdin, inline)?,
             "--detach" | "--snapshot" | "--from-checkpoint" => return Err(Error::Unavailable),
-            "doctor" | "run" | "agent" if command.is_none() => command = Some(arg),
-            "init" | "snapshot" | "checkpoint" | "status" | "wait" | "logs" | "fetch"
-            | "cancel" | "recover" | "batch"
+            "doctor" | "init" | "run" | "agent" if command.is_none() => command = Some(arg),
+            "snapshot" | "checkpoint" | "status" | "wait" | "logs" | "fetch" | "cancel"
+            | "recover" | "batch"
                 if command.is_none() =>
             {
                 return Err(Error::Unavailable);
@@ -122,7 +128,14 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
     } else {
         Publication::Protected
     };
-    let operation = match command.as_deref().and_then(OsStr::to_str) {
+    let command = command.as_deref().and_then(OsStr::to_str);
+    if command == Some("init") {
+        return parse_init(options, mode, tail.is_none());
+    }
+    if options.open_pr {
+        return Err(Error::InvalidOption);
+    }
+    let operation = match command {
         Some("doctor")
             if tail.is_none()
                 && !options.dry_run
@@ -156,6 +169,27 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
         _ => return Err(Error::InvalidOption),
     };
     Ok(Invocation::Inspect(Request { mode, operation }))
+}
+
+fn parse_init(options: Options, mode: ReadMode, no_tail: bool) -> Result<Invocation, Error> {
+    if !no_tail
+        || options.sha.is_some()
+        || options.provider.is_some()
+        || options.public
+        || options.prompt_stdin
+        || (options.open_pr && (options.offline || options.dry_run))
+    {
+        return Err(Error::InvalidOption);
+    }
+    Ok(Invocation::Init(init::Request {
+        repo: options.repo.ok_or(Error::SourceDecisionRequired)?,
+        mode,
+        intent: if options.open_pr {
+            init::Intent::OpenPullRequest
+        } else {
+            init::Intent::Preview
+        },
+    }))
 }
 
 fn inline_or_next(

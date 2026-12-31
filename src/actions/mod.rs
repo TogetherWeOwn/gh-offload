@@ -1,5 +1,6 @@
 //! Render an inactive GitHub Actions workflow and encode its public dispatch request.
 
+pub(crate) mod init;
 mod workflow;
 
 pub use workflow::{

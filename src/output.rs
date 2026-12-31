@@ -2,6 +2,7 @@ use std::io::{self, Write};
 
 use serde::Serialize;
 
+use crate::actions::init;
 use crate::cli::HELP;
 use crate::github::{
     Authentication, CommitLookup, Metadata, Observation, ReadIssue, RepositoryMetadata, Workflow,
@@ -56,7 +57,7 @@ impl Error {
             }
             Self::ProviderRequired => "Select --provider codex, claude-code, or antigravity.",
             Self::Unavailable => {
-                "This release supports doctor and run --dry-run. Dispatch and other job operations are unavailable."
+                "This release supports doctor, init, and run --dry-run. Dispatch and other job operations are unavailable."
             }
             Self::InvalidCredential => {
                 "GH_OFFLOAD_GITHUB_TOKEN is set to an invalid bearer token value."
@@ -131,6 +132,8 @@ pub(crate) struct Record {
     workflow: Option<Observation<Workflow>>,
     plan: Option<Plan>,
     message: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    setup: Option<init::Report>,
 }
 
 impl Record {
@@ -154,6 +157,7 @@ impl Record {
             workflow: None,
             plan: None,
             message: None,
+            setup: None,
         }
     }
 
@@ -199,6 +203,23 @@ impl Record {
             _ => None,
         };
         result.with_error(error, reason)
+    }
+
+    pub(crate) fn setup(report: init::Report) -> Self {
+        let outcome = match &report.state {
+            _ if report.refused() => Outcome::Refused,
+            init::State::Unsupported { .. } => Outcome::Refused,
+            init::State::Unknown {
+                reason: ReadIssue::Offline,
+            } => Outcome::Diagnosed,
+            init::State::Unknown { .. } => Outcome::Unknown,
+            _ => Outcome::Previewed,
+        };
+        let mut record = Self::new("init", outcome);
+        record.repo_id.clone_from(&report.repository_id);
+        record.next_action = Some(report.next_action());
+        record.setup = Some(report);
+        record
     }
 
     pub(crate) fn error(error: Error) -> Self {
@@ -272,6 +293,9 @@ pub(crate) fn write(out: &mut impl Write, format: Format, record: &Record) -> io
 }
 
 fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
+    if let Some(setup) = &record.setup {
+        return setup.terminal(out);
+    }
     if let Some(message) = record.message {
         return writeln!(out, "{message}");
     }

@@ -240,7 +240,6 @@ fn doctor_and_unavailable_operations_have_distinct_outcomes() {
     let value = record(&invoke(&["doctor", "--offline", "--json"]), 0);
     assert_eq!(value["outcome"], "diagnosed");
     for command in [
-        "init",
         "status",
         "wait",
         "logs",
@@ -263,6 +262,45 @@ fn doctor_and_unavailable_operations_have_distinct_outcomes() {
             .unwrap()
             .contains("deliberately invalid")
     );
+}
+
+#[test]
+fn init_offline_is_read_only_and_supports_both_structured_formats() {
+    let plain = record(&invoke(&["init", "--repo", REPO, "--offline", "--json"]), 0);
+    let preview = record(
+        &invoke(&["init", "--repo", REPO, "--dry-run", "--offline", "--jsonl"]),
+        0,
+    );
+    assert_eq!(plain["phase"], "init");
+    assert_eq!(plain["setup"]["repository"], REPO);
+    assert_eq!(plain["setup"]["state"]["reason"], "offline");
+    assert_eq!(plain["setup"]["submission"], "not_requested");
+    assert_eq!(plain["setup"], preview["setup"]);
+    assert_eq!(preview["sequence"], 1);
+    assert_eq!(preview["event"], "result");
+
+    let terminal = invoke(&["init", "--repo", REPO, "--offline"]);
+    assert!(terminal.status.success());
+    let terminal = String::from_utf8(terminal.stdout).unwrap();
+    assert!(terminal.contains("GitHub Actions setup for Example/Fixture"));
+    assert!(terminal.contains("Run init online to check GitHub metadata."));
+}
+
+#[test]
+fn init_rejects_an_ambiguous_request_before_reading_credentials() {
+    for flags in [
+        vec!["--dry-run", "--open-pr"],
+        vec!["--offline", "--open-pr"],
+        vec!["--sha", SHA],
+        vec!["--public"],
+        vec!["--", "program"],
+    ] {
+        let mut args = vec!["init", "--repo", REPO, "--json"];
+        args.extend(flags);
+        assert_eq!(record(&invoke(&args), 2)["error"]["code"], "invalid_option");
+    }
+    let missing_repo = record(&invoke(&["init", "--open-pr", "--json"]), 2);
+    assert_eq!(missing_repo["error"]["code"], "source_decision_required");
 }
 
 #[cfg(unix)]
