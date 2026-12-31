@@ -115,12 +115,48 @@ impl Shared {
 }
 
 impl Monitor {
+    fn reserved(&self, time: u64) -> bool {
+        self.quota().is_some_and(|q| q.preserve_dispatches(time))
+            || self
+                .shared
+                .as_ref()
+                .and_then(|shared| {
+                    shared
+                        .load::<Option<super::Quota>>("quota.json")
+                        .ok()
+                        .flatten()
+                })
+                .is_some_and(|q| q.preserve_dispatches(time))
+    }
+
+    // Only the periodic read and its retries use the reserve. Once GitHub
+    // returns a run, collection and its retries are explicit verification.
+    pub(crate) fn before_run_read(
+        &self,
+        repo: NonZeroU64,
+        run: Option<NonZeroU64>,
+        timing: &Timing<'_, impl Clock>,
+    ) -> Result<(), ReadIssue> {
+        if self.periodic.get()
+            && let Some(run) = run
+            && self.reserved(now())
+        {
+            self.wait_for_hint(repo, run, timing)?;
+        }
+        self.check(1)
+    }
+
+    pub(crate) fn run_observed(&self) {
+        self.periodic.set(false);
+    }
+
     pub(crate) fn wait_for_hint(
         &self,
         repo: NonZeroU64,
         run: NonZeroU64,
         timing: &Timing<'_, impl Clock>,
     ) -> Result<(), ReadIssue> {
+        self.periodic.set(false);
         let Some(shared) = self
             .shared
             .as_ref()
@@ -158,13 +194,9 @@ impl Monitor {
                 120
             };
             if started.saturating_sub(timing.remaining()?) >= Duration::from_secs(fallback)
-                && !self.quota().is_some_and(|q| q.preserve_dispatches(time))
-                && !shared
-                    .load::<Option<super::Quota>>("quota.json")
-                    .ok()
-                    .flatten()
-                    .is_some_and(|q| q.preserve_dispatches(time))
+                && !self.reserved(time)
             {
+                self.periodic.set(true);
                 return Ok(());
             }
         }

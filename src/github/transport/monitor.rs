@@ -22,6 +22,7 @@ pub(crate) struct Monitor {
     pub(super) active: bool,
     last_hint: Cell<u64>,
     follow_up: Cell<bool>,
+    periodic: Cell<bool>,
     secondary_limits: Cell<u8>,
     shared: Option<Shared>,
     quota: Cell<Option<Quota>>,
@@ -138,7 +139,7 @@ impl Monitor {
                 // Zero remaining already has a bounded cooldown, even without
                 // a reset header. Do not turn that into a permanent veto.
                 || (q.remaining.is_some_and(|left| left > 0 && left < cost)
-                    && q.reset_at.is_none_or(|reset| reset > time))
+                    && q.reset_at.or(q.retry_at).is_none_or(|reset| reset > time))
         }) {
             return Err(ReadIssue::RateLimited);
         }

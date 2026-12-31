@@ -413,7 +413,7 @@ impl Saved {
         loop {
             let observed = http
                 .monitor
-                .check(1)
+                .before_run_read(self.claim.via_id, binding, timing)
                 .and_then(|_| self.read(http, binding, timing));
             let observed = match observed {
                 Err(ReadIssue::RateLimited) if waiting => {
@@ -472,6 +472,7 @@ impl Saved {
                     });
                 }
             };
+            http.monitor.run_observed();
             if binding.is_none() {
                 if let Err(error) = self.bind(run) {
                     return Ok(self.error(status::journal_error(error), None));

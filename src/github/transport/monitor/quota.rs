@@ -51,7 +51,7 @@ impl Quota {
         };
         // A missing header says nothing about the remaining budget. Combine
         // live observations field by field, keeping counts out of expired windows.
-        let current = |q: Self| q.reset_at.is_none_or(|at| at > now);
+        let current = |q: Self| q.reset_at.or(q.retry_at).is_none_or(|at| at > now);
         let mut merged = match (current(self), current(prior)) {
             (false, true) => prior,
             (true, true) => {
@@ -60,13 +60,20 @@ impl Quota {
                     (Some(a), Some(b)) if b < a => prior,
                     _ => self,
                 };
-                live.reset_at = live.reset_at.or(self.reset_at).or(prior.reset_at);
+                // A resetless throttle expires at its own retry time. Borrowing
+                // another sample's reset could extend a short delay by an hour.
+                if live.retry_at.is_none() {
+                    live.reset_at = live.reset_at.or(self.reset_at).or(prior.reset_at);
+                }
                 live.limit = live.limit.or(self.limit).or(prior.limit);
                 live.resource = live.resource.or(self.resource).or(prior.resource);
                 live
             }
             _ => self,
         };
+        if !current(merged) {
+            merged.remaining = None;
+        }
         merged.retry_at = prior.retry_at.max(self.retry_at).filter(|at| *at > now);
         merged
     }

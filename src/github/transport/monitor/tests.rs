@@ -411,3 +411,105 @@ fn incomplete_quota_observations_keep_the_lowest_live_count_in_both_orders() {
         }
     }
 }
+
+#[test]
+fn resetless_exhaustion_expires_without_inheriting_a_later_reset() {
+    let exhausted = Quota {
+        remaining: Some(0),
+        retry_at: Some(101),
+        ..Default::default()
+    };
+    let healthy = Quota {
+        remaining: Some(4999),
+        reset_at: Some(3700),
+        ..Default::default()
+    };
+    let low = Quota {
+        remaining: Some(2),
+        ..Default::default()
+    };
+    for active in [
+        exhausted,
+        exhausted.merge(Some(healthy), 100),
+        healthy.merge(Some(exhausted), 100),
+    ] {
+        assert_eq!(active.delay(100, true), 1);
+        for fresh in [healthy, low] {
+            for combined in [
+                active.merge(Some(fresh), 101),
+                fresh.merge(Some(active), 101),
+            ] {
+                assert_eq!(combined.remaining, fresh.remaining);
+                assert_eq!(combined.reset_at, fresh.reset_at);
+                assert_eq!(combined.retry_at, None);
+            }
+        }
+        assert_eq!(
+            active
+                .merge(Some(active), 101)
+                .merge(Some(healthy), 102)
+                .remaining,
+            Some(4999)
+        );
+    }
+}
+
+#[test]
+fn periodic_retry_rechecks_the_reserve_but_verification_can_continue() {
+    use std::num::NonZeroU64;
+    let repo = NonZeroU64::new(11).unwrap();
+    let run = NonZeroU64::new(421).unwrap();
+    for (left, confirmed) in [(64, false), (65, false), (64, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = fixture(dir.path());
+        shared
+            .save(
+                "feed.json",
+                &json!({
+                    "events":[],"refresh_at":now()+60,"unavailable":false
+                }),
+            )
+            .unwrap();
+        let monitor = Monitor {
+            active: true,
+            shared: Some(shared),
+            ..Monitor::default()
+        };
+        let start = Instant::now();
+        let clock = Timer {
+            instant: Cell::new(start),
+            interrupt_after: None,
+        };
+        let timing = Timing::new(&clock, Duration::from_secs(330));
+        monitor.wait_for_hint(repo, run, &timing).unwrap();
+        assert_eq!(clock.now() - start, Duration::from_secs(240));
+        if confirmed {
+            monitor.run_observed();
+        }
+        monitor.quota.set(Some(Quota {
+            remaining: Some(left),
+            reset_at: Some(now() + 600),
+            retry_at: Some(now() - 1),
+            ..Default::default()
+        }));
+        let result = monitor.before_run_read(repo, Some(run), &timing);
+        if left == 64 && !confirmed {
+            assert_eq!(result, Err(ReadIssue::WaitTimedOut));
+        } else {
+            assert_eq!(result, Ok(()));
+        }
+    }
+}
+
+#[test]
+fn resetless_preflight_rechecks_after_a_secondary_cooldown() {
+    let monitor = Monitor::default();
+    for left in [0, 2] {
+        monitor.quota.set(Some(Quota {
+            remaining: Some(left),
+            retry_at: Some(now() - 1),
+            ..Default::default()
+        }));
+        assert_eq!(monitor.check(4), Ok(()));
+    }
+}
