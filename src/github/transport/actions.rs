@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use ureq::http::HeaderMap;
 
 use super::{API, Credential, Http, JSON, ReadIssue, read_body};
@@ -41,42 +39,7 @@ pub(super) fn next_page(
     current: u32,
     link_page: impl Fn(&str) -> Option<u32>,
 ) -> Result<Option<u32>, ReadIssue> {
-    let mut relations = HashSet::new();
-    let mut next = None;
-    for header in headers.get_all("link") {
-        for link in header
-            .to_str()
-            .map_err(|_| ReadIssue::InvalidPagination)?
-            .split(',')
-        {
-            let (target, relation) = link
-                .trim()
-                .strip_prefix('<')
-                .and_then(|link| link.split_once('>'))
-                .ok_or(ReadIssue::InvalidPagination)?;
-            let relation = relation
-                .trim()
-                .strip_prefix(';')
-                .and_then(|value| value.trim().strip_prefix("rel=\""))
-                .and_then(|value| value.strip_suffix('"'))
-                .ok_or(ReadIssue::InvalidPagination)?;
-            let page = link_page(target).ok_or(ReadIssue::InvalidPagination)?;
-            let valid = match relation {
-                "first" => page == 1,
-                "prev" => page.checked_add(1) == Some(current),
-                "last" => page >= current,
-                "next" => {
-                    next = Some(page);
-                    current.checked_add(1) == Some(page)
-                }
-                _ => false,
-            };
-            if !valid || !relations.insert(relation) {
-                return Err(ReadIssue::InvalidPagination);
-            }
-        }
-    }
-    Ok(next)
+    Ok(super::page_links(headers, current, link_page)?.next)
 }
 
 fn link_page(target: &str, query: &RunQuery) -> Option<u32> {
