@@ -50,7 +50,7 @@ impl Store {
 
         let aliases = self.create_dir(&scope_dir(&alias.scope))?;
         let file = stage(&aliases, digest.0.as_bytes())?;
-        file.persist(aliases.join(alias_filename(&alias.name)))
+        publish_alias(file, &aliases.join(alias_filename(&alias.name)))
             .map_err(|_| Error::SnapshotStoreUnavailable)?;
         sync_dir(&aliases)?;
         Ok(Selection {
@@ -207,6 +207,24 @@ fn stage(dir: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile, Error> {
     file.write_all(bytes).map_err(store_error)?;
     file.as_file().sync_all().map_err(store_error)?;
     Ok(file)
+}
+
+#[cfg(unix)]
+fn publish_alias(file: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
+    file.persist(path)?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn publish_alias(file: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
+    // Close the staged handle and clear FILE_ATTRIBUTE_TEMPORARY before renaming.
+    let staged = file.into_temp_path().keep()?;
+    // Rust's FileRenameInfoEx fallback can replace an alias while a reader holds it open.
+    let result = fs::rename(&staged, path);
+    if result.is_err() {
+        let _ = fs::remove_file(staged);
+    }
+    result
 }
 
 fn read_private(path: &Path, limit: usize) -> Result<Option<Vec<u8>>, Error> {
