@@ -105,7 +105,9 @@ fn fills_capacity_and_reuses_only_the_slot_with_terminal_evidence() {
                 }
                 RUN => {
                     assert!(posts.load(Ordering::Acquire) >= 2);
-                    if count <= 2 {
+                    if count == 1 {
+                        ApiReply::Http(404, String::new(), vec![])
+                    } else if count <= 3 {
                         attempt(ID, 421, "queued", None)
                     } else {
                         assert_eq!(posts.load(Ordering::Acquire), 3);

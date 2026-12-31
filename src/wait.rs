@@ -177,12 +177,25 @@ fn follow(
     record: &mut Record,
     mut progress: impl FnMut(&Record) -> io::Result<()>,
 ) -> io::Result<WaitEnd> {
+    // A dispatch acknowledgement can precede visibility of the run and its jobs.
+    // Retry only those reads, and only before the first verified timeline.
+    let mut visibility_delays = [1, 2, 4].as_slice().iter().copied();
     loop {
         let reply = observer.read(|| timing.remaining().map(Some));
         let mut timeline = match timing.remaining().and(reply) {
             Ok(timeline) => timeline,
+            Err(ReadIssue::MissingOrInaccessible) if !observer.exhausted() => {
+                let Some(seconds) = visibility_delays.next() else {
+                    return Ok(WaitEnd::Read(ReadIssue::MissingOrInaccessible));
+                };
+                if let Err(reason) = timing.pause_for(Duration::from_secs(seconds)) {
+                    return Ok(WaitEnd::Read(reason));
+                }
+                continue;
+            }
             Err(reason) => return Ok(WaitEnd::Read(reason)),
         };
+        visibility_delays = [].iter().copied();
         let terminal = match timeline.terminal() {
             Ok(terminal) => terminal,
             Err(reason) => return Ok(WaitEnd::Read(reason)),
