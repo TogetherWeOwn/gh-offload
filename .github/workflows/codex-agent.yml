@@ -47,6 +47,11 @@ on:
         required: false
         default: ""
         type: string
+      effort:
+        description: Codex reasoning effort (low, medium, high, xhigh; Codex's default when empty)
+        required: false
+        default: ""
+        type: string
       timeout_minutes:
         description: Job time limit in minutes (5 to 300)
         required: false
@@ -84,6 +89,7 @@ jobs:
           TARGET_REPO: ${{ inputs.repo }}
           TARGET_REF: ${{ inputs.ref }}
           MODEL: ${{ inputs.model }}
+          EFFORT: ${{ inputs.effort }}
           TIMEOUT_MINUTES: ${{ inputs.timeout_minutes }}
           # The job's read-only token, only to check that the target is public.
           GH_READ_TOKEN: ${{ github.token }}
@@ -94,6 +100,7 @@ jobs:
           [[ "$TARGET_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "repo must look like owner/name."
           [[ -z "$TARGET_REF" || "$TARGET_REF" =~ ^[A-Za-z0-9._/@-]{1,200}$ ]] || fail "ref has characters a Git ref cannot use here."
           [[ -z "$MODEL" || "$MODEL" =~ ^[A-Za-z0-9._:-]{1,80}$ ]] || fail "model has unexpected characters."
+          [[ -z "$EFFORT" || "$EFFORT" =~ ^(low|medium|high|xhigh)$ ]] || fail "effort must be low, medium, high or xhigh."
           if ! [[ "$TIMEOUT_MINUTES" =~ ^[0-9]+$ ]] || (( TIMEOUT_MINUTES < 5 || TIMEOUT_MINUTES > 300 )); then
             fail "timeout_minutes must be a whole number from 5 to 300."
           fi
@@ -198,6 +205,7 @@ jobs:
           TARGET_REPO: ${{ inputs.repo }}
           PROMPT: ${{ inputs.prompt }}
           MODEL: ${{ inputs.model }}
+          EFFORT: ${{ inputs.effort }}
         run: |
           set -uo pipefail
           home="$RUNNER_TEMP/codex-home"
@@ -216,6 +224,7 @@ jobs:
           args=(exec --ephemeral --skip-git-repo-check --sandbox danger-full-access
                 --output-last-message "$out/reply.md")
           [[ -n "$MODEL" ]] && args+=(--model "$MODEL")
+          [[ -n "$EFFORT" ]] && args+=(-c "model_reasoning_effort=\"$EFFORT\"")
           started=$(date -u +%s)
           CODEX_HOME="$home" "$TOOLS/codex/bin/codex" "${args[@]}" "$PROMPT" \
             > "$out/transcript.txt" 2> "$out/stderr.txt" < /dev/null

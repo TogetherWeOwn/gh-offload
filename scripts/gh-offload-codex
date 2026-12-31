@@ -23,6 +23,7 @@ Options:
   -r, --repo OWNER/NAME   public repository to work in (default: TogetherWeOwn/gh-offload)
       --ref REF           branch, tag or commit (default: the repository's default branch)
   -m, --model MODEL       Codex model (default: Codex's default)
+  -e, --effort LEVEL      reasoning effort: low, medium, high or xhigh (default: Codex's default)
   -t, --timeout MINUTES   job time limit, 5 to 300 (default: 60)
   -o, --out DIR           where to save the result (default: ./gh-offload-results/JOB_ID)
       --apply             apply Codex's changes to the Git checkout in the current directory
@@ -42,7 +43,7 @@ die() { printf 'gh-offload-codex: %s\n' "$1" >&2; exit "${2:-1}"; }
 note() { printf '%s\n' "$*" >&2; }
 
 target_repo=TogetherWeOwn/gh-offload
-ref="" model="" timeout=60 out="" apply=0 detach=0 json=0 job_id="" prompt=""
+ref="" model="" effort="" timeout=60 out="" apply=0 detach=0 json=0 job_id="" prompt=""
 mode="start"
 if [[ "${1:-}" == wait ]]; then
 	mode="wait"
@@ -57,6 +58,7 @@ while (($#)); do
 	-r | --repo) target_repo=${2:?}; shift 2 ;;
 	--ref) ref=${2:?}; shift 2 ;;
 	-m | --model) model=${2:?}; shift 2 ;;
+	-e | --effort) effort=${2:?}; shift 2 ;;
 	-t | --timeout) timeout=${2:?}; shift 2 ;;
 	-o | --out) out=${2:?}; shift 2 ;;
 	--apply) apply=1; shift ;;
@@ -88,7 +90,7 @@ if [[ $mode == start ]]; then
 	job_id=$(printf 'codex-%s-%04x%04x%04x' "$(date -u +%Y%m%dT%H%M%SZ)" "$RANDOM" "$RANDOM" "$$")
 	gh workflow run "$WORKFLOW" --repo "$DISPATCH_REPO" --ref main \
 		-f job_id="$job_id" -f prompt="$prompt" -f repo="$target_repo" \
-		-f ref="$ref" -f model="$model" -f timeout_minutes="$timeout" > /dev/null ||
+		-f ref="$ref" -f model="$model" -f effort="$effort" -f timeout_minutes="$timeout" > /dev/null ||
 		die "GitHub refused the dispatch"
 	note "Started $job_id: Codex in $target_repo${ref:+ at $ref}."
 elif [[ ${#words[@]} -gt 0 ]]; then
