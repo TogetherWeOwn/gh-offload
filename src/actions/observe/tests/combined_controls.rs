@@ -1,5 +1,5 @@
 use std::io;
-use std::process::{Command, exit};
+use std::process::{Command, Stdio, exit};
 use std::sync::Mutex;
 
 use time::OffsetDateTime;
@@ -52,6 +52,11 @@ fn json_record(output: &str) -> Value {
 }
 
 fn cli(endpoint: &Endpoint, storage: Option<SocketAddr>, args: &[&str], code: i32) -> String {
+    let output = cli_process(endpoint, storage, args).output().unwrap();
+    check_output(output, args, code)
+}
+
+fn cli_process(endpoint: &Endpoint, storage: Option<SocketAddr>, args: &[&str]) -> Command {
     let mut child = Command::new(std::env::current_exe().unwrap());
     child
         .args(["--exact", FIXTURE, "--quiet", "--nocapture"])
@@ -67,7 +72,10 @@ fn cli(endpoint: &Endpoint, storage: Option<SocketAddr>, args: &[&str], code: i3
     if let Some(token) = endpoint.token {
         child.env("GH_OFFLOAD_GITHUB_TOKEN", token);
     }
-    let output = child.output().unwrap();
+    child
+}
+
+fn check_output(output: std::process::Output, args: &[&str], code: i32) -> String {
     let stdout = String::from_utf8(output.stdout).unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_eq!(output.status.code(), Some(code), "{stdout}\n{stderr}");
@@ -258,6 +266,319 @@ fn detached_command_reattaches_after_cancel_loses_completion_race() {
                     assert!(!data.contains(marker));
                 }
             }
+        },
+    );
+}
+
+const APPROVED_ARG: &str = "public fixture ; $(literal) '雪'";
+const APP_START: &str =
+    r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"start","arguments":{}}}"#;
+const APP_STATUS: &str =
+    r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"status"}}"#;
+const APP_WAIT: &str = r#"{"jsonrpc":"2.0","id":"receipt","method":"tools/call","params":{"name":"wait","arguments":{}}}"#;
+const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"synthetic","version":"1"}}}"#;
+const INITIALIZED: &str = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+
+fn mcp(
+    endpoint: &Endpoint,
+    storage: Option<SocketAddr>,
+    task_arg: &str,
+    lines: &[&str],
+) -> Vec<Value> {
+    let args = [
+        "agent",
+        "--provider",
+        "codex",
+        "--stdio",
+        "--repo",
+        REPO,
+        "--sha",
+        SOURCE_SHA,
+        "--public",
+        "--disposable",
+        "--request-id",
+        ID,
+        "--",
+        COMMAND,
+        task_arg,
+    ];
+    let mut child = cli_process(endpoint, storage, &args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut input = child.stdin.take().unwrap();
+        for line in lines {
+            writeln!(input, "{line}").unwrap();
+        }
+    }
+    let output = check_output(child.wait_with_output().unwrap(), &args, 0);
+    for marker in [
+        APPROVED_ARG,
+        "public fixture",
+        "approved-command-replacement",
+        "synthetic-prompt-marker",
+        endpoint.setup_home.to_str().unwrap(),
+    ] {
+        assert!(!output.contains(marker));
+    }
+    output
+        .lines()
+        .map(|line| {
+            let frame: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(frame["jsonrpc"], "2.0");
+            frame
+        })
+        .collect()
+}
+
+fn tool_result(reply: &Value, id: Value, is_error: bool) -> Value {
+    assert_eq!(reply["id"], id);
+    assert_eq!(reply["result"]["isError"], is_error);
+    assert_eq!(reply["result"]["content"].as_array().unwrap().len(), 1);
+    let content = &reply["result"]["content"][0];
+    assert_eq!(content["type"], "text");
+    let payload: Value = serde_json::from_str(content["text"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        payload["task"],
+        json!({
+            "request_id": format!("req_{ID}"), "repository": REPO, "sha": SOURCE_SHA,
+            "publication": "public", "disposable": true
+        })
+    );
+    assert_eq!(
+        payload["result"]["request_id"],
+        payload["task"]["request_id"]
+    );
+    payload["result"].clone()
+}
+
+#[test]
+fn codex_mcp_recovers_through_cli_and_verifies_the_same_public_command() {
+    let network_allowed = AtomicBool::new(false);
+    let visible = AtomicBool::new(false);
+    let private = AtomicBool::new(false);
+    let created_at = Mutex::new(None);
+    let jobs = jobs_path(1);
+    let command = json!({"state": "exited", "exit_code": 17});
+    let ([artifacts, archive], receipt_storage) =
+        verified_wait::transfer(&verified_wait::receipt(command.clone()));
+
+    loopback_with_auth(
+        || true,
+        |endpoint, path, count, body| {
+            assert!(
+                network_allowed.load(Ordering::Acquire),
+                "unexpected request"
+            );
+            match path {
+                DISPATCH => {
+                    assert_eq!(count, 1, "repeated start sent another POST");
+                    assert!(!private.load(Ordering::Acquire));
+                    assert!(endpoint.journal.join(format!("{ID}.claim")).is_file());
+                    assert_eq!(body["inputs"]["marker"], ID);
+                    let request: Value =
+                        serde_json::from_str(body["inputs"]["request"].as_str().unwrap()).unwrap();
+                    assert_eq!(request["argv"], json!([COMMAND, APPROVED_ARG]));
+                    assert_eq!(request["source_sha"], SOURCE_SHA);
+                    assert_eq!(request["publication"], "public");
+                    assert_eq!(request.as_object().unwrap().len(), 11);
+                    assert!(!body.to_string().contains(TOKEN));
+                    *created_at.lock().unwrap() =
+                        Some(OffsetDateTime::now_utc().format(&Rfc3339).unwrap());
+                    ApiReply::Drop
+                }
+                path if path.starts_with("/repos/example/checks/actions/workflows/33/runs?") => {
+                    if visible.load(Ordering::Acquire) {
+                        let mut observed = run("completed", Some("failure"));
+                        observed["created_at"] = json!(*created_at.lock().unwrap());
+                        ApiReply::json(json!({"total_count": 1, "workflow_runs": [observed]}))
+                    } else {
+                        ApiReply::json(json!({"total_count": 0, "workflow_runs": []}))
+                    }
+                }
+                RUN => {
+                    assert!(!private.load(Ordering::Acquire));
+                    let mut observed = run("completed", Some("failure"));
+                    observed["created_at"] = json!(*created_at.lock().unwrap());
+                    ApiReply::json(observed)
+                }
+                "/repos/example/checks" if private.load(Ordering::Acquire) => {
+                    let mut repository = crate::actions::public_run::tests::repo();
+                    repository["visibility"] = json!("private");
+                    repository["private"] = json!(true);
+                    ApiReply::json(repository)
+                }
+                path if path == jobs => {
+                    assert!(!private.load(Ordering::Acquire));
+                    ApiReply::json(
+                        json!({"total_count": 1, "jobs": [verified_wait::completed_job("failure")]}),
+                    )
+                }
+                path if path == artifacts.path || path == archive.path => {
+                    assert_eq!(count, 1, "the CLI must reuse the MCP wait receipt");
+                    let reply = if path == artifacts.path {
+                        &artifacts
+                    } else {
+                        &archive
+                    };
+                    ApiReply::Http(reply.status, reply.headers.clone(), reply.body.clone())
+                }
+                _ => metadata(path, true),
+            }
+        },
+        |endpoint| {
+            let handshake = mcp(
+                endpoint,
+                None,
+                APPROVED_ARG,
+                &[
+                    APP_START,
+                    INITIALIZE,
+                    r#"{"jsonrpc":"2.0","id":null,"method":"notifications/initialized"}"#,
+                    APP_START,
+                    INITIALIZED,
+                    r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+                    "malformed synthetic-prompt-marker",
+                    r#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"start"}}"#,
+                    r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"start","arguments":{"argv":["synthetic-prompt-marker"]}}}"#,
+                    r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"wait","name":"start"}}"#,
+                    r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"start","arguments":[]}}"#,
+                    r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":["start",{}]}"#,
+                    APP_STATUS,
+                    APP_WAIT,
+                ],
+            );
+            assert_eq!(handshake.len(), 12);
+            assert_eq!(handshake[0]["error"]["code"], -32002);
+            assert_eq!(handshake[1]["result"]["protocolVersion"], "2025-11-25");
+            assert_eq!(handshake[2]["error"]["code"], -32600);
+            assert_eq!(handshake[3]["error"]["code"], -32002);
+            let tools = handshake[4]["result"]["tools"].as_array().unwrap();
+            assert_eq!(
+                tools.iter().map(|tool| &tool["name"]).collect::<Vec<_>>(),
+                [&json!("start"), &json!("status"), &json!("wait")]
+            );
+            assert!(
+                tools
+                    .iter()
+                    .all(|tool| tool["inputSchema"]["additionalProperties"] == false)
+            );
+            assert_eq!(handshake[5]["error"]["code"], -32700);
+            for rejected in &handshake[6..10] {
+                assert_eq!(rejected["error"]["code"], -32602);
+            }
+            assert_eq!(
+                tool_result(&handshake[10], json!(4), true)["error"]["code"],
+                "submission_missing"
+            );
+            assert_eq!(
+                tool_result(&handshake[11], json!("receipt"), true)["error"]["code"],
+                "submission_missing"
+            );
+            assert!(!endpoint.journal.exists());
+
+            network_allowed.store(true, Ordering::Release);
+            private.store(true, Ordering::Release);
+            let rejected = mcp(
+                endpoint,
+                None,
+                APPROVED_ARG,
+                &[INITIALIZE, INITIALIZED, APP_START],
+            );
+            assert_eq!(
+                tool_result(&rejected[1], json!(3), true)["error"]["reason"],
+                "repository_ineligible"
+            );
+            assert!(!endpoint.journal.exists());
+
+            private.store(false, Ordering::Release);
+            let started = mcp(
+                endpoint,
+                None,
+                APPROVED_ARG,
+                &[INITIALIZE, INITIALIZED, APP_START, APP_STATUS],
+            );
+            assert_eq!(
+                tool_result(&started[1], json!(3), true)["error"]["code"],
+                "submission_uncertain"
+            );
+            assert_eq!(
+                tool_result(&started[2], json!(4), true)["error"]["reason"],
+                "no_matching_run"
+            );
+            assert!(endpoint.journal.join(format!("{ID}.claim")).is_file());
+
+            visible.store(true, Ordering::Release);
+            let bound = json_record(&cli(endpoint, None, &["status", ID, "--json"], 0));
+            assert_eq!(bound["outcome"], "bound");
+            assert_eq!(bound["remote"]["run_id"], "421");
+            let restarted = mcp(
+                endpoint,
+                None,
+                APPROVED_ARG,
+                &[INITIALIZE, INITIALIZED, APP_START, APP_STATUS],
+            );
+            assert_eq!(
+                tool_result(&restarted[1], json!(3), false)["remote"],
+                bound["remote"]
+            );
+            let status = tool_result(&restarted[2], json!(4), false);
+            assert_eq!(status["provider"]["conclusion"], "failure");
+            assert!(status["exit_code"].is_null());
+
+            network_allowed.store(false, Ordering::Release);
+            let changed = mcp(
+                endpoint,
+                None,
+                "approved-command-replacement",
+                &[INITIALIZE, INITIALIZED, APP_START, APP_STATUS, APP_WAIT],
+            );
+            for (reply, id) in changed[1..]
+                .iter()
+                .zip([json!(3), json!(4), json!("receipt")])
+            {
+                let conflict = tool_result(reply, id, true);
+                assert_eq!(conflict["error"]["code"], "submission_conflict");
+                assert!(conflict["remote"].is_null());
+            }
+
+            network_allowed.store(true, Ordering::Release);
+            private.store(true, Ordering::Release);
+            let denied = mcp(
+                endpoint,
+                None,
+                APPROVED_ARG,
+                &[INITIALIZE, INITIALIZED, APP_START, APP_STATUS, APP_WAIT],
+            );
+            for (reply, id) in denied[1..]
+                .iter()
+                .zip([json!(3), json!(4), json!("receipt")])
+            {
+                let refusal = tool_result(reply, id, true);
+                assert_eq!(refusal["error"]["reason"], "repository_ineligible");
+                assert!(refusal["remote"].is_null());
+            }
+
+            private.store(false, Ordering::Release);
+            with_storage_endpoint(receipt_storage, |address| {
+                let waited = mcp(
+                    endpoint,
+                    Some(address),
+                    APPROVED_ARG,
+                    &[INITIALIZE, INITIALIZED, APP_WAIT],
+                );
+                let verified = tool_result(&waited[1], json!("receipt"), true);
+                assert_eq!(verified["collection"]["state"], "verified");
+                assert_eq!(verified["command"], command);
+                assert_eq!(verified["exit_code"], 17);
+                assert_eq!(verified["remote"]["attempt"], 1);
+            });
+            let receipt = json_record(&cli(endpoint, None, &["wait", ID, "--json"], 17));
+            assert_eq!(receipt["collection"]["state"], "verified");
+            assert_eq!(receipt["command"], command);
         },
     );
 }

@@ -36,7 +36,7 @@ The detached public path also requires `--disposable`. The caller confirms that 
 | `status`, `wait`, `logs`, `fetch`, `cancel` | Address one request. Show a provider link and attempt. Wait for a terminal state or detach on local timeout. Attempt cancellation only on explicit request. |
 | `snapshot create`, `list`, `show`, `remove` | Save and inspect local setup revisions. Removing a name leaves historical requests, checkpoints and registry content alone. |
 | `checkpoint list`, `checkpoint show`, `recover`, `run --from-checkpoint` | Show saved work, audience, completeness, expiry and restore requirements. Restoring to a new job creates a new request ID. |
-| `agent` | Give an official coding CLI an assignment, approved tools and GitHub authority. Track its result even when the caller disconnects. |
+| `agent` | Serve one approved public Actions command to local Codex over MCP. Direct runner sign-in remains a separate planned mode. |
 
 ### Terminal and agent output
 
@@ -214,6 +214,10 @@ Resolve the child request independently. Give it its own identity, source, permi
 Require explicit delegation permission. Initially allow one child at one level within the remaining job budget and deadline. Broader limits require explicit project policy. Test a parent waiting for a child when the last available runner slot is occupied. Prefer detached submission when waiting could block the child. These controls can govern calls through the CLI. An unrestricted credential that can call GitHub directly can also dispatch outside the CLI. Enforce hard limits at a trusted service or provider boundary where required.
 
 ## Coding agents
+
+The [agent's GitHub Actions tool](agent-actions.md) runs approved public checks for an existing local Codex session. The runner receives the exact source SHA and command arguments through the reviewed public workflow. Codex control, sign-in, and prompt stay local. The existing journal binds the command to the verified Actions result.
+
+The following design covers future direct agent jobs.
 
 The agent gets an assignment and the authority necessary for that assignment. Its goal can include editing files, running tools, pushing a branch, opening a PR, monitoring checks and fixing failures. A report, patch or PR is an example of a result. The CLI should impose no fixed menu of outcomes. Collect evidence of what happened, what remains and which operations need authorization. Keep normal review and deployment rules.
 

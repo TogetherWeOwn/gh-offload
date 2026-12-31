@@ -16,7 +16,8 @@ gh-offload agent --provider codex --offline --repo TogetherWeOwn/gh-offload
 - `--offline` skips network and credential reads. The result marks GitHub metadata unknown. A syntactically valid offline preview can still return exit 0.
 - `snapshot create|list|show|remove` manages local snapshots on Linux, macOS, and Windows. Select a saved alias or exact digest with `run --dry-run --snapshot NAME|sha256:DIGEST` to preview it offline. [Read the snapshot commands and recipe reference](snapshots.md).
 - `--public` acknowledges publication of the command, arguments, run metadata, and output. In a dry run it records the acknowledgement for the preview.
-- `agent --provider codex|claude-code|antigravity` uses known visibility to explain the applicable refusal. The optional `--prompt-stdin` flag is recognized so callers can inspect the refusal without the CLI consuming their input.
+- `agent --provider codex --stdio` serves the [agent's GitHub Actions tool](agent-actions.md) for a preapproved disposable public check. Codex control and sign-in stay local.
+- `agent --provider codex|claude-code|antigravity` without `--stdio` explains why direct agent sign-in on an Actions runner is unavailable. The optional `--prompt-stdin` flag lets callers inspect the refusal while stdin stays unread.
 - `--help` and `--version` describe the local binary. `fetch` is unavailable.
 
 ## Preview repository setup

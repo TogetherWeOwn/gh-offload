@@ -3,11 +3,12 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::actions::Record as Claim;
 use crate::actions::artifacts::ArtifactError;
 use crate::actions::collect;
 use crate::actions::observe::{Observer, Terminal};
 use crate::github::ReadIssue;
-use crate::journal::Id;
+use crate::journal::{Id, Journal};
 use crate::output::{self, Error, Format, Record, WaitEnd};
 use crate::status;
 
@@ -37,35 +38,67 @@ pub(crate) fn run_with_clock(
     progress: &mut impl Write,
     clock: &impl Clock,
 ) -> io::Result<u8> {
+    let mut sequence = 1;
+    let record = observe(
+        id,
+        timeout,
+        clock,
+        || status::load(id),
+        |record, initial| match format {
+            Format::Terminal => {
+                output::wait_progress(progress, record)?;
+                progress.flush()
+            }
+            Format::Jsonl if !initial => {
+                output::event(stdout, sequence, "progress", record)?;
+                sequence += 1;
+                stdout.flush()
+            }
+            _ => Ok(()),
+        },
+    )?;
+    match format {
+        Format::Jsonl => output::event(stdout, sequence, "result", &record)?,
+        _ => output::write(stdout, format, &record)?,
+    }
+    Ok(record.code())
+}
+
+pub(crate) fn for_agent(
+    id: Id,
+    timeout: Duration,
+    journal: Journal,
+    claim: Claim,
+) -> io::Result<Record> {
+    let Some(signal) = Interrupt::install() else {
+        return Ok(Record::status_error(id, None, Error::WaitSignalUnavailable, None).into_wait());
+    };
+    observe(id, timeout, &signal, || Ok((journal, claim)), |_, _| Ok(()))
+}
+
+fn observe(
+    id: Id,
+    timeout: Duration,
+    clock: &impl Clock,
+    load: impl FnOnce() -> Result<(Journal, Claim), Error>,
+    mut progress: impl FnMut(&Record, bool) -> io::Result<()>,
+) -> io::Result<Record> {
     let timing = Timing {
         clock,
         deadline: clock.now() + timeout,
     };
-    let mut sequence = 1;
-    let record = match status::load(id) {
+    let record = match load() {
         Ok((journal, claim)) => match status::saved_binding(&journal, &claim) {
             Ok(binding) => {
                 let mut record = status::bound(id, &claim, binding).into_wait();
-                if matches!(format, Format::Terminal) {
-                    output::wait_progress(progress, &record)?;
-                    progress.flush()?;
-                }
+                progress(&record, true)?;
                 let end = match timing
                     .remaining()
                     .and_then(|_| Observer::new(&claim, binding))
                 {
                     Ok(observer) => {
-                        let end = follow(&observer, &timing, &mut record, |record| match format {
-                            Format::Terminal => {
-                                output::wait_progress(progress, record)?;
-                                progress.flush()
-                            }
-                            Format::Json => Ok(()),
-                            Format::Jsonl => {
-                                output::event(stdout, sequence, "progress", record)?;
-                                sequence += 1;
-                                stdout.flush()
-                            }
+                        let end = follow(&observer, &timing, &mut record, |record| {
+                            progress(record, false)
                         })?;
                         match end {
                             WaitEnd::Terminal(Terminal::Completed) => {
@@ -107,11 +140,7 @@ pub(crate) fn run_with_clock(
         },
         Err(error) => Record::status_error(id, None, error, None).into_wait(),
     };
-    match format {
-        Format::Jsonl => output::event(stdout, sequence, "result", &record)?,
-        _ => output::write(stdout, format, &record)?,
-    }
-    Ok(record.code())
+    Ok(record)
 }
 
 fn follow(

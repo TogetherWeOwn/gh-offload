@@ -1,4 +1,6 @@
 pub mod actions;
+#[cfg(unix)]
+mod agent;
 mod cli;
 mod github;
 pub mod journal;
@@ -61,6 +63,11 @@ fn run_with_progress(
         }
         #[cfg(unix)]
         Ok(cli::Invocation::Dispatch(request)) => actions::public_run::run(request, _progress)?,
+        #[cfg(unix)]
+        Ok(cli::Invocation::AgentTool(task)) => {
+            agent::serve(&mut io::stdin().lock(), stdout, &task)?;
+            return Ok(0);
+        }
         Ok(cli::Invocation::Init(request)) => match actions::init::inspect(request) {
             Ok(report) => output::Record::setup(report),
             Err(error) => output::Record::error(error),

@@ -236,6 +236,57 @@ fn agent_refusal_never_waits_for_or_echoes_a_prompt() {
     assert_eq!(value["error"]["code"], "agent_unavailable");
 }
 
+#[cfg(unix)]
+#[test]
+fn agent_stdio_requires_an_explicit_public_disposable_command_and_id() {
+    let request_id = "0123456789abcdef0123456789abcdef";
+    let valid = [
+        "agent",
+        "--provider",
+        "codex",
+        "--stdio",
+        "--repo",
+        REPO,
+        "--sha",
+        SHA,
+        "--public",
+        "--disposable",
+        "--request-id",
+        request_id,
+        "--",
+        MARKER,
+    ];
+    let idle = invoke(&valid);
+    assert!(idle.status.success());
+    assert!(idle.stdout.is_empty());
+
+    for (removed, added, expected) in [
+        (vec!["--public"], vec![], "agent_tool_opt_in_required"),
+        (vec!["--disposable"], vec![], "agent_tool_opt_in_required"),
+        (
+            vec!["--request-id", request_id],
+            vec![],
+            "invalid_request_id",
+        ),
+        (vec!["--", MARKER], vec![], "command_required"),
+        (
+            vec!["--provider", "codex"],
+            vec!["--provider=claude-code"],
+            "agent_tool_provider",
+        ),
+        (vec![], vec!["--prompt-stdin"], "invalid_option"),
+        (vec![], vec!["--offline"], "invalid_option"),
+        (vec![], vec![], "output_format_conflict"),
+    ] {
+        let args: Vec<_> = ["--json"]
+            .into_iter()
+            .chain(added)
+            .chain(valid.into_iter().filter(|arg| !removed.contains(arg)))
+            .collect();
+        assert_eq!(record(&invoke(&args), 2)["error"]["code"], expected);
+    }
+}
+
 #[test]
 fn doctor_and_unavailable_operations_have_distinct_outcomes() {
     let value = record(&invoke(&["doctor", "--offline", "--json"]), 0);

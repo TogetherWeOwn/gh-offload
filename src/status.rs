@@ -53,8 +53,7 @@ pub(crate) fn saved_binding(journal: &Journal, claim: &ClaimRecord) -> Result<Ru
 #[cfg(unix)]
 fn refresh(request_id: Id, journal: &Journal, claim: &ClaimRecord) -> Record {
     match saved_binding(journal, claim) {
-        Ok(binding) => bound(request_id, claim, binding)
-            .with_refresh(crate::actions::observe::refresh(claim, binding)),
+        Ok(binding) => refresh_bound(request_id, claim, binding),
         Err(error) => Record::status_error(
             request_id,
             Some(claim.repository().1.to_string()),
@@ -62,6 +61,11 @@ fn refresh(request_id: Id, journal: &Journal, claim: &ClaimRecord) -> Record {
             None,
         ),
     }
+}
+
+#[cfg(unix)]
+pub(crate) fn refresh_bound(request_id: Id, claim: &ClaimRecord, binding: RunBinding) -> Record {
+    bound(request_id, claim, binding).with_refresh(crate::actions::observe::refresh(claim, binding))
 }
 
 #[cfg(unix)]

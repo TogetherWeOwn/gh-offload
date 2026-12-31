@@ -22,8 +22,10 @@ Use `snapshot create` to save a local setup. Select an alias or exact digest wit
 
 On Unix, use `run --public --disposable --detach` to submit an approved public check and `status REQUEST_ID` to look it up. Once you have a saved binding, use `wait REQUEST_ID` to follow that GitHub Actions attempt. The task result stays unknown. [Wait for a saved run attempt](docs/cli.md#wait-for-a-saved-run-attempt).
 
+Local Codex sessions can submit and verify one approved public check through `agent --provider codex --stdio`. [Use the agent's GitHub Actions tool with Harness Switch or T3 Code](docs/agent-actions.md).
+
 ## Planned execution
 
 The [design](docs/design.md) describes how a reviewed workflow would run tasks on GitHub Actions. Standard GitHub-hosted compute is free for public repositories. Private jobs draw on included usage and may incur charges. Public runs reveal workflow metadata. The privacy design routes confidential inputs and outputs through a separately verified private destination. [Read the platform research](docs/research.md).
 
-Private checkpoints will preserve approved work so it can be restored on a fresh runner. Codex, Claude Code, and Antigravity previews refuse dispatch until the applicable subscription and isolation requirements are met. [Read the release plan](docs/plan.md) and [project brief](docs/brief.md).
+Private checkpoints will preserve approved work so it can be restored on a fresh runner. Direct runner sign-in for Codex, Claude Code, and Antigravity requires proof of subscription support and credential isolation. [Read the release plan](docs/plan.md) and [project brief](docs/brief.md).

@@ -21,11 +21,10 @@ pub(crate) struct Request {
     pub(crate) mode: ReadMode,
 }
 
-struct Command {
-    repo: Repository,
-    sha: CommitSha,
+pub(crate) struct Command {
+    pub(crate) repo: Repository,
+    pub(crate) sha: CommitSha,
     argv: Vec<String>,
-    mode: ReadMode,
 }
 
 struct Target {
@@ -40,25 +39,41 @@ pub(crate) fn run(request: Request, progress: &mut impl Write) -> io::Result<Rec
         Some(id) => id,
         None => return Ok(Record::error(Error::RequestIdUnavailable).into_dispatch()),
     };
-    let Some(argv) = request.argv.into_utf8() else {
-        return Ok(Record::dispatch_refusal(
-            id,
-            Error::InvalidPublicCommand,
-            None,
-        ));
-    };
-    let command = Command {
-        repo: request.repo,
-        sha: request.sha,
-        argv,
-        mode: request.mode,
+    let command = match Command::new(request.repo, request.sha, request.argv) {
+        Ok(command) => command,
+        Err(error) => return Ok(Record::dispatch_refusal(id, error, None)),
     };
     progress.write_all(format!("Submission request req_{id}\n").as_bytes())?;
     progress.flush()?;
-    Ok(dispatch(id, &command))
+    Ok(dispatch(id, &command, request.mode, |journal, claim| {
+        status::resolve(id, request.mode, journal, claim)
+    }))
 }
 
-fn dispatch(id: Id, command: &Command) -> Record {
+impl Command {
+    pub(crate) fn new(repo: Repository, sha: CommitSha, argv: Argv) -> Result<Self, Error> {
+        let argv = argv.into_utf8().ok_or(Error::InvalidPublicCommand)?;
+        Ok(Self { repo, sha, argv })
+    }
+
+    pub(crate) fn verify_claim(&self, claim: &Claim) -> Result<(), Error> {
+        claim
+            .matches_command(self.repo.as_str(), self.sha.as_str(), &self.argv)
+            .then_some(())
+            .ok_or(Error::SubmissionConflict)
+    }
+}
+
+pub(crate) fn dispatch(
+    id: Id,
+    command: &Command,
+    mode: ReadMode,
+    recover: impl FnOnce(&Journal, &Claim) -> Record,
+) -> Record {
+    let resume = |journal: &Journal, claim: &Claim| match command.verify_claim(claim) {
+        Ok(()) => recover(journal, claim),
+        Err(error) => Record::status_error(id, None, error, None),
+    };
     let journal_error =
         |error| Record::status_error(id, None, status::journal_error(error), None).into_dispatch();
     let preflight =
@@ -74,11 +89,11 @@ fn dispatch(id: Id, command: &Command) -> Record {
         Ok(Claim::read(&journal, id)?.map(|claim| (journal, claim)))
     });
     match lookup {
-        Ok(Some((journal, claim))) => return resume(id, command, &journal, &claim),
+        Ok(Some((journal, claim))) => return resume(&journal, &claim),
         Ok(None) => {}
         Err(error) => return journal_error(error),
     }
-    if command.mode == ReadMode::Offline {
+    if mode == ReadMode::Offline {
         return preflight(ReadIssue::Offline);
     }
 
@@ -117,7 +132,7 @@ fn dispatch(id: Id, command: &Command) -> Record {
         Err(error) => return Record::dispatch_refusal(id, error, None),
     };
     match claim.claim(&journal, id) {
-        Ok(Some(winner)) => return resume(id, command, &journal, &winner),
+        Ok(Some(winner)) => return resume(&journal, &winner),
         Ok(None) => {}
         Err(error) => return journal_error(error),
     }
@@ -165,13 +180,6 @@ fn open_journal(path: &Path) -> Result<Journal, ClaimError> {
         return Err(ClaimError::UnreadableClaim);
     }
     Journal::open(path)
-}
-
-fn resume(id: Id, command: &Command, journal: &Journal, claim: &Claim) -> Record {
-    if !claim.matches_command(command.repo.as_str(), command.sha.as_str(), &command.argv) {
-        return Record::status_error(id, None, Error::SubmissionConflict, None);
-    }
-    status::resolve(id, command.mode, journal, claim)
 }
 
 fn prepare_claim<'a>(
