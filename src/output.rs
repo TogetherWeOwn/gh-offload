@@ -762,6 +762,8 @@ fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
         }
         #[cfg(unix)]
         if record.phase == "wait"
+            && (record.collection.is_some()
+                || matches!(record.outcome, Outcome::Cancelled | Outcome::TimedOut))
             && let Some(provider) = &record.provider
         {
             writeln!(out, "GitHub Actions workflow {}", provider.run)?;
