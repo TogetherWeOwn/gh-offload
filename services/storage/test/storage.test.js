@@ -559,7 +559,7 @@ test("completion waits for delayed events and files and never changes after succ
   }
 });
 
-test("an upload starting during completion delays publication of the final result", async () => {
+test("a completion that has reserved the result rejects new writes before storing anything", async () => {
   const { env, start } = fixture();
   const task = await start();
   await task.claim();
@@ -567,19 +567,41 @@ test("an upload starting during completion delays publication of the final resul
   const result = { state: "failed", exit_code: 1 };
   const completion = task.finish(result);
   await finishing.started;
-  const writing = pauseWrite(env.STORE, key => key.includes("/events/"));
-  const uploading = task.put("events/1", { stream: "stderr", data: "last" });
-  await writing.started;
-  finishing.resume();
-  await denied(await completion, 409);
-  await denied(await task.get(), 409);
-  await denied(await task.get("/events"), 409);
-  writing.resume();
-  assert.equal((await uploading).status, 200);
+  try {
+    await denied(await task.put("events/1", { stream: "stderr", data: "late" }), 409);
+    await denied(await task.put("outputs/final", "late"), 409);
+  } finally {
+    finishing.resume();
+  }
+  assert.equal((await completion).status, 200);
   assert.equal((await task.finish(result)).status, 200);
-  const page = await (await task.get("/events")).json();
-  assert.equal(page.events[0].data, "last");
-  assert.equal(page.complete, true);
+  const meta = await (await task.get()).json();
+  assert.equal(meta.event_count, 0);
+  assert.deepEqual(meta.outputs, []);
+});
+
+test("completion racing an interrupted upload leaves the upload retryable", async () => {
+  const { env, start } = fixture();
+  const task = await start();
+  await task.claim();
+  const put = env.STORE.put.bind(env.STORE);
+  let interrupted = true;
+  env.STORE.put = async (key, body, options) => {
+    if (interrupted && key.endsWith("/outputs/final")) throw new Error("interrupted");
+    return put(key, body, options);
+  };
+  const writing = pauseWrite(env.STORE, key => key.endsWith("/outputs/final"));
+  const uploading = task.put("outputs/final", "first");
+  await writing.started;
+  const result = { state: "succeeded", exit_code: 0 };
+  await denied(await task.finish(result), 409);
+  writing.resume();
+  await denied(await uploading, 503);
+  assert.equal((await (await task.get()).json()).state, "running");
+  interrupted = false;
+  assert.equal((await task.put("outputs/final", "second")).status, 200);
+  assert.equal((await task.finish(result)).status, 200);
+  assert.equal(await (await task.get("/outputs/final")).text(), "second");
 });
 
 test("a delayed upload must recheck the request after registering", async () => {

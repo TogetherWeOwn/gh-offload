@@ -86,9 +86,20 @@ export async function remove(bucket, prefix, record) {
   return json({ deleted: true });
 }
 
-export async function requireIdle(bucket, prefix) {
-  const page = await bucket.list({ prefix: prefix + "writers/", limit: 1 });
-  if (page.objects.length || page.truncated) throw new HttpError(409, "upload_in_progress");
+async function withReservation(bucket, prefix, operation, perform) {
+  const writing = operation === "writers";
+  const marker = prefix + operation + "/" + crypto.randomUUID();
+  try {
+    await bucket.put(marker, "");
+    const other = prefix + (writing ? "completions/" : "writers/");
+    const page = await bucket.list({ prefix: other, limit: 1 });
+    if (page.objects.length || page.truncated) {
+      throw new HttpError(409, writing ? "completion_in_progress" : "upload_in_progress");
+    }
+    return await perform();
+  } finally {
+    await bucket.delete(marker);
+  }
 }
 
 async function checkDeletion(bucket, prefix, key) {
@@ -101,9 +112,7 @@ async function checkDeletion(bucket, prefix, key) {
 }
 
 export async function storeWrite(bucket, prefix, record, key, write) {
-  const marker = prefix + "writers/" + crypto.randomUUID();
-  try {
-    await bucket.put(marker, "");
+  return withReservation(bucket, prefix, "writers", async () => {
     const current = await load(bucket, prefix);
     if (current.etag !== record.etag) throw new HttpError(409, "request_changed");
     try {
@@ -112,9 +121,7 @@ export async function storeWrite(bucket, prefix, record, key, write) {
       await checkDeletion(bucket, prefix, key);
     }
     return json({ stored: true });
-  } finally {
-    await bucket.delete(marker);
-  }
+  });
 }
 
 export async function bind(bucket, prefix, record, request) {
@@ -163,12 +170,11 @@ export async function complete(bucket, prefix, record, request) {
   }
   let { meta } = record;
   if (meta.state === "running") {
-    await requireIdle(bucket, prefix);
-    meta = await transition(bucket, prefix, record, { state, exit_code });
+    meta = await withReservation(bucket, prefix, "completions", () =>
+      transition(bucket, prefix, record, { state, exit_code }));
   }
   if (meta.state !== state || meta.exit_code !== exit_code) {
     throw new HttpError(409, "result_conflict");
   }
-  await requireIdle(bucket, prefix);
   return json({ state });
 }

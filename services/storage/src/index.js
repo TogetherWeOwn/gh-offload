@@ -2,7 +2,7 @@ import { bearer, HttpError, json, ownerMatches } from "./http.js";
 import { createVerifier } from "./oidc.js";
 import {
   authorizeJob, bind, claim, complete, create, describe, finalStates, load, remove,
-  requireIdle, storeWrite,
+  storeWrite,
 } from "./requests.js";
 import { eventWriteKey, readEvents, writeEvent } from "./events.js";
 import { download, upload } from "./outputs.js";
@@ -31,7 +31,6 @@ async function route(request, env, verify) {
     if (method === "POST" && action === "/bind") return bind(bucket, prefix, record, request);
     const { meta } = record;
     if (method === "GET") {
-      if (finalStates.includes(meta.state)) await requireIdle(bucket, prefix);
       if (!action) return describe(bucket, prefix, meta);
       if (action === "/events") {
         return readEvents(bucket, prefix, url.searchParams.get("after"), finalStates.includes(meta.state));
