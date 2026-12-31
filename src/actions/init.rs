@@ -9,16 +9,22 @@ use crate::github::{Authentication, Observation, ReadIssue, WorkflowState};
 use crate::output::Error;
 use crate::request::{CommitSha, GitHubId, ReadMode, Repository, Visibility};
 
+mod store;
+mod submission;
+pub(crate) use submission::valid_approval;
+use submission::{DISCLOSURE, Finding, Reason, Reviewed};
+
 pub(crate) struct Request {
     pub(crate) repo: Repository,
     pub(crate) mode: ReadMode,
     pub(crate) intent: Intent,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Intent {
     Preview,
     OpenPullRequest,
+    Approved(String),
+    Status,
 }
 
 #[derive(Serialize)]
@@ -34,6 +40,8 @@ pub(crate) struct Report {
     write_permissions: WritePermissions,
     pub(crate) state: State,
     submission: Submission,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attempt: Option<Finding>,
 }
 
 #[derive(Serialize)]
@@ -57,6 +65,7 @@ pub(crate) enum State {
     Drift {
         review_url: Option<String>,
     },
+    SetupRequest,
 }
 
 #[derive(Serialize)]
@@ -72,6 +81,9 @@ pub(crate) enum Unsupported {
 pub(crate) struct Preview {
     path: &'static str,
     contents: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    approval: Option<String>,
+    public_effects: &'static str,
 }
 
 #[derive(Serialize)]
@@ -87,6 +99,8 @@ enum Submission {
     NotRequested,
     Blocked,
     ExistingPullRequest,
+    Unresolved,
+    Verified,
 }
 
 pub(crate) fn inspect(request: Request) -> Result<Report, Error> {
@@ -94,17 +108,22 @@ pub(crate) fn inspect(request: Request) -> Result<Report, Error> {
         return Ok(Report::new(
             request.repo,
             ReadIssue::Offline,
-            request.intent,
+            &request.intent,
         ));
     }
-    setup::online(|client| inspect_with(request, client)).map_err(|_| Error::InvalidCredential)
+    setup::online(|client| inspect_with(request, client, std::env::home_dir().as_deref()))
+        .map_err(|_| Error::InvalidCredential)
 }
 
-fn inspect_with(request: Request, mut client: Client<'_>) -> Report {
+fn inspect_with(
+    request: Request,
+    mut client: Client<'_>,
+    home: Option<&std::path::Path>,
+) -> Report {
     let mut report = Report::new(
         request.repo,
         ReadIssue::RepositoryUnresolved,
-        request.intent,
+        &request.intent,
     );
     let actor = client.actor();
     report.authentication = match (client.authenticated, actor) {
@@ -151,11 +170,37 @@ fn inspect_with(request: Request, mut client: Client<'_>) -> Report {
         report.repository_actions = Observation::unknown(ReadIssue::NotRequested);
         return report;
     }
+    if matches!(request.intent, Intent::Approved(_) | Intent::Status) {
+        report.state = State::SetupRequest;
+        report.repository_actions = Observation::unknown(ReadIssue::NotRequested);
+        report.attempt = Some(match home {
+            Some(home) => submission::process(
+                &mut client,
+                &store::Store::new(home, metadata.id),
+                &report.repository,
+                &project,
+                actor,
+                &request.intent,
+            ),
+            None => Finding::Unresolved {
+                reason: Reason::LocalRecord,
+            },
+        });
+        report.submission = match report.attempt {
+            Some(Finding::Refused { .. }) => Submission::Blocked,
+            Some(Finding::Unresolved { .. }) => Submission::Unresolved,
+            Some(Finding::Verified { .. }) => Submission::Verified,
+            _ => Submission::NotRequested,
+        };
+        return report;
+    }
     report.state = match inspect_project(&mut client, &project, actor.ok(), &mut report) {
         Ok(state) => state,
         Err(reason) => State::Unknown { reason },
     };
-    if matches!(report.state, State::Pending { .. }) && request.intent == Intent::OpenPullRequest {
+    if matches!(report.state, State::Pending { .. })
+        && matches!(request.intent, Intent::OpenPullRequest)
+    {
         report.submission = Submission::ExistingPullRequest;
     }
     report
@@ -192,7 +237,14 @@ fn inspect_project(
                 None => State::Missing {
                     preview: expected.map(|contents| Preview {
                         path: WORKFLOW_PATH,
+                        approval: match (actor, actions_enabled, project.push) {
+                            (Some(actor), Ok(true), Some(true)) => {
+                                Some(Reviewed::new(project, actor, &base, &contents).approval())
+                            }
+                            _ => None,
+                        },
                         contents,
+                        public_effects: DISCLOSURE,
                     }),
                 },
             };
@@ -267,7 +319,7 @@ fn pending(
 }
 
 impl Report {
-    fn new(repository: Repository, reason: ReadIssue, intent: Intent) -> Self {
+    fn new(repository: Repository, reason: ReadIssue, intent: &Intent) -> Self {
         Self {
             repository,
             repository_id: None,
@@ -280,17 +332,33 @@ impl Report {
             write_permissions: WritePermissions::Unknown,
             state: State::Unknown { reason },
             submission: match intent {
-                Intent::Preview => Submission::NotRequested,
-                Intent::OpenPullRequest => Submission::Blocked,
+                Intent::Preview | Intent::Status => Submission::NotRequested,
+                Intent::OpenPullRequest | Intent::Approved(_) => Submission::Blocked,
             },
+            attempt: None,
         }
     }
 
     pub(crate) fn refused(&self) -> bool {
-        matches!(self.submission, Submission::Blocked)
+        match self.attempt {
+            Some(Finding::Refused { .. }) => true,
+            Some(_) => false,
+            None => matches!(self.submission, Submission::Blocked),
+        }
+    }
+
+    pub(crate) fn unresolved_attempt(&self) -> bool {
+        matches!(self.attempt, Some(Finding::Unresolved { .. }))
+    }
+
+    pub(crate) fn verified_attempt(&self) -> bool {
+        matches!(self.attempt, Some(Finding::Verified { .. }))
     }
 
     pub(crate) fn next_action(&self) -> &'static str {
+        if let Some(attempt) = &self.attempt {
+            return attempt.next_action();
+        }
         match &self.state {
             State::Unknown {
                 reason: ReadIssue::Offline,
@@ -323,6 +391,7 @@ impl Report {
             State::Drift { .. } => {
                 "Ask a repository maintainer to review the existing setup for drift."
             }
+            State::SetupRequest => "Run init --setup-status to check the recorded setup request.",
         }
     }
 
@@ -344,6 +413,10 @@ impl Report {
                 writeln!(out, "GitHub actor unknown. {}", reason.message())?;
             }
             Authentication::NotChecked => writeln!(out, "GitHub actor unchecked.")?,
+        }
+        if let Some(attempt) = &self.attempt {
+            attempt.terminal(out)?;
+            return writeln!(out, "{}", self.next_action());
         }
         match self.repository_actions {
             Observation::Observed { value: true } => writeln!(out, "Repository Actions enabled.")?,
@@ -389,6 +462,10 @@ impl Report {
                 if let Some(preview) = preview {
                     writeln!(out, "Proposed new file {}.", preview.path)?;
                     out.write_all(preview.contents.as_bytes())?;
+                    if let Some(approval) = &preview.approval {
+                        writeln!(out, "{}", preview.public_effects)?;
+                        writeln!(out, "Setup approval {approval}")?;
+                    }
                 }
             }
             State::Pending {
@@ -414,11 +491,12 @@ impl Report {
                     writeln!(out, "Inspect the existing pull request. {url}")?;
                 }
             }
+            State::SetupRequest => {}
         }
         if self.refused() {
             writeln!(
                 out,
-                "Opening setup pull requests is disabled in this release."
+                "A new setup request requires explicit approval of the preview."
             )?;
         }
         writeln!(out, "{}", self.next_action())

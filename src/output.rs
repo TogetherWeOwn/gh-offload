@@ -31,6 +31,7 @@ pub(crate) enum Error {
     ProviderRequired,
     Unavailable,
     InvalidCredential,
+    InvalidSetupApproval,
     RequestIdUnavailable,
     MetadataUnresolved,
     AgentUnavailable,
@@ -62,6 +63,7 @@ impl Error {
             Self::InvalidCredential => {
                 "GH_OFFLOAD_GITHUB_TOKEN is set to an invalid bearer token value."
             }
+            Self::InvalidSetupApproval => "Copy the approval value from the reviewed init preview.",
             Self::RequestIdUnavailable => "Could not generate a preview request ID.",
             Self::MetadataUnresolved => "The requested GitHub metadata could not be verified.",
             Self::AgentUnavailable => "Subscription-backed agent jobs are blocked in this preview.",
@@ -90,6 +92,7 @@ impl Error {
 enum Outcome {
     Diagnosed,
     Previewed,
+    SetupPullVerified,
     Refused,
     Unknown,
     InfrastructureFailure,
@@ -207,6 +210,8 @@ impl Record {
 
     pub(crate) fn setup(report: init::Report) -> Self {
         let outcome = match &report.state {
+            _ if report.unresolved_attempt() => Outcome::Unknown,
+            _ if report.verified_attempt() => Outcome::SetupPullVerified,
             _ if report.refused() => Outcome::Refused,
             init::State::Unsupported { .. } => Outcome::Refused,
             init::State::Unknown {

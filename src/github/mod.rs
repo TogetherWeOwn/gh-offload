@@ -8,7 +8,7 @@ use transport::{Credential, Http};
 
 use crate::actions::WORKFLOW_PATH;
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ReadIssue {
     Offline,

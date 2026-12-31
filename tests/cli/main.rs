@@ -291,6 +291,10 @@ fn init_rejects_an_ambiguous_request_before_reading_credentials() {
     for flags in [
         vec!["--dry-run", "--open-pr"],
         vec!["--offline", "--open-pr"],
+        vec!["--offline", "--setup-status"],
+        vec!["--dry-run", "--setup-status"],
+        vec!["--open-pr", "--setup-status"],
+        vec!["--approve", "v1-ignored-without-open-pr"],
         vec!["--sha", SHA],
         vec!["--public"],
         vec!["--", "program"],
@@ -301,6 +305,19 @@ fn init_rejects_an_ambiguous_request_before_reading_credentials() {
     }
     let missing_repo = record(&invoke(&["init", "--open-pr", "--json"]), 2);
     assert_eq!(missing_repo["error"]["code"], "source_decision_required");
+    let invalid_approval = record(
+        &invoke(&[
+            "init",
+            "--repo",
+            REPO,
+            "--open-pr",
+            "--approve",
+            "fixture",
+            "--json",
+        ]),
+        2,
+    );
+    assert_eq!(invalid_approval["error"]["code"], "invalid_setup_approval");
 }
 
 #[cfg(unix)]

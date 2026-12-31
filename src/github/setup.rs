@@ -8,6 +8,9 @@ use super::{
 use crate::actions::WORKFLOW_PATH;
 use crate::request::{CommitSha, GitHubId, Repository};
 
+mod proposal;
+pub(crate) use proposal::{PostIssue, ProposalPull};
+
 pub(crate) const SETUP_BRANCH: &str = "gh-offload/setup";
 const JSON: &str = "application/vnd.github+json";
 const RAW: &str = "application/vnd.github.raw+json";
@@ -15,6 +18,7 @@ type Get<'a> = dyn FnMut(&str, &str) -> Result<Vec<u8>, ReadIssue> + 'a;
 
 pub(crate) struct Client<'a> {
     get: &'a mut Get<'a>,
+    post: Option<&'a mut proposal::Post<'a>>,
     pub(crate) authenticated: bool,
 }
 
@@ -52,7 +56,11 @@ pub(crate) fn online<T>(inspect: impl FnOnce(Client<'_>) -> T) -> Result<T, Inva
 
 impl<'a> Client<'a> {
     pub(crate) fn new(authenticated: bool, get: &'a mut Get<'a>) -> Self {
-        Self { get, authenticated }
+        Self {
+            get,
+            post: None,
+            authenticated,
+        }
     }
 
     pub(crate) fn actor(&mut self) -> Result<GitHubId, ReadIssue> {
@@ -102,25 +110,10 @@ impl<'a> Client<'a> {
     }
 
     pub(crate) fn default_head(&mut self, project: &Project) -> Result<CommitSha, ReadIssue> {
-        #[derive(Deserialize)]
-        struct Reference {
-            #[serde(rename = "ref")]
-            name: String,
-            object: RefObject,
-        }
-        #[derive(Deserialize)]
-        struct RefObject {
-            #[serde(rename = "type")]
-            kind: String,
-            sha: String,
-        }
-
         let branch = &project.metadata.default_branch;
-        let reference: Reference = self.json(project, &format!("/git/ref/heads/{branch}"))?;
-        if reference.name != format!("refs/heads/{branch}") || reference.object.kind != "commit" {
-            return Err(ReadIssue::IdentityMismatch);
-        }
-        sha(&reference.object.sha)
+        let reference: proposal::Reference =
+            self.json(project, &format!("/git/ref/heads/{branch}"))?;
+        reference.commit(branch)
     }
 
     pub(crate) fn workflow_file(
@@ -128,15 +121,6 @@ impl<'a> Client<'a> {
         project: &Project,
         commit: &CommitSha,
     ) -> Result<WorkflowFile, ReadIssue> {
-        #[derive(Deserialize)]
-        struct Commit {
-            sha: String,
-            tree: Object,
-        }
-        #[derive(Deserialize)]
-        struct Object {
-            sha: String,
-        }
         #[derive(Deserialize)]
         struct Tree {
             sha: String,
@@ -152,11 +136,7 @@ impl<'a> Client<'a> {
             sha: String,
         }
 
-        let object: Commit = self.json(project, &format!("/git/commits/{}", commit.as_str()))?;
-        if !commit.matches(&object.sha) {
-            return Err(ReadIssue::IdentityMismatch);
-        }
-        let mut tree_sha = sha(&object.tree.sha)?;
+        let mut tree_sha = self.git_commit(project, commit)?.tree()?;
         let mut components = WORKFLOW_PATH.split('/').peekable();
         while let Some(component) = components.next() {
             let tree: Tree = self.json(project, &format!("/git/trees/{}", tree_sha.as_str()))?;
@@ -268,6 +248,15 @@ impl<'a> Client<'a> {
         base: &CommitSha,
         pull: &Pull,
     ) -> Result<Option<CommitSha>, ReadIssue> {
+        self.addition_blob(project, base, &pull.head)
+    }
+
+    fn addition_blob(
+        &mut self,
+        project: &Project,
+        base: &CommitSha,
+        head: &CommitSha,
+    ) -> Result<Option<CommitSha>, ReadIssue> {
         #[derive(Deserialize)]
         struct Comparison {
             status: String,
@@ -279,20 +268,9 @@ impl<'a> Client<'a> {
         struct ComparedCommit {
             sha: String,
         }
-        #[derive(Deserialize)]
-        struct ChangedFile {
-            filename: String,
-            status: String,
-            sha: String,
-        }
-
         let comparison: Comparison = self.json(
             project,
-            &format!(
-                "/compare/{}...{}?per_page=1",
-                base.as_str(),
-                pull.head.as_str()
-            ),
+            &format!("/compare/{}...{}?per_page=1", base.as_str(), head.as_str()),
         )?;
         if !base.matches(&comparison.base_commit.sha) {
             return Err(ReadIssue::IdentityMismatch);
@@ -300,14 +278,10 @@ impl<'a> Client<'a> {
         if comparison.status != "ahead" || !base.matches(&comparison.merge_base_commit.sha) {
             return Ok(None);
         }
-        let [file] = comparison.files.as_slice() else {
+        let Some(listed_blob) = added_workflow(&comparison.files)? else {
             return Ok(None);
         };
-        if file.filename != WORKFLOW_PATH || file.status != "added" {
-            return Ok(None);
-        }
-        let listed_blob = sha(&file.sha)?;
-        match self.workflow_file(project, &pull.head)? {
+        match self.workflow_file(project, head)? {
             WorkflowFile::Blob(blob) if blob == listed_blob => Ok(Some(blob)),
             _ => Ok(None),
         }
@@ -322,6 +296,22 @@ impl<'a> Client<'a> {
             &format!("/repos/{}{suffix}", project.metadata.name),
             JSON,
         )?)
+    }
+}
+
+#[derive(Deserialize)]
+struct ChangedFile {
+    filename: String,
+    status: String,
+    sha: String,
+}
+
+fn added_workflow(files: &[ChangedFile]) -> Result<Option<CommitSha>, ReadIssue> {
+    match files {
+        [file] if file.filename == WORKFLOW_PATH && file.status == "added" => {
+            sha(&file.sha).map(Some)
+        }
+        _ => Ok(None),
     }
 }
 

@@ -22,11 +22,28 @@ gh-offload agent --provider codex --offline --repo TogetherWeOwn/gh-offload
 
 1. Run `gh-offload init --repo OWNER/PROJECT`. GitHub Actions needs a workflow file to define the job the repository will allow. The command checks the repository and its default branch for `.github/workflows/gh-offload.yml`. Add `--dry-run` for the same read-only check.
 2. To see the exact file when it is missing, use an approved GitHub user token through `GH_OFFLOAD_GITHUB_TOKEN`. The preview identifies the actor the workflow would allow and pins the default branch commit you reviewed. The workflow accepts only checks with public inputs and output. [Read the workflow policy](actions-template.md).
-3. If a setup pull request already exists, follow its review link. The lookup covers the same repository's `gh-offload/setup` branch to the default branch and verifies that the proposed change adds only the setup workflow. If setup is missing, share the proposed file and base commit with a maintainer. Automated creation is disabled. An explicit `--open-pr` returns the existing setup pull request or a refusal.
+3. If a setup pull request already exists, follow its review link. The lookup checks the same repository's `gh-offload/setup` branch and verifies that the change adds only the setup workflow. If setup is missing, share the proposed file and base commit with a maintainer.
 
-Private, internal, archived, and fork repositories are outside the setup policy. The command reports unknown data when an access check fails. GitHub may require Administration read access to report repository-wide Actions settings. A repository push role alone leaves the token's setup write permissions unknown. If the file exists but differs from the preview, ask a maintainer to review the drift. An active workflow with matching bytes can report ready while the repository-wide setting is unknown. Dispatch remains disabled.
+Private, internal, archived, and fork repositories are outside the setup policy. GitHub may require repository Administration read access to report Actions settings. An active workflow with matching bytes can report ready while the repository-wide setting is unknown. Dispatch remains disabled.
 
-The `setup` field in `--json` and `--jsonl` contains the repository and base SHA, actor, observed Actions setting, write permission diagnosis, setup state, and submission result. For a missing workflow and verified actor, `setup.state.preview.contents` contains the proposed file bytes as a string.
+### Request a draft pull request
+
+The request path is available for preview. GitHub writes are disconnected in this build. If the preview shows an approval value, copy it after reviewing the file and base commit.
+
+```sh
+gh-offload init --repo OWNER/PROJECT --open-pr --approve APPROVAL
+gh-offload init --repo OWNER/PROJECT --setup-status
+```
+
+The approval covers the repository name and ID, actor ID, default branch, base SHA, file path, and exact file bytes. A setup branch and draft PR create public metadata and may trigger ordinary repository CI. A maintainer can review the draft in GitHub.
+
+The submission protocol creates one commit on the reviewed base, then creates the setup ref. The preflight requires verified push access and enabled Actions. A push role alone cannot establish token access. Fine-grained credentials may need Contents and Workflows write access for the ref and Pull requests write access for the PR. Rulesets and organization policy can still refuse the operation. [Git refs](https://docs.github.com/en/rest/git/refs?apiVersion=2026-03-10#create-a-reference), [pull requests](https://docs.github.com/en/rest/pulls/pulls?apiVersion=2026-03-10#create-a-pull-request).
+
+Before any write, the protocol records one attempt per repository in a private local directory on Unix. The record contains identifiers and a digest of the proposed file. `--setup-status` reads the record and checks GitHub, and a repeat of the same approval uses that lookup too. An empty lookup after an interruption leaves the result unknown. Keep the record for reconciliation.
+
+GitHub creates PRs using branch names. Either branch can move between checks. If the refs, repository identity, or PR diff fail verification, a PR may already exist and the result is unresolved. Local records coordinate callers who share the same state directory. GitHub's create-only branch operation protects the fixed branch from overwrite across devices.
+
+In `--json` or `--jsonl`, read the file and approval from `setup.state.preview.contents` and `setup.state.preview.approval`. An explicit request or status check can return `setup.attempt` with a reason or a verified review URL.
 
 ## Metadata and prerequisites
 
@@ -42,9 +59,9 @@ The preview suggests a standard Linux runner. Runner availability, payer, workfl
 
 | Process exit | Typed outcome |
 | --- | --- |
-| 0 | `diagnosed`, `previewed`, `help`, or `version` |
+| 0 | `diagnosed`, `previewed`, `setup_pull_verified`, `help`, or `version` |
 | 2 | `refused` |
-| 3 | `unknown` when selected online repository or commit metadata could not be verified, or a credential-only doctor check cannot resolve the user |
+| 3 | `unknown` when setup recovery, selected online metadata, or the actor for a credential-only doctor check could not be verified |
 | 4 | `infrastructure_failure` for a local failure to generate a request ID. Output failure also exits 4. |
 
 The result includes `request_id`, `backend`, `repo_id`, `source`, `snapshot_digest`, `remote`, `phase`, `outcome`, `exit_code`, `outputs`, `error`, and `next_action`. Provider IDs are strings. An available preview includes an authentication observation, repository and workflow observations, and a plan. The preview ID is for correlation. It cannot be used to resume a job. `remote`, `snapshot_digest`, and the child `exit_code` are null. A successful preview means that the CLI prepared or diagnosed the request. The job did not run.

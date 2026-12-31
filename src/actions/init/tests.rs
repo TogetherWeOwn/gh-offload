@@ -133,7 +133,7 @@ fn inspect_fixture(
         mode: ReadMode::Online,
         intent,
     };
-    inspect_with(request, Client::new(authenticated, &mut get))
+    inspect_with(request, Client::new(authenticated, &mut get), None)
 }
 
 fn structured(report: Report, exit_code: u8) -> Value {
@@ -376,3 +376,6 @@ fn unsafe_default_branch_names_never_become_rest_paths() {
     ));
     assert!(report.refused());
 }
+
+#[cfg(unix)]
+mod proposal;
