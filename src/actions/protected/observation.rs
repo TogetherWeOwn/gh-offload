@@ -5,7 +5,6 @@ use super::*;
 use crate::{github::transport::Http, request::Repository};
 
 const WORKFLOW: &str = ".github/workflows/gh-offload-private.yml";
-const API: &str = "application/vnd.github+json";
 
 #[derive(PartialEq, Debug)]
 enum Attempt {
@@ -29,7 +28,12 @@ pub(super) fn status(
 ) -> Result<&'static str> {
     let http = Http::authenticated().ok();
     let attempt = observe(saved, run, |path| {
-        let bytes = http.as_ref()?.get_path_with_budget(path, API, None).ok()?;
+        // Keep the last successful response. Only the next GitHub read must
+        // wait for quota. Refreshing private storage is independent of it.
+        let http = http.as_ref().filter(|client| !client.exhausted())?;
+        let bytes = http
+            .run_metadata(path, std::time::Duration::from_secs(5))
+            .ok()?;
         serde_json::from_slice(&bytes).ok()
     });
     report(attempt, saved, run, record, refresh)
@@ -155,7 +159,7 @@ mod tests {
         }
     }
 
-    fn observe_fixture(change: impl FnOnce(&mut Value, &mut Value, &mut Value)) -> Option<Attempt> {
+    fn fixture(change: impl FnOnce(&mut Value, &mut Value, &mut Value)) -> [Value; 3] {
         let saved = saved();
         let mut run = json!({
             "id":9,"run_attempt":1,"event":"workflow_dispatch","path":WORKFLOW,
@@ -173,16 +177,65 @@ mod tests {
             "annotation_level":"failure","path":".github"
         }]);
         change(&mut run, &mut job, &mut notes);
-        observe(&saved, 9, |path| match path {
+        [run, json!({"total_count":1,"jobs":[job]}), notes]
+    }
+
+    fn observe_fixture(change: impl FnOnce(&mut Value, &mut Value, &mut Value)) -> Option<Attempt> {
+        let [run, jobs, notes] = fixture(change);
+        observe(&saved(), 9, |path| match path {
             "/repos/Example/Test/actions/runs/9/attempts/1" => Some(run.clone()),
-            "/repos/Example/Test/actions/runs/9/attempts/1/jobs?per_page=2" => {
-                Some(json!({"total_count":1,"jobs":[job]}))
-            }
+            "/repos/Example/Test/actions/runs/9/attempts/1/jobs?per_page=2" => Some(jobs.clone()),
             "/repos/Example/Test/check-runs/8/annotations?per_page=100" => {
                 (!notes.is_null()).then(|| notes.clone())
             }
             other => panic!("unexpected lookup {other}"),
         })
+    }
+
+    #[test]
+    fn last_api_response_preserves_evidence_and_allows_storage_refresh() {
+        use crate::actions::public_run::tests::{Reply, loopback};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let saved = saved();
+        let mut bound = json!(saved.identity);
+        bound["run_id"] = json!("9");
+        bound["run_attempt"] = json!("1");
+        for (limit, conclusion, latest, expected) in [
+            (1, "success", "succeeded", Ok("observed")),
+            (1, "success", "bound", Err("private_result_missing")),
+            (1, "failure", "failed", Ok("observed")),
+            (2, "failure", "bound", Err("private_result_missing")),
+            (3, "failure", "bound", Err("github_billing_blocked")),
+            (3, "failure", "cancelled", Ok("observed")),
+        ] {
+            let replies = fixture(|run, _, _| run["conclusion"] = json!(conclusion));
+            let calls = AtomicUsize::new(0);
+            loopback(
+                |_, _, n, _| {
+                    let index = calls.fetch_add(1, Ordering::SeqCst);
+                    assert_eq!(n, 1);
+                    assert!(index < limit);
+                    let headers = if index + 1 == limit {
+                        "X-RateLimit-Remaining: 0\r\n"
+                    } else {
+                        ""
+                    };
+                    Reply::Http(200, headers.into(), replies[index].to_string().into_bytes())
+                },
+                |ep| {
+                    let mut record = json!({"state":"bound"});
+                    let result = ep.scope(|| {
+                        status(&saved, 9, &mut record, || {
+                            Ok(json!({"state":latest,"bound":bound}))
+                        })
+                    });
+                    assert_eq!(calls.load(Ordering::SeqCst), limit);
+                    assert_eq!(result, expected);
+                    assert_eq!(record["state"], latest);
+                    assert!(record["exit_code"].is_null());
+                },
+            );
+        }
     }
 
     #[test]
