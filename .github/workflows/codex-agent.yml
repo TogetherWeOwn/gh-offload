@@ -48,7 +48,7 @@ on:
         default: ""
         type: string
       effort:
-        description: Codex reasoning effort (low, medium, high, xhigh; Codex's default when empty)
+        description: Codex reasoning effort (low, medium, high, xhigh, max, ultra or persistent; the model's default when empty)
         required: false
         default: ""
         type: string
@@ -100,7 +100,7 @@ jobs:
           [[ "$TARGET_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "repo must look like owner/name."
           [[ -z "$TARGET_REF" || "$TARGET_REF" =~ ^[A-Za-z0-9._/@-]{1,200}$ ]] || fail "ref has characters a Git ref cannot use here."
           [[ -z "$MODEL" || "$MODEL" =~ ^[A-Za-z0-9._:-]{1,80}$ ]] || fail "model has unexpected characters."
-          [[ -z "$EFFORT" || "$EFFORT" =~ ^(low|medium|high|xhigh)$ ]] || fail "effort must be low, medium, high or xhigh."
+          [[ -z "$EFFORT" || "$EFFORT" =~ ^(low|medium|high|xhigh|max|ultra|persistent)$ ]] || fail "effort must be low, medium, high, xhigh, max, ultra or persistent."
           if ! [[ "$TIMEOUT_MINUTES" =~ ^[0-9]+$ ]] || (( TIMEOUT_MINUTES < 5 || TIMEOUT_MINUTES > 300 )); then
             fail "timeout_minutes must be a whole number from 5 to 300."
           fi
