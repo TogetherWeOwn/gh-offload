@@ -1,0 +1,155 @@
+name: gh-offload public check
+run-name: gh-offload ${{ inputs.marker }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      marker:
+        description: Public request ID
+        required: true
+        type: string
+      request:
+        description: Version 1 public request JSON
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  public-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Validate and run the public check
+        shell: bash
+        env:
+          GH_OFFLOAD_POLICY: >-
+            {}
+        run: |
+          python3 -I - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import tempfile
+          import time
+
+          class Refusal(Exception):
+              pass
+
+          def require(condition, reason):
+              if not condition:
+                  raise Refusal(reason)
+
+          def unique_fields(pairs):
+              result = {}
+              for key, value in pairs:
+                  require(key not in result, "duplicate JSON field")
+                  result[key] = value
+              return result
+
+          def read_request():
+              env = os.environ
+              policy = json.loads(env["GH_OFFLOAD_POLICY"])
+              require(bool(policy), "missing project policy")
+              require(env["GITHUB_SERVER_URL"] == "https://github.com"
+                      and env["RUNNER_ENVIRONMENT"] == "github-hosted"
+                      and env["GITHUB_EVENT_NAME"] == "workflow_dispatch", "unexpected run context")
+              require(env["GITHUB_RUN_ATTEMPT"] == "1", "reruns are refused")
+              with open(env["GITHUB_EVENT_PATH"], "rb") as event_file:
+                  payload = event_file.read(131073)
+              require(len(payload) <= 131072, "event too large")
+              event = json.loads(payload.decode("utf-8"), object_pairs_hook=unique_fields)
+              repo = event["repository"]
+              require(repo["private"] is False
+                      and repo.get("visibility", "public") == "public", "repository must be public")
+              require(repo["id"] == policy["repository_id"]
+                      and env["GITHUB_REPOSITORY_ID"] == str(policy["repository_id"])
+                      and env["GITHUB_REPOSITORY"] == policy["repository"], "unexpected repository")
+              require(env["GITHUB_ACTOR_ID"] == str(policy["actor_id"]), "actor is not approved")
+              require(repo["default_branch"] == policy["default_branch"]
+                      and env["GITHUB_REF"] == "refs/heads/" + policy["default_branch"]
+                      and env["GITHUB_WORKFLOW_REF"] == policy["workflow_ref"], "unexpected workflow ref")
+
+              inputs = event["inputs"]
+              require(set(inputs) == {"marker", "request"}, "unexpected dispatch inputs")
+              body = inputs["request"]
+              require(isinstance(body, str) and len(body.encode("utf-8")) <= 8192, "invalid request size")
+              request = json.loads(body, object_pairs_hook=unique_fields)
+              require(isinstance(request, dict) and request.keys() == {
+                  "version", "publication", "repository_id", "actor_id", "workflow_ref",
+                  "workflow_sha", "source_sha", "marker", "issued_at", "expires_at", "argv",
+              }, "unexpected request fields")
+              require(type(request["version"]) is int and request["version"] == 1
+                      and request["publication"] == "public", "expected a version 1 public request")
+              marker = request["marker"]
+              require(isinstance(marker, str) and re.fullmatch(r"[a-f0-9]{32}", marker)
+                      and marker == inputs["marker"], "invalid request marker")
+              require(request["repository_id"] == str(policy["repository_id"])
+                      and request["actor_id"] == str(policy["actor_id"])
+                      and request["workflow_ref"] == policy["workflow_ref"], "unexpected request identity")
+              workflow_sha = request["workflow_sha"]
+              require(isinstance(workflow_sha, str) and re.fullmatch(r"[a-f0-9]{40}", workflow_sha)
+                      and env["GITHUB_WORKFLOW_SHA"] == env["GITHUB_SHA"] == workflow_sha,
+                      "unexpected workflow revision")
+              require(request["source_sha"] == (policy["source_sha"] or workflow_sha),
+                      "source revision is not approved")
+              check_deadline(request)
+
+              argv = request["argv"]
+              require(isinstance(argv, list) and 1 <= len(argv) <= 64
+                      and all(isinstance(arg, str) and "\0" not in arg
+                              and len(arg.encode("utf-8")) <= 4096 for arg in argv)
+                      and argv[0] and not argv[0].startswith("-"), "invalid argv")
+              return policy, request
+
+          def check_deadline(request):
+              issued, expires = request["issued_at"], request["expires_at"]
+              require(type(issued) is int and type(expires) is int
+                      and issued <= int(time.time()) < expires <= issued + 900
+                      and issued >= 0, "invalid or expired deadline")
+
+          def checkout(policy, source_sha, cwd, task_env):
+              git_env = dict(task_env, HOME=cwd, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                             GIT_TERMINAL_PROMPT="0")
+              git = ["git", "-c", "http.followRedirects=false", "-c", "core.hooksPath=" + os.devnull]
+              url = "https://github.com/" + policy["repository"] + ".git"
+              for args in [
+                  ["init", "--quiet", "--template="],
+                  ["fetch", "--quiet", "--depth=1", "--no-tags", "--no-recurse-submodules", "--", url, source_sha],
+                  ["checkout", "--quiet", "--detach", "FETCH_HEAD"],
+              ]:
+                  subprocess.run(git + args, cwd=cwd, env=git_env, stdin=subprocess.DEVNULL, check=True)
+              head = subprocess.check_output(git + ["rev-parse", "--verify", "HEAD"], cwd=cwd, env=git_env)
+              require(head == source_sha.encode("ascii") + b"\n", "checkout revision mismatch")
+
+          def main():
+              try:
+                  policy, request = read_request()
+              except Refusal as exc:
+                  print(f"Task skipped: {exc}", flush=True)
+                  return 78
+              except (KeyError, TypeError, ValueError, RecursionError, OSError):
+                  print("Task skipped: malformed request or run context", flush=True)
+                  return 78
+
+              try:
+                  task_env = {key: os.environ[key] for key in ("PATH", "HOME", "LANG") if key in os.environ}
+                  task_env["CI"] = "true"
+                  cwd = tempfile.mkdtemp(prefix="gh-offload-", dir=os.environ["GITHUB_WORKSPACE"])
+                  checkout(policy, request["source_sha"], cwd, task_env)
+                  check_deadline(request)
+                  child = subprocess.Popen(request["argv"], cwd=cwd, env=task_env, stdin=subprocess.DEVNULL)
+              except (KeyError, OSError, subprocess.SubprocessError, Refusal):
+                  print("Task skipped: checkout, deadline, or command launch failed", flush=True)
+                  return 78
+
+              print("Task started", flush=True)
+              code = child.wait()
+              code = code if code >= 0 else 128 - code
+              print(f"Task exited: {code}", flush=True)
+              return code
+
+          raise SystemExit(main())
+          PY
