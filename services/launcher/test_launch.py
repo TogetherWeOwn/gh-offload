@@ -516,6 +516,52 @@ time.sleep(0.5)
         self.assertIn(b"+state", self.outputs["changes.patch"])
         self.assertEqual([key[:7] for key in self.outputs if key.startswith("save-")], ["save-01"])
 
+    def test_excessive_diff_or_selected_output_stops_work_at_the_save(self):
+        for tracked in [False, True]:
+            with self.subTest(tracked=tracked):
+                marker = self.root / "continued"
+                self.task.update(
+                    argv=["python3", "-c", f"""
+from pathlib import Path
+import sys, time
+if {tracked}:
+    Path('tracked').write_bytes(b'x' * (64 * 1024 * 1024 + 1))
+else:
+    Path('tracked').write_text('edit')
+    with open('large', 'wb') as file:
+        file.truncate(64 * 1024 * 1024)
+print('ready', flush=True)
+time.sleep(4)
+Path(sys.argv[1]).touch()
+""", str(marker)],
+                    outputs=[] if tracked else ["large"],
+                )
+                self.launch(responses={"delay_on": "events/1"})
+                self.assertFalse(marker.exists())
+                self.assertEqual(self.completed["exit_code"], 137)
+                self.assertEqual(self.events[-1]["data"], "checkpoint_failed")
+                self.assertFalse(any(key.startswith("save-02-") for key in self.outputs))
+
+    def test_failed_save_and_event_still_drain_and_collect(self):
+        self.task.update(
+            argv=["python3", "-c", """
+from pathlib import Path
+import subprocess, time
+subprocess.Popen(["sh", "-c", "sleep 4; echo late"], start_new_session=True)
+Path("tracked").write_text("state")
+print("updated", flush=True)
+time.sleep(6)
+"""],
+            outputs=["tracked"],
+        )
+        key = "outputs/blob-" + hashlib.sha256(b"state").hexdigest()
+        self.launch(responses={"delay_on": "events/1", key: [[503, {}]], "events/2": [[503, {}]]})
+        self.assertEqual(self.completed["exit_code"], 137)
+        self.assertEqual(self.events[-1]["data"], "output_incomplete")
+        self.assertNotIn("late", "".join(event["data"] for event in self.events))
+        self.assertEqual(self.outputs["file-1"], b"state")
+        self.assertIn("receipt.json", self.outputs)
+
     def test_baseline_failure_prevents_execution(self):
         marker = self.root / "started"
         self.task["argv"] = ["touch", str(marker)]

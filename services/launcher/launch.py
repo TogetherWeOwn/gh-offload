@@ -309,24 +309,34 @@ def run_task(job, task, work, env, saves):
                 decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
                 streams.register(getattr(child, name), selectors.EVENT_READ, (name, decoder))
 
-            def emit(key, block):
+            checkpoint_failed = False
+
+            def event(stream, data):
                 nonlocal seq
+                seq += 1
+                try:
+                    job.put(f"events/{seq}", {"stream": stream, "data": data})
+                except (ValueError, OSError, http.client.HTTPException):
+                    # An error reporting a failed save must not skip final collection.
+                    if not checkpoint_failed:
+                        raise
+
+            def emit(key, block):
                 name, decoder = key.data
                 text = decoder.decode(block, final=not block)
                 if text:
-                    seq += 1
-                    job.put(f"events/{seq}", {"stream": name, "data": text})
+                    event(name, text)
 
             while streams.get_map() or child.poll() is None:
                 if drain_until is None and child.poll() is None:
                     try:
                         saves.tick()
-                    except (ValueError, OSError, http.client.HTTPException, subprocess.SubprocessError):
-                        # Stop work that can no longer be saved. Still try final collection.
+                    except (ValueError, OverflowError, OSError, http.client.HTTPException, subprocess.SubprocessError):
+                        checkpoint_failed = True
+                        if drain_until is None:
+                            drain_until = time.monotonic() + 2
                         stop()
-                        seq += 1
-                        job.put(f"events/{seq}", {"stream": "system", "data": "checkpoint_failed"})
-                        saves.next_save = float("inf")
+                        event("system", "checkpoint_failed")
                 if drain_until is not None and time.monotonic() >= drain_until:
                     # Freeze both pipes before any more network I/O. A detached
                     # writer could otherwise refill them during every upload.
@@ -346,7 +356,7 @@ def run_task(job, task, work, env, saves):
                             emit(key, data[offset:offset + 32768])
                         emit(key, b"")
                     if incomplete:
-                        job.put(f"events/{seq + 1}", {"stream": "system", "data": "output_incomplete"})
+                        event("system", "output_incomplete")
                     break
                 for key, _ in streams.select(timeout=0.5):
                     block = os.read(key.fd, 32 * 1024)
@@ -378,7 +388,9 @@ def changes(work, env, sha):
     ) as diff:
         try:
             data = diff.stdout.read(MAX_RECOVERY + 1)
-            require(len(data) <= MAX_RECOVERY and diff.wait() == 0)
+            if len(data) > MAX_RECOVERY:
+                raise OverflowError()
+            require(diff.wait() == 0)
             return data
         finally:
             diff.kill()
@@ -387,7 +399,8 @@ def changes(work, env, sha):
 def selected_bytes(root, path, remaining):
     with regular_file(root, path) as file:
         info = os.fstat(file.fileno())
-        require(info.st_size <= remaining)
+        if info.st_size > remaining:
+            raise OverflowError()
         data = file.read(info.st_size + 1)
         require(
             len(data) == info.st_size
@@ -430,13 +443,10 @@ class Checkpoints:
         self.generation += 1
         self.next_save = time.monotonic() + 60 if self.generation < 16 else float("inf")
         captured_at = int(time.time())
-        try:
-            files = self.capture()
-            # Do not publish a generation if the observed bytes changed during capture.
-            require(files == self.capture())
-        except (ValueError, OSError):
-            if self.generation == 1:
-                raise
+        files = self.capture()
+        # A concurrent edit can skip this generation. A hard failure must stop the task.
+        if files != self.capture():
+            require(self.generation != 1)
             return
         manifest = {
             "version": 1,
@@ -480,14 +490,14 @@ def collect(job, task, result, root, work, env):
     try:
         require(os.path.samestat(os.fstat(root), os.stat(work, follow_symlinks=False)))
         patch = changes(work, env, task["sha"])
-    except (ValueError, OSError):
+    except (ValueError, OverflowError, OSError):
         job.complete(code or 74)
         return code or 74
     remaining = MAX_RECOVERY - len(patch)
     for index, path in enumerate(task["outputs"], 1):
         try:
             data = selected_bytes(root, path, remaining)
-        except (ValueError, OSError):
+        except (ValueError, OverflowError, OSError):
             code = code or 74
             continue
         upload(f"file-{index}", path, data)
