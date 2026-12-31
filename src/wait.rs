@@ -1,6 +1,6 @@
 use std::io::{self, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::actions::observe::Observer;
@@ -19,12 +19,12 @@ pub(crate) fn run(
     stdout: &mut impl Write,
     progress: &mut impl Write,
 ) -> io::Result<u8> {
-    let Some(_signal) = Interrupt::install() else {
+    let Some(signal) = Interrupt::install() else {
         let record = Record::status_error(id, None, Error::WaitSignalUnavailable, None).into_wait();
         output::write(stdout, format, &record)?;
         return Ok(record.code());
     };
-    run_with_clock(id, timeout, format, stdout, progress, &SystemClock)
+    run_with_clock(id, timeout, format, stdout, progress, &signal)
 }
 
 pub(crate) fn run_with_clock(
@@ -156,15 +156,18 @@ impl<C: Clock> Timing<'_, C> {
     }
 }
 
-struct SystemClock;
+static INTERRUPTS: AtomicUsize = AtomicUsize::new(0);
+static HANDLER: Mutex<Option<Handler>> = Mutex::new(None);
 
-impl Clock for SystemClock {
+struct Interrupt(usize);
+
+impl Clock for Interrupt {
     fn now(&self) -> Instant {
         Instant::now()
     }
 
     fn interrupted(&self) -> bool {
-        INTERRUPTED.load(Ordering::Relaxed)
+        INTERRUPTS.load(Ordering::Relaxed) != self.0
     }
 
     fn sleep(&self, delay: Duration) {
@@ -172,23 +175,47 @@ impl Clock for SystemClock {
     }
 }
 
-static INTERRUPTED: AtomicBool = AtomicBool::new(false);
-static SIGNAL_LOCK: Mutex<()> = Mutex::new(());
-
-struct Interrupt {
+struct Handler {
     previous: libc::sigaction,
-    _lock: MutexGuard<'static, ()>,
+    waiters: usize,
 }
 
 extern "C" fn interrupt(_: libc::c_int) {
-    INTERRUPTED.store(true, Ordering::Relaxed);
+    INTERRUPTS.fetch_add(1, Ordering::Relaxed);
 }
 
 impl Interrupt {
     fn install() -> Option<Self> {
-        let lock = SIGNAL_LOCK.try_lock().ok()?;
-        INTERRUPTED.store(false, Ordering::Relaxed);
-        // The handler only writes a lock-free atomic. Restore the caller's disposition on drop.
+        let mut handler = HANDLER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let start = INTERRUPTS.load(Ordering::Relaxed);
+        if let Some(active) = &mut *handler {
+            active.waiters += 1;
+        } else {
+            *handler = Some(Handler::install()?);
+        }
+        Some(Self(start))
+    }
+}
+
+impl Drop for Interrupt {
+    fn drop(&mut self) {
+        let mut handler = HANDLER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(active) = &mut *handler {
+            active.waiters -= 1;
+            if active.waiters == 0 {
+                *handler = None;
+            }
+        }
+    }
+}
+
+impl Handler {
+    fn install() -> Option<Self> {
+        // The handler only touches a lock-free atomic.
         unsafe {
             let mut action: libc::sigaction = std::mem::zeroed();
             libc::sigemptyset(&mut action.sa_mask);
@@ -199,13 +226,13 @@ impl Interrupt {
             }
             Some(Self {
                 previous: previous.assume_init(),
-                _lock: lock,
+                waiters: 1,
             })
         }
     }
 }
 
-impl Drop for Interrupt {
+impl Drop for Handler {
     fn drop(&mut self) {
         unsafe { libc::sigaction(libc::SIGINT, &self.previous, std::ptr::null_mut()) };
     }

@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::io;
 use std::process::Command;
+use std::sync::mpsc;
 use std::time::Instant;
 
 use super::*;
@@ -305,6 +306,57 @@ fn wait_applies_the_local_deadline_to_an_in_flight_read() {
         assert_eq!(records(&stdout)[0]["error"]["reason"], "wait_timed_out");
         assert!(started.elapsed() < Duration::from_secs(5));
     });
+}
+
+#[test]
+fn concurrent_waits_can_observe_the_same_binding() {
+    struct HoldAtStart {
+        entered: mpsc::Sender<()>,
+        release: Option<mpsc::Receiver<()>>,
+    }
+
+    impl Write for HoldAtStart {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            if let Some(release) = self.release.take() {
+                self.entered.send(()).unwrap();
+                release.recv_timeout(Duration::from_secs(8)).unwrap();
+            }
+            Ok(())
+        }
+    }
+
+    loopback(
+        true,
+        completed("success")
+            .into_iter()
+            .chain(completed("success"))
+            .collect(),
+        |endpoint| {
+            thread::scope(|scope| {
+                let (entered, waiting) = mpsc::channel();
+                let (resume, release) = mpsc::channel();
+                let first = scope.spawn(move || {
+                    endpoint.scope(|| {
+                        let mut progress = HoldAtStart {
+                            entered,
+                            release: Some(release),
+                        };
+                        let args = ["wait", ID, "--timeout", "10"].map(Into::into);
+                        crate::run_with_progress(args, &mut Vec::new(), &mut progress).unwrap()
+                    })
+                });
+                waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+                let stdout = invoke(&["wait", ID, "--timeout", "2", "--json"], 3);
+                assert_eq!(records(&stdout)[0]["provider"]["conclusion"], "success");
+                resume.send(()).unwrap();
+                assert_eq!(first.join().unwrap(), 3);
+            });
+        },
+    );
 }
 
 #[test]
