@@ -1,4 +1,4 @@
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 #[path = "support/pre_fast.rs"]
 mod pre_fast;
@@ -39,9 +39,16 @@ esac
     let file =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/codex-agent.yml");
     let command = || {
-        let mut cmd = Command::new(&helper);
-        cmd.env_clear()
-            .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
+        let mut cmd = Command::new("/bin/bash");
+        cmd.arg(&helper)
+            .env_clear()
+            .env(
+                "PATH",
+                format!(
+                    "{}:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin",
+                    dir.display()
+                ),
+            )
             .env("HOME", dir)
             .env("FILE", &file)
             .env("ENROLLED", "9")
@@ -97,7 +104,7 @@ esac
     assert!(output.status.success(), "{output:?}");
     let posts = fs::read_to_string(dir.join("posted")).unwrap();
     let post = posts.lines().last().unwrap();
-    assert!(post.contains("-f fast=true "));
+    assert!(post.ends_with("-f fast=true"));
     assert!(post.contains("-f model=gpt-6.3-astra -f effort=high "));
     let legacy = dir.join("legacy.yml");
     fs::write(

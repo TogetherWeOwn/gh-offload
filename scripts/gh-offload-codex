@@ -145,11 +145,10 @@ if [[ $mode == start ]]; then
 	[[ -n "${prompt//[[:space:]]/}" ]] || die "give a prompt (see --help)" 2
 	# Bash randomness only: some systems shadow od or xxd with other programs.
 	job_id=$(printf 'codex-%s-%04x%04x%04x' "$(date -u +%Y%m%dT%H%M%SZ)" "$RANDOM" "$RANDOM" "$$")
-	fields=()
+	fields=(-f job_id="$job_id" -f prompt="$prompt" -f repo="$target_repo"
+		-f ref="$ref" -f model="$model" -f effort="$effort" -f timeout_minutes="$timeout")
 	if (( fast )); then fields+=(-f fast=true); fi
-	gh workflow run "$WORKFLOW" --repo "$DISPATCH_REPO" --ref "$branch" "${fields[@]}" \
-		-f job_id="$job_id" -f prompt="$prompt" -f repo="$target_repo" \
-		-f ref="$ref" -f model="$model" -f effort="$effort" -f timeout_minutes="$timeout" > /dev/null ||
+	gh workflow run "$WORKFLOW" --repo "$DISPATCH_REPO" --ref "$branch" "${fields[@]}" > /dev/null ||
 		die "GitHub refused the dispatch"
 	note "Started $job_id: Codex in $target_repo${ref:+ at $ref}."
 elif [[ ${#words[@]} -gt 0 ]]; then
