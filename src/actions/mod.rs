@@ -1,5 +1,6 @@
 //! Render an inactive GitHub Actions workflow and model recoverable submission.
 
+pub mod admission;
 pub(crate) mod init;
 #[cfg(unix)]
 pub(crate) mod public_run;
