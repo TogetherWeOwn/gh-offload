@@ -35,7 +35,7 @@ gh-offload agent --provider codex --repo OWNER/NAME --model gpt-6.2-sol --effort
 
 The CLI waits for Codex, prints the reply, and saves the patch under `gh-offload-results/REQUEST_ID/`. Add `--detach` to get the request ID immediately. [Follow the run and fetch its files](docs/cli.md#run-codex-on-a-github-machine).
 
-`scripts/gh-offload-codex` remains available as a fallback.
+The [gh-offload-codex skill](.agents/skills/gh-offload-codex/SKILL.md) shows agents how to dispatch public tasks, reconnect, and review patches. It also covers the [shell helper](scripts/gh-offload-codex). To use the skill in other repositories, copy its folder into `~/.agents/skills/`. Install the CLI or helper separately.
 
 Codex uses the operator's ChatGPT subscriptions without any sign-in on the runner. The runner joins the operator's NetBird network as a temporary peer that can reach only Switcher's sharing port on the operator's server, and Codex's requests go through that [Switcher](https://github.com/00xmario/Switcher). Tokens and their refreshes stay on the server. Details are in [codex-agent.yml](.github/workflows/codex-agent.yml).
 
