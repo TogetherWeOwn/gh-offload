@@ -159,10 +159,10 @@ impl<'a> Client<'a> {
         }
     }
 
-    pub(crate) fn proposal_pulls(
+    pub(crate) fn proposal_pulls<T: for<'de> Deserialize<'de>>(
         &mut self,
         project: &Project,
-    ) -> Result<Vec<ProposalPull>, ReadIssue> {
+    ) -> Result<Vec<T>, ReadIssue> {
         let (owner, _) = project
             .metadata
             .name

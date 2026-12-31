@@ -404,7 +404,10 @@ fn vacant(client: &mut Client<'_>, project: &Project) -> Result<(), Reason> {
 }
 
 fn no_pulls(client: &mut Client<'_>, project: &Project) -> Result<(), Reason> {
-    if !client.proposal_pulls(project)?.is_empty() {
+    if !client
+        .proposal_pulls::<serde::de::IgnoredAny>(project)?
+        .is_empty()
+    {
         return Err(Reason::ExistingPull);
     }
     Ok(())
@@ -590,7 +593,7 @@ fn verify_pull(
     let project = project_at(client, repo, claim, actor, base)?;
     require_head(client, &project, head)?;
     let body = pull_body(claim);
-    let pulls = client.proposal_pulls(&project)?;
+    let pulls: Vec<ProposalPull> = client.proposal_pulls(&project)?;
     let listed = match pulls.as_slice() {
         [] => return Err(Reason::PullUnconfirmed),
         [pull] => pull,

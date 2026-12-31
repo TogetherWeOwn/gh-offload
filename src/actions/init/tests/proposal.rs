@@ -168,15 +168,19 @@ fn head_ref(head: &str) -> Value {
 }
 
 fn invoke(client: Client<'_>, home: &Path, intent: Intent) -> Report {
-    inspect_with(
-        Request {
-            repo: Repository::parse("example/fixture").unwrap(),
-            mode: ReadMode::Online,
-            intent,
-        },
-        client,
-        Some(home),
-    )
+    let mut args = vec!["init".into(), "--repo".into(), "example/fixture".into()];
+    match intent {
+        Intent::Preview => {}
+        Intent::OpenPullRequest => args.push("--open-pr".into()),
+        Intent::Approved(approval) => {
+            args.extend(["--open-pr".into(), "--approve".into(), approval.into()]);
+        }
+        Intent::Status => args.push("--setup-status".into()),
+    }
+    let Ok(crate::cli::Invocation::Init(request)) = crate::cli::parse(args).1 else {
+        panic!("fixture command must parse as init");
+    };
+    inspect_with(request, client, Some(home))
 }
 
 fn inspect(server: &Mutex<GitHub>, home: &Path, intent: Intent, writes: bool) -> Report {
@@ -455,6 +459,55 @@ fn concurrent_callers_share_the_durable_claim() {
         assert_eq!(finished["attempt"]["review_url"], REVIEW_URL);
     });
     assert_eq!(server.lock().unwrap().posts, POSTS);
+}
+
+#[test]
+fn separate_state_directories_race_on_the_create_only_ref() {
+    let server = Mutex::new(GitHub::new());
+    let first_home = tempfile::tempdir().unwrap();
+    let second_home = tempfile::tempdir().unwrap();
+    let approval = approved(&server, first_home.path());
+    let before_ref = Barrier::new(2);
+    let run = |home: &Path| {
+        let mut get = |path: &str, media: &str| server.lock().unwrap().get(path, media);
+        let mut post = |path: &str, data: Value| {
+            if path == NEW_REF {
+                before_ref.wait();
+            }
+            server.lock().unwrap().post(path, data)
+        };
+        let client = Client::new(true, &mut get).with_post(&mut post);
+        invoke(client, home, Intent::Approved(approval.clone()))
+    };
+    let (a, b) = thread::scope(|scope| {
+        let first = scope.spawn(|| run(first_home.path()));
+        let second = run(second_home.path());
+        (first.join().unwrap(), second)
+    });
+    let first_won = a.verified_attempt();
+    let (winner, loser, loser_home) = if first_won {
+        (a, b, &second_home)
+    } else {
+        (b, a, &first_home)
+    };
+    assert_eq!(structured(winner, 0)["attempt"]["review_url"], REVIEW_URL);
+    assert_eq!(
+        structured(loser, 3)["attempt"]["reason"]["issue"]["status"],
+        422
+    );
+    assert_no_link(&status(&server, loser_home.path(), 3));
+    let posts = &server.lock().unwrap().posts;
+    assert_eq!(
+        posts.iter().filter(|path| path.as_str() == NEW_REF).count(),
+        2
+    );
+    assert_eq!(
+        posts
+            .iter()
+            .filter(|path| path.as_str() == NEW_PULL)
+            .count(),
+        1
+    );
 }
 
 #[test]
