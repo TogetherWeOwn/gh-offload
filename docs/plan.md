@@ -1,6 +1,6 @@
 # Release plan for gh offload
 
-**P1 standalone preview and P3 public dispatch preview.** The Rust CLI can inspect GitHub metadata and preview setup. On Unix it can open an explicitly approved draft setup pull request and submit or recover an approved disposable public check against an installed workflow. Public Codex dispatch and retrieval have run on GitHub. The remaining P0 trials still apply.
+**Public preview.** The Rust CLI can inspect GitHub metadata and preview setup. On Unix it can open an explicitly approved draft setup pull request and submit or recover an approved disposable public check against an installed workflow. [Live public checks](evidence/public-checks.md) cover a native snapshot, cancellation, selected files and a small batch. Public Codex jobs have returned patches. Private execution, larger workloads and the remaining acceptance trials still need evidence. The checkboxes below track complete milestones.
 
 Start with [the preview commands](cli.md), [the planned command contract](design.md), [platform evidence](research.md), or [the revised engineering brief](brief.md).
 

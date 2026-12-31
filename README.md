@@ -2,7 +2,7 @@
 
 Run Codex against a public GitHub repository or preview a development task against an exact commit. The standalone Rust CLI reports the source, potential runner charges, who could see a future run, and which prerequisites still need verification.
 
-**Public dispatch preview.** Install from source with stable Rust. On Unix, you can approve a draft setup pull request for an eligible public repository and submit a disposable public check after the reviewed workflow is installed. The live setup, dispatch, recovery, storage, and subscription isolation trials are pending. See the [merge and release policy](docs/plan.md#merge-and-release-policy).
+**Public preview.** Install from source with stable Rust. On Unix, you can approve a draft setup pull request for an eligible public repository and submit a disposable check after the reviewed workflow is installed. [Public trials](docs/evidence/public-checks.md) verified command exits, a native snapshot, selected output, cancellation, reconnection and a two-task batch. Use synthetic data only for private trials. See the [merge and release policy](docs/plan.md#merge-and-release-policy).
 
 ## Install and preview
 
@@ -38,10 +38,10 @@ To use it across repositories, copy the entire `.agents/skills/gh-offload` direc
 
 ## Run Codex on a GitHub machine
 
-On Linux or macOS, set `GH_OFFLOAD_GITHUB_TOKEN` to an approved token with Actions write access to the dispatch repository. Use a public target. **The prompt, reply, and patch are public** in the dispatch repository's Actions run.
+On Linux or macOS, set `GH_OFFLOAD_GITHUB_TOKEN` to an approved token with Actions write access to the dispatch repository. Use the same public project for `--repo` and `--via`. Verify its reviewed workflow and protected environment first. The supplied job is scoped to `TogetherWeOwn/gh-offload` and skips other repositories if copied unchanged. **The prompt, reply, and patch are public** in the dispatch repository's Actions run.
 
 ```sh
-gh-offload agent --provider codex --repo OWNER/NAME --model gpt-6.2-sol --effort high --public -- \
+gh-offload agent --provider codex --repo OWNER/NAME --via OWNER/NAME --model gpt-6.2-sol --effort high --public -- \
   "Fix the failing test in src/lib.rs and run cargo test"
 ```
 
