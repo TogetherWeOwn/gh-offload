@@ -6,6 +6,18 @@ Run a development task on a standard GitHub Actions runner in its own repository
 
 [Review the plan](docs/plan.md) · [Read the command contract](docs/design.md) · [Check the research](docs/research.md) · [Read the project brief](docs/brief.md)
 
+## Run Codex on a GitHub machine today
+
+`scripts/gh-offload-codex` is an interim tool until the Rust CLI exists. It starts unmodified Codex on a GitHub-hosted runner against a public repository and waits for the result:
+
+```sh
+scripts/gh-offload-codex --repo OWNER/NAME "Fix the failing test in src/lib.rs and run cargo test"
+scripts/gh-offload-codex --repo OWNER/NAME --detach "..."   # prints a JOB_ID
+scripts/gh-offload-codex wait JOB_ID --apply                 # fetch the reply and apply the patch
+```
+
+Codex uses the operator's ChatGPT subscriptions without any sign-in on the runner. The runner joins the operator's NetBird network as a temporary peer that can reach only Switcher's sharing port on the operator's server, and Codex's requests go through that [Switcher](https://github.com/00xmario/Switcher). Tokens and their refreshes stay on the server. The prompt, the reply and the patch are public, because they appear in this public repository's Actions run. Details are in [codex-agent.yml](.github/workflows/codex-agent.yml).
+
 ## What happens the first time
 
 1. Choose a repository and describe the job to your agent or run the command yourself. The CLI checks whether the repository is ready.
