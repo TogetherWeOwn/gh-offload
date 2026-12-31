@@ -503,6 +503,19 @@ time.sleep(0.5)
             self.assertEqual(self.completed["exit_code"], 78)
             self.assertEqual(self.calls, ["claim", "complete"])
 
+    def test_lost_periodic_upload_preserves_baseline_and_final_collection(self):
+        self.task.update(
+            argv=["sh", "-c", "printf state > tracked; echo ready; sleep 6"],
+            outputs=["tracked"],
+        )
+        key = "outputs/blob-" + hashlib.sha256(b"state").hexdigest()
+        self.launch(responses={"delay_on": "events/1", key: [[503, {}]]})
+        self.assertEqual(self.events[-1], {"stream": "system", "data": "checkpoint_failed"})
+        self.assertEqual(self.completed["exit_code"], 137)
+        self.assertEqual(self.outputs["file-1"], b"state")
+        self.assertIn(b"+state", self.outputs["changes.patch"])
+        self.assertEqual([key[:7] for key in self.outputs if key.startswith("save-")], ["save-01"])
+
     def test_baseline_failure_prevents_execution(self):
         marker = self.root / "started"
         self.task["argv"] = ["touch", str(marker)]

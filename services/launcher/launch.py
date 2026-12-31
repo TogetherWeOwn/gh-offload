@@ -319,7 +319,14 @@ def run_task(job, task, work, env, saves):
 
             while streams.get_map() or child.poll() is None:
                 if drain_until is None and child.poll() is None:
-                    saves.tick()
+                    try:
+                        saves.tick()
+                    except (ValueError, OSError, http.client.HTTPException, subprocess.SubprocessError):
+                        # Stop work that can no longer be saved. Still try final collection.
+                        stop()
+                        seq += 1
+                        job.put(f"events/{seq}", {"stream": "system", "data": "checkpoint_failed"})
+                        saves.next_save = float("inf")
                 if drain_until is not None and time.monotonic() >= drain_until:
                     # Freeze both pipes before any more network I/O. A detached
                     # writer could otherwise refill them during every upload.
@@ -420,9 +427,8 @@ class Checkpoints:
     def tick(self):
         if time.monotonic() < self.next_save:
             return
-        self.next_save = time.monotonic() + 60
         self.generation += 1
-        require(self.generation <= 16)
+        self.next_save = time.monotonic() + 60 if self.generation < 16 else float("inf")
         captured_at = int(time.time())
         try:
             files = self.capture()
