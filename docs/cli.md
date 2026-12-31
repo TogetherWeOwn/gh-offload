@@ -41,6 +41,8 @@ The runner timeout defaults to 60 minutes and accepts 5 to 300 whole minutes. Th
 
 The CLI dispatches [codex-agent.yml](../.github/workflows/codex-agent.yml) on the default branch of `TogetherWeOwn/gh-offload`. Set `GH_OFFLOAD_AGENT_REPO` to change the dispatch repository, or use `--via OWNER/NAME` to override both settings. Only choose a repository whose workflow you trust. It needs a compatible workflow and runner configuration. The supplied workflow restricts its job to `TogetherWeOwn/gh-offload`.
 
+The Actions URL, logs and artifacts belong to the workflow host. The runner checks out the public project given by `--repo` under `work/`. For a review, pin the commit with `--sha` and verify `repo` and `base_sha` in the returned `result.json`. Ordinary `run` and `batch` commands use workflows installed in the target repositories.
+
 By default the CLI waits, prints Codex's reply, and saves the files under `./gh-offload-results/REQUEST_ID/`. Inspect `changes.patch` before applying it. The CLI leaves your checkout unchanged. With `--detach`, stdout gives the request ID or a structured acknowledgement. Use that ID on the same machine to reconnect.
 
 ```sh

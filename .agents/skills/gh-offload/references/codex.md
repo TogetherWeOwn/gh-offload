@@ -6,6 +6,7 @@ Use this mode when Codex itself should work remotely. With `agent --provider cod
 
 - Use a trusted public repository and revision. The workflow gives Codex full access to the disposable runner.
 - Check the dispatch destination before sending a prompt. Both clients default to `TogetherWeOwn/gh-offload`. The Rust CLI uses `GH_OFFLOAD_AGENT_REPO` or an explicit `--via` override. The shell helper uses `GH_OFFLOAD_REPO`. Use only a trusted workflow.
+- Use `--repo` to choose the target project. The run URL, logs and artifacts belong to the workflow host. Seeing `gh-offload` in the URL is expected even when the runner checks out another project. Keep the default host for the supplied workflow.
 - The prompt, reply, patch, transcript, and diagnostics are public. Keep unpublished findings out of the job.
 - The Rust CLI accepts `--sha` for a full commit ID. Both clients accept `--ref` for a branch, tag, or commit. Otherwise the runner uses the default branch.
 - State the goal, relevant files, and checks to run. Ask Codex to leave edits uncommitted and report test results. The supplied workflow returns a patch and has read-only repository access.
@@ -48,7 +49,7 @@ The job timeout is in minutes. The local wait timeout is in seconds. For remote 
 
 An attached run or `fetch` returns the Codex exit code when it verifies the result. In JSON, check for `outcome` equal to `command_exited` and inspect `exit_code`. A completed workflow alone cannot confirm the task succeeded.
 
-In `gh-offload-results/REQUEST_ID/`, check `base_sha` in `result.json` against the intended checkout. Read `reply.md` if present. Failed jobs can omit it, so check `stderr.txt` and `transcript.txt` for details. Inspect `changes.patch` before applying it. Run the relevant checks in an approved environment before proposing the changes.
+In `gh-offload-results/REQUEST_ID/`, verify `repo` and `base_sha` in `result.json` against the intended project and commit. If either differs, stop. For a PR review, check that the head is still current. Read `reply.md` if present. Failed jobs can omit it, so check `stderr.txt` and `transcript.txt` for details. Inspect `changes.patch` before applying it. Run the relevant checks in an approved environment before proposing the changes.
 
 ## Handle throttling and failures
 
