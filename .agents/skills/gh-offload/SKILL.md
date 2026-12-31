@@ -19,6 +19,8 @@ If asked to run Claude Code, Antigravity, or another unsupported agent on the ru
 
 ## Before dispatch
 
+If work depends on a trusted local checkout, run `gh-offload source inspect --sha FULL_SHA --json` there. Keep paths private. When `source.decision_required` is true, identify what the runner would miss. Use the published revision only if it matches the caller's intent. Keep local edits off public runners. Stop if the intended source is unclear.
+
 Use `gh-offload doctor --offline` to check the local CLI without contacting GitHub. For authenticated CLI operations, supply `GH_OFFLOAD_GITHUB_TOKEN` through the caller's approved credential manager.
 
 Confirm authorization for the public run and any cost. Check the target repository, revision, and workflow. The runner starts from a clean GitHub checkout. Local changes stay local.

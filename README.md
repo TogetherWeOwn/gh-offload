@@ -18,6 +18,8 @@ gh-offload run --dry-run --offline --repo TogetherWeOwn/gh-offload \
 
 Run the installed command from any directory. The explicit repository and full SHA select the GitHub version regardless of local edits. Add `--offline` to skip GitHub and credential reads. Add `--json` for one versioned result, or `--jsonl` for a sequenced final event. Both preview formats report a null job exit code. The preview keeps the executable and arguments out of its output and metadata requests.
 
+Use [`source inspect --sha FULL_SHA`](docs/source.md) to check which local changes a clean checkout would miss.
+
 Anonymous GitHub reads cover public repositories. Use an explicitly approved GitHub token for private metadata. [Read the CLI reference](docs/cli.md).
 
 Use [`batch`](docs/batch.md) to schedule independent public checks with a concurrency ceiling and reserved headroom. Keep the same manifest and journal when reconnecting.

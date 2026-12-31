@@ -9,6 +9,7 @@ mod policy;
 mod request;
 pub mod result;
 mod snapshot;
+mod source;
 mod status;
 #[cfg(unix)]
 mod wait;
@@ -34,6 +35,7 @@ fn run_with_progress(
         Ok(cli::Invocation::Protected(command)) => {
             return actions::protected::run(command, io::stdin().lock(), stdout, _progress, format);
         }
+        Ok(cli::Invocation::SourceInspect(sha)) => return source::run(sha, format, stdout),
         Ok(cli::Invocation::Inspect(request)) => match policy::prepare(request) {
             Ok(prepared) => output::Record::prepared(prepared),
             Err(error) => output::Record::error(error),

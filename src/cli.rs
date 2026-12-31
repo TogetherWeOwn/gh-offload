@@ -23,6 +23,7 @@ Usage
   gh-offload private events REQUEST_ID [--after SEQUENCE]
   gh-offload private recover REQUEST_ID --output DIRECTORY
   gh-offload doctor [--repo OWNER/PROJECT [--sha FULL_COMMIT]]
+  gh-offload source inspect --sha FULL_SHA [--json]  (offline, trusted Git worktree only)
   gh-offload init --repo OWNER/PROJECT [--dry-run | --open-pr [--approve APPROVAL] | --setup-status]
   gh-offload run --dry-run --repo OWNER/PROJECT --sha FULL_COMMIT [--public]
     [--public-output RELATIVE_FILE]... [--snapshot NAME|sha256:DIGEST] -- PROGRAM [ARG...]
@@ -81,6 +82,7 @@ All other operations require a future release.";
 pub(crate) enum Invocation {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Protected(crate::actions::protected::Command),
+    SourceInspect(CommitSha),
     Inspect(Request),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Codex(crate::actions::codex::Request),
@@ -186,6 +188,12 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if args.first().is_some_and(|arg| arg == "private") && tail.is_none() {
         return crate::actions::protected::parse(&args[1..]).map(Invocation::Protected);
+    }
+    if args.first().is_some_and(|arg| arg == "source") {
+        if tail.is_some() {
+            return Err(Error::InvalidOption);
+        }
+        return crate::source::parse(&args[1..]).map(Invocation::SourceInspect);
     }
     if let Some(index) = args.iter().position(|arg| arg != "--offline")
         && args[index] == "snapshot"
