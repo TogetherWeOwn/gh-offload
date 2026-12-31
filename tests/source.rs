@@ -201,8 +201,13 @@ fn dirty_submodule_is_one_entry_with_no_nested_names() {
     fs::write(sub.join("file"), MARKER).unwrap();
     commit(&sub);
     let base = commit(dir);
-    fs::write(sub.join("file"), "changed").unwrap();
+    git(&sub, &["config", "status.showUntrackedFiles", "no"]);
+    assert_eq!(json(dir, &base, 0)["source"]["decision_required"], false);
     fs::write(sub.join(MARKER), "untracked").unwrap();
+    let only_untracked = json(dir, &base, 0);
+    assert_eq!(only_untracked["source"]["decision_required"], true);
+    assert_eq!(only_untracked["source"]["unstaged"][0]["kind"], "submodule");
+    fs::write(sub.join("file"), "changed").unwrap();
     let record = json(dir, &base, 0);
     let changes = record["source"]["unstaged"].as_array().unwrap();
     assert_eq!(changes.len(), 1);

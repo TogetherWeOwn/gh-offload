@@ -64,6 +64,9 @@ fn git(args: &[&str], on_failure: Failure) -> Result<Vec<u8>, Failure> {
             "core.hooksPath=/dev/null",
             "-c",
             "core.untrackedCache=false",
+            // The status flag alone does not reach Git's submodule processes.
+            "-c",
+            "status.showUntrackedFiles=all",
             "-c",
             "diff.relative=false",
         ])
