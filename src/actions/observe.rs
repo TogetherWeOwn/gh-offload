@@ -149,6 +149,10 @@ impl PublicOutputCollection {
 }
 
 impl Timeline {
+    pub(crate) fn into_status(self) -> Option<String> {
+        self.run.state.status
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn workflow(state: State, sha: &str) -> Result<Self, ReadIssue> {
         let workflow_sha = CommitSha::parse(sha).ok_or(ReadIssue::InvalidResponse)?;

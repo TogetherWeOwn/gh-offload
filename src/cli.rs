@@ -29,6 +29,8 @@ Usage
   gh-offload run --public --disposable --detach --repo OWNER/PROJECT --sha FULL_COMMIT
     [--snapshot NAME|sha256:DIGEST --approve-snapshot sha256:DIGEST]
     [--public-output RELATIVE_FILE]... [--github-app-installation] [--request-id REQUEST_ID] -- PROGRAM [ARG...]  (Unix)
+  gh-offload batch --manifest FILE --public --disposable --ceiling N
+    [--headroom N] [--timeout SECONDS] [--dry-run] [--json]  (Unix)
   gh-offload snapshot create NAME --from FILE [--repo OWNER/PROJECT]
   gh-offload snapshot list [--repo OWNER/PROJECT]
   gh-offload snapshot show NAME|sha256:DIGEST [--repo OWNER/PROJECT]
@@ -61,7 +63,7 @@ Options
   --github-app-installation  Use a dedicated installation token and trusted launcher grant
   --request-id       Use a caller-supplied ID. An existing ID is only looked up.
   --output           Choose a fresh directory. Required for disposable checks.
-  --timeout          wait accepts 1 to 3600 seconds (default 300). Codex accepts 5 to 300 minutes (default 60).
+  --timeout          wait and batch accept 1 to 3600 seconds (default 300). Codex accepts 5 to 300 minutes (default 60).
   --ack-run-scope    Authorize cancellation of the entire GitHub Actions run
   --model MODEL      Select the Codex model for this task
   --effort LEVEL     Codex reasoning effort: low, medium, high, xhigh, max, ultra, persistent
@@ -84,6 +86,8 @@ pub(crate) enum Invocation {
     Codex(crate::actions::codex::Request),
     #[cfg(unix)]
     Dispatch(public_run::Request),
+    #[cfg(unix)]
+    Batch(crate::actions::batch::Request),
     #[cfg(unix)]
     AgentTool(crate::agent::Task),
     Init(init::Request),
@@ -193,6 +197,15 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
             return Err(Error::DuplicateOption);
         }
         return parse_snapshot(args.into_iter().skip(index + 1), index == 1);
+    }
+    #[cfg(unix)]
+    if let Some(index) = args.iter().position(|arg| arg != "--offline")
+        && args[index] == "batch"
+    {
+        if tail.is_some() || index > 1 {
+            return Err(Error::InvalidOption);
+        }
+        return parse_batch(args.into_iter().skip(index + 1), index == 1);
     }
     let mut options = Options::default();
     let mut command = None;
@@ -414,8 +427,9 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
                     }
                 }
                 "wait" => {
-                    let seconds = timeout(options.timeout.as_deref().unwrap_or("300"), 1..=3600)
-                        .ok_or(Error::InvalidWaitTimeout)?;
+                    let seconds =
+                        bounded_number(options.timeout.as_deref().unwrap_or("300"), 1..=3600)
+                            .ok_or(Error::InvalidWaitTimeout)?;
                     #[cfg(not(unix))]
                     let _ = seconds;
                     Ok(Invocation::Wait {
@@ -508,7 +522,7 @@ fn parse_agent_tool(options: Options, tail: Option<Vec<OsString>>) -> Result<Inv
     }
 }
 
-fn timeout(value: &str, range: std::ops::RangeInclusive<u64>) -> Option<u64> {
+fn bounded_number(value: &str, range: std::ops::RangeInclusive<u64>) -> Option<u64> {
     value
         .parse()
         .ok()
@@ -547,7 +561,7 @@ fn parse_codex(options: Options, tail: Option<Vec<OsString>>) -> Result<Invocati
         }
         return Err(Error::AgentPublicRequired);
     }
-    let minutes = timeout(options.timeout.as_deref().unwrap_or("60"), 5..=300)
+    let minutes = bounded_number(options.timeout.as_deref().unwrap_or("60"), 5..=300)
         .ok_or(Error::InvalidAgentTimeout)?;
     let valid = |text: &str, limit, extra: &str| {
         text.len() <= limit
@@ -667,7 +681,7 @@ fn parse_public_outputs(paths: Vec<String>) -> Result<Option<PublicOutputs>, Err
         .map_err(|_| Error::InvalidPublicOutput)
 }
 
-fn parse_id(text: &str) -> Result<Id, Error> {
+pub(crate) fn parse_id(text: &str) -> Result<Id, Error> {
     text.strip_prefix("req_")
         .unwrap_or(text)
         .parse()
@@ -710,6 +724,55 @@ fn repository(value: &str) -> Result<Repository, Error> {
         RepositoryError::UnsupportedHost => Error::UnsupportedHost,
         RepositoryError::InvalidName => Error::SourceDecisionRequired,
     })
+}
+
+#[cfg(unix)]
+fn parse_batch(
+    mut args: impl Iterator<Item = OsString>,
+    mut offline: bool,
+) -> Result<Invocation, Error> {
+    use crate::actions::batch::{MAX_TASKS, Request};
+
+    let (mut public, mut disposable, mut dry_run) = (false, false, false);
+    let (mut manifest, mut ceiling, mut headroom, mut seconds) = (None, None, None, None);
+    while let Some(arg) = args.next() {
+        let text = arg.to_str().ok_or(Error::InvalidOption)?;
+        let (flag, inline) = text
+            .split_once('=')
+            .map_or((text, None), |(k, v)| (k, Some(v)));
+        match flag {
+            "--public" => set_flag(&mut public, inline)?,
+            "--disposable" => set_flag(&mut disposable, inline)?,
+            "--dry-run" => set_flag(&mut dry_run, inline)?,
+            "--offline" => set_flag(&mut offline, inline)?,
+            "--manifest" => manifest = Some(once(manifest, inline_or_next(inline, &mut args)?)?),
+            "--ceiling" => ceiling = Some(once(ceiling, inline_or_next(inline, &mut args)?)?),
+            "--headroom" => headroom = Some(once(headroom, inline_or_next(inline, &mut args)?)?),
+            "--timeout" => seconds = Some(once(seconds, inline_or_next(inline, &mut args)?)?),
+            _ => return Err(Error::InvalidOption),
+        }
+    }
+    if !public || !disposable || (offline && !dry_run) {
+        return Err(Error::BatchOptInRequired);
+    }
+    let ceiling = ceiling
+        .as_deref()
+        .and_then(|n| bounded_number(n, 1..=MAX_TASKS as u64))
+        .ok_or(Error::InvalidBatchCapacity)?;
+    let headroom = bounded_number(headroom.as_deref().unwrap_or("0"), 0..=ceiling - 1)
+        .ok_or(Error::InvalidBatchCapacity)?;
+    let seconds = bounded_number(seconds.as_deref().unwrap_or("300"), 1..=3600)
+        .ok_or(Error::InvalidWaitTimeout)?;
+    Ok(Invocation::Batch(Request {
+        manifest: manifest
+            .filter(|path| !path.is_empty())
+            .ok_or(Error::OptionValueRequired)?
+            .into(),
+        ceiling: ceiling as usize,
+        headroom: headroom as usize,
+        timeout: std::time::Duration::from_secs(seconds),
+        dry_run,
+    }))
 }
 
 fn parse_snapshot(

@@ -1,4 +1,3 @@
-use std::cell::Cell;
 use std::num::NonZeroU64;
 use std::time::Duration;
 
@@ -15,7 +14,6 @@ pub(crate) struct AttemptReader {
     run_route: String,
     jobs_route: String,
     repository_id_jobs_route: String,
-    exhausted: Cell<bool>,
 }
 
 impl AttemptReader {
@@ -50,7 +48,6 @@ impl AttemptReader {
             jobs_route: format!("{run_route}/jobs"),
             repository_id_jobs_route: format!("/repositories/{repo_id}{suffix}/jobs"),
             run_route,
-            exhausted: Cell::new(false),
         }
     }
 
@@ -59,7 +56,7 @@ impl AttemptReader {
     }
 
     pub(crate) fn exhausted(&self) -> bool {
-        self.exhausted.get()
+        self.http.exhausted()
     }
 
     fn get(
@@ -70,14 +67,7 @@ impl AttemptReader {
         if self.exhausted() {
             return Err(ReadIssue::RateLimited);
         }
-        let response = self.http.get_response_with_budget(route, JSON, budget)?;
-        self.exhausted.set(
-            response
-                .headers()
-                .get("x-ratelimit-remaining")
-                .is_some_and(|v| v == "0"),
-        );
-        Ok(response)
+        self.http.get_response_with_budget(route, JSON, budget)
     }
 
     pub(crate) fn attempt(&self, budget: Option<Duration>) -> Result<Vec<u8>, ReadIssue> {

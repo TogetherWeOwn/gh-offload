@@ -47,6 +47,12 @@ pub(crate) enum Error {
     ProviderRequired,
     Unavailable,
     PublicDispatchOptInRequired,
+    #[cfg(unix)]
+    BatchOptInRequired,
+    #[cfg(unix)]
+    InvalidBatchCapacity,
+    #[cfg(unix)]
+    InvalidBatchManifest,
     PublicOutputOptInRequired,
     InvalidPublicOutput,
     #[cfg(unix)]
@@ -140,6 +146,18 @@ impl Error {
             Self::ProviderRequired => "Select --provider codex, claude-code, or antigravity.",
             Self::Unavailable => {
                 "This operation is unavailable. Use --dry-run to preview or see --help for public dispatch."
+            }
+            #[cfg(unix)]
+            Self::BatchOptInRequired => {
+                "Batch requires --public and --disposable. Use --offline only with --dry-run."
+            }
+            #[cfg(unix)]
+            Self::InvalidBatchCapacity => {
+                "Set --ceiling from 1 to 500 and leave at least one slot after --headroom."
+            }
+            #[cfg(unix)]
+            Self::InvalidBatchManifest => {
+                "Supply a readable version 1 JSON batch manifest with 1 to 500 tasks and distinct request IDs. See docs/batch.md."
             }
             Self::PublicDispatchOptInRequired => {
                 "Public dispatch requires --public, --disposable, and --detach."
@@ -325,7 +343,7 @@ impl Error {
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Outcome {
+pub(crate) enum Outcome {
     Diagnosed,
     Previewed,
     SetupPullVerified,
@@ -359,6 +377,7 @@ enum Outcome {
 
 #[cfg(unix)]
 pub(crate) enum WaitEnd {
+    Pending,
     Terminal(Terminal),
     Collected(Collected),
     Read(ReadIssue),
@@ -390,6 +409,9 @@ pub(crate) struct RemoteRun {
 
 #[derive(Serialize)]
 pub(crate) struct Record {
+    #[cfg(unix)]
+    #[serde(skip)]
+    pub(crate) quota_exhausted: bool,
     schema_version: u8,
     request_id: Option<String>,
     backend: &'static str,
@@ -443,9 +465,66 @@ pub(crate) struct Record {
     retrieval: Option<Retrieval>,
 }
 
+/// Keep only bounded identifiers and outcomes, even for large job timelines.
+#[cfg(unix)]
+#[derive(Default, Serialize)]
+pub(crate) struct BatchResult {
+    #[serde(skip)]
+    quota_exhausted: bool,
+    pub(crate) outcome: Option<Outcome>,
+    pub(crate) exit_code: Option<i32>,
+    pub(crate) collection: Option<Collection>,
+    pub(crate) remote: Option<RemoteRun>,
+    pub(crate) provider_status: Option<String>,
+    repo_id: Option<String>,
+    error: Option<Diagnostic>,
+    next_action: Option<Cow<'static, str>>,
+}
+
+#[cfg(unix)]
+impl BatchResult {
+    pub(crate) fn message(&self) -> Option<&'static str> {
+        if let Some(error) = &self.error {
+            return Some(error.reason.map_or(error.message, ReadIssue::message));
+        }
+        match self.collection {
+            Some(Collection::Failed { reason }) => Some(reason.message()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn rate_limited(&self) -> bool {
+        self.quota_exhausted
+            || self.error.as_ref().and_then(|error| error.reason) == Some(ReadIssue::RateLimited)
+            || matches!(
+                self.collection,
+                Some(Collection::Failed {
+                    reason: Failure::RateLimited { .. }
+                })
+            )
+    }
+}
+
 impl Record {
+    #[cfg(unix)]
+    pub(crate) fn into_batch_result(self) -> BatchResult {
+        BatchResult {
+            quota_exhausted: self.quota_exhausted,
+            outcome: Some(self.outcome),
+            exit_code: self.exit_code,
+            collection: self.collection,
+            remote: self.remote,
+            provider_status: self.provider.and_then(Timeline::into_status),
+            repo_id: self.repo_id,
+            error: self.error,
+            next_action: self.next_action,
+        }
+    }
+
     fn new(phase: &'static str, outcome: Outcome) -> Self {
         Self {
+            #[cfg(unix)]
+            quota_exhausted: false,
             schema_version: 1,
             request_id: None,
             backend: "actions",
@@ -781,6 +860,7 @@ impl Record {
     #[cfg(unix)]
     pub(crate) fn finish_wait(mut self, end: WaitEnd) -> Self {
         let reconnect_after = match end {
+            WaitEnd::Pending => return self,
             WaitEnd::Terminal(terminal) => {
                 self.outcome = match terminal {
                     Terminal::Completed => Outcome::Unknown,

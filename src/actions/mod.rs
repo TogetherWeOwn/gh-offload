@@ -3,6 +3,8 @@
 pub mod admission;
 pub mod artifacts;
 #[cfg(unix)]
+pub(crate) mod batch;
+#[cfg(unix)]
 pub(crate) mod cancel;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod codex;

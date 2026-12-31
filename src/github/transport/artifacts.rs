@@ -8,7 +8,9 @@ use ureq::http::{HeaderMap, Response, StatusCode, Uri, header};
 use ureq::{Agent, Body};
 
 use super::storage;
-use super::{API, Credential, HTTP_TIMEOUT, Http, JSON, PageLinks, page_links, read_body};
+use super::{
+    API, Credential, HTTP_TIMEOUT, Http, JSON, PageLinks, exhausted, page_links, read_body,
+};
 use crate::actions::artifacts::{ArtifactError, ArtifactIdentity, DownloadLimits, PAGE_SIZE};
 
 const PAGE_LIMIT: usize = 128 * 1024;
@@ -185,22 +187,16 @@ fn check_status(response: &Response<Body>, expected: StatusCode) -> Result<(), A
     if status == expected {
         return Ok(());
     }
+    if super::backoff_requested(status, headers) {
+        return Err(limit_error(headers));
+    }
     Err(match status.as_u16() {
         401 => ArtifactError::AuthenticationRequired,
-        403 if exhausted(headers) || headers.contains_key("retry-after") => limit_error(headers),
         403 => ArtifactError::Forbidden,
         404 => ArtifactError::Missing,
         410 => ArtifactError::Expired,
-        429 => limit_error(headers),
         other => ArtifactError::UnexpectedStatus(other),
     })
-}
-
-fn exhausted(headers: &HeaderMap) -> bool {
-    headers
-        .get_all("x-ratelimit-remaining")
-        .iter()
-        .any(|value| value == "0")
 }
 
 fn limit_error(headers: &HeaderMap) -> ArtifactError {

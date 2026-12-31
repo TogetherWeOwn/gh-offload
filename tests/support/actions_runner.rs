@@ -111,8 +111,11 @@ impl Source<'_> {
         let mut collection_failed = false;
         for line in fs::read_to_string(step_output).unwrap().lines() {
             let (key, value) = line.split_once('=').unwrap();
-            let path = Path::new(value);
-            let read = |name| {
+            assert_eq!(value, "true");
+            let read = |kind, name: &str| {
+                let path = runner_temp
+                    .join(format!("gh-offload-{kind}-{}-1", self.run_id))
+                    .join(name);
                 assert_eq!(path.file_name().unwrap(), name);
                 let directory = path.parent().unwrap();
                 assert_eq!(directory.parent(), Some(runner_temp.as_path()));
@@ -125,10 +128,12 @@ impl Source<'_> {
                 fs::read(path).unwrap()
             };
             match key {
-                "receipt_path" if receipt.is_none() => receipt = Some(read("result.json")),
-                "public_output_archive" if archive.is_none() => {
+                "receipt_ready" if receipt.is_none() => {
+                    receipt = Some(read("result", "result.json"))
+                }
+                "outputs_ready" if archive.is_none() => {
                     let name = format!("gh-offload-outputs-v1-{}-1.zip", self.run_id);
-                    archive = Some(read(name.as_str()));
+                    archive = Some(read("outputs", name.as_str()));
                 }
                 "public_output_failed" if !collection_failed => {
                     assert_eq!(value, "true");

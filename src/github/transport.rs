@@ -54,6 +54,7 @@ impl Credential {
 }
 
 pub(crate) struct Http {
+    exhausted: std::cell::Cell<bool>,
     agent: Agent,
     credential: Option<Credential>,
 }
@@ -61,8 +62,19 @@ pub(crate) struct Http {
 impl Http {
     pub(super) fn new(credential: Option<Credential>) -> Self {
         Self {
+            exhausted: std::cell::Cell::new(false),
             agent: Self::config(TlsConfig::default()).into(),
             credential,
+        }
+    }
+
+    pub(crate) fn exhausted(&self) -> bool {
+        self.exhausted.get()
+    }
+
+    fn note_quota(&self, headers: &HeaderMap) {
+        if exhausted(headers) {
+            self.exhausted.set(true);
         }
     }
 
@@ -156,6 +168,7 @@ impl Http {
             .header("Authorization", credential.0.clone())
             .send(body.as_slice())
             .map_err(|_| ReadIssue::TransportFailure)?;
+        self.note_quota(response.headers());
         Ok(super::PostResponse {
             issue: check_status(response.status(), response.headers()).err(),
             status: response.status().as_u16(),
@@ -184,6 +197,9 @@ impl Http {
         budget: Option<Duration>,
     ) -> Result<Vec<u8>, ReadIssue> {
         let mut response = self.get_response_with_budget(path, media_type, budget)?;
+        if self.exhausted() {
+            return Err(ReadIssue::RateLimited);
+        }
         read_body(&mut response, 256 * 1024)
     }
 
@@ -220,7 +236,9 @@ impl Http {
                 .timeout_global(Some(budget.min(HTTP_TIMEOUT)))
                 .build();
         }
-        request.call().map_err(|_| ReadIssue::TransportFailure)
+        let response = request.call().map_err(|_| ReadIssue::TransportFailure)?;
+        self.note_quota(response.headers());
+        Ok(response)
     }
 }
 
@@ -233,21 +251,27 @@ fn read_body(response: &mut Response<ureq::Body>, limit: usize) -> Result<Vec<u8
         .map_err(|_| ReadIssue::InvalidResponse)
 }
 
+fn exhausted(headers: &HeaderMap) -> bool {
+    headers
+        .get_all("x-ratelimit-remaining")
+        .iter()
+        .any(|value| value == "0")
+}
+
+fn backoff_requested(status: StatusCode, headers: &HeaderMap) -> bool {
+    status == StatusCode::TOO_MANY_REQUESTS
+        || exhausted(headers)
+        || headers.contains_key("retry-after")
+}
+
 fn check_status(status: StatusCode, headers: &HeaderMap) -> Result<(), ReadIssue> {
     match status.as_u16() {
         200 => Ok(()),
+        _ if backoff_requested(status, headers) => Err(ReadIssue::RateLimited),
         300..=399 => Err(ReadIssue::Redirected),
         401 => Err(ReadIssue::AuthenticationRequired),
-        403 if headers
-            .get("x-ratelimit-remaining")
-            .is_some_and(|value| value == "0")
-            || headers.contains_key("retry-after") =>
-        {
-            Err(ReadIssue::RateLimited)
-        }
         403 => Err(ReadIssue::Forbidden),
         404 => Err(ReadIssue::MissingOrInaccessible),
-        429 => Err(ReadIssue::RateLimited),
         _ => Err(ReadIssue::UnexpectedStatus),
     }
 }

@@ -79,7 +79,15 @@ impl<'a> Client<'a> {
     }
 
     pub(crate) fn read_with<T>(http: &Http, read: impl FnOnce(Client<'_>) -> T) -> T {
-        let mut get = |path: &str, media: &str| http.get_path(path, media);
+        Self::read_with_budget(http, || Ok(None), read)
+    }
+
+    pub(crate) fn read_with_budget<T>(
+        http: &Http,
+        budget: impl Fn() -> Result<Option<std::time::Duration>, ReadIssue>,
+        read: impl FnOnce(Client<'_>) -> T,
+    ) -> T {
+        let mut get = |path: &str, media: &str| http.get_path_with_budget(path, media, budget()?);
         read(Client::new(http.has_credential(), &mut get))
     }
 
