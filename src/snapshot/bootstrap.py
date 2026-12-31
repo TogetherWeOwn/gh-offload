@@ -40,13 +40,32 @@ def verify(item):
             require(digest(f.read(info.st_size + 1)) == item["digest"])
 
 def run(argv, cwd, timeout, output):
+    cancelled = 0
+    waiting = False
+
+    def cancel(sig, frame):
+        nonlocal cancelled
+        cancelled = 128 + sig
+        if waiting:
+            raise SystemExit(cancelled)
+
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(sig, cancel)
     with subprocess.Popen(argv, cwd=cwd, start_new_session=True,
                           stdout=output, stderr=subprocess.DEVNULL) as child:
         try:
+            waiting = True
+            if cancelled:
+                raise SystemExit(cancelled)
             require(child.wait(timeout) == 0)
         finally:
+            waiting = False
             with suppress(ProcessLookupError):
                 os.killpg(child.pid, signal.SIGKILL)
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(sig, signal.SIG_DFL)
+    if cancelled:
+        raise SystemExit(cancelled)
 
 def check(argv):
     with tempfile.TemporaryFile() as output:

@@ -237,3 +237,45 @@ timeout_seconds = 3
     assert_eq!(status.status.code(), Some(0));
     assert!(!dir.path().join("late-marker").exists());
 }
+
+#[test]
+fn cancellation_stops_active_setup_and_check_groups() {
+    use std::time::{Duration, Instant};
+    for (stage, options) in [
+        ("setup", "timeout_seconds = 3"),
+        ("checks", "expect_prefix = 'ok'"),
+    ] {
+        let dir = checkout();
+        let root = dir.path();
+        let argv = prepare(
+            root,
+            &format!(
+                r#"
+[[{stage}]]
+argv = ["sh","-c","(sleep 0.4 && echo late > late-marker) & touch ready; wait; echo ok"]
+{options}
+"#
+            ),
+        );
+        let mut child = Command::new(&argv[0])
+            .current_dir(root)
+            .args(&argv[1..])
+            .args(["touch", "ran"])
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        while !root.join("ready").exists() {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let sent = Command::new("kill")
+            .args(["-TERM", &child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+        assert_eq!(child.wait().unwrap().code(), Some(143));
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!root.join("ran").exists());
+        assert!(!root.join("late-marker").exists());
+    }
+}
