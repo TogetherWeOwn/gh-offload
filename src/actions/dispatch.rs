@@ -339,7 +339,7 @@ impl Record {
         format!("{}.run", self.request_id)
     }
 
-    fn binding(&self, journal: &Journal) -> Result<Option<RunBinding>, ClaimError> {
+    pub(crate) fn binding(&self, journal: &Journal) -> Result<Option<RunBinding>, ClaimError> {
         check_conflict(journal, &self.request_id)?;
         let Some(record) = read_record::<BindingRecord>(journal, &self.binding_name())? else {
             return Ok(None);

@@ -3,6 +3,8 @@
 pub mod admission;
 pub(crate) mod init;
 #[cfg(unix)]
+pub(crate) mod observe;
+#[cfg(unix)]
 pub(crate) mod public_run;
 mod workflow;
 

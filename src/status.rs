@@ -1,6 +1,5 @@
 use crate::journal::Id;
 use crate::output::{Error, Record};
-use crate::request::ReadMode;
 
 #[cfg(unix)]
 use crate::actions::{Record as ClaimRecord, Resolution, RunBinding};
@@ -10,9 +9,17 @@ use crate::github::{ReadIssue, RunReader};
 use crate::journal::{ClaimError, Journal};
 #[cfg(unix)]
 use crate::output::RemoteRun;
+#[cfg(unix)]
+use crate::request::ReadMode;
+
+pub(crate) enum Mode {
+    Online,
+    Offline,
+    Refresh,
+}
 
 #[cfg(unix)]
-pub(crate) fn inspect(request_id: Id, mode: ReadMode) -> Record {
+pub(crate) fn inspect(request_id: Id, mode: Mode) -> Record {
     let local = crate::journal::request_path().and_then(|path| {
         let Some(journal) = Journal::open_existing(&path)? else {
             return Ok(None);
@@ -20,10 +27,39 @@ pub(crate) fn inspect(request_id: Id, mode: ReadMode) -> Record {
         Ok(ClaimRecord::read(&journal, request_id)?.map(|claim| (journal, claim)))
     });
     match local {
-        Ok(Some((journal, claim))) => resolve(request_id, mode, &journal, &claim),
+        Ok(Some((journal, claim))) => match mode {
+            Mode::Online => resolve(request_id, ReadMode::Online, &journal, &claim),
+            Mode::Offline => resolve(request_id, ReadMode::Offline, &journal, &claim),
+            Mode::Refresh => refresh(request_id, &journal, &claim),
+        },
         Ok(None) => Record::status_error(request_id, None, Error::SubmissionMissing, None),
         Err(error) => Record::status_error(request_id, None, journal_error(error), None),
     }
+}
+
+#[cfg(unix)]
+fn refresh(request_id: Id, journal: &Journal, claim: &ClaimRecord) -> Record {
+    let (_, repo_id) = claim.repository();
+    let binding = match claim.binding(journal) {
+        Ok(Some(binding)) => binding,
+        Ok(None) => {
+            return Record::status_error(
+                request_id,
+                Some(repo_id.to_string()),
+                Error::RefreshNeedsBinding,
+                None,
+            );
+        }
+        Err(error) => {
+            return Record::status_error(
+                request_id,
+                Some(repo_id.to_string()),
+                journal_error(error),
+                None,
+            );
+        }
+    };
+    bound(request_id, claim, binding).with_refresh(crate::actions::observe::refresh(claim, binding))
 }
 
 #[cfg(unix)]
@@ -75,6 +111,6 @@ pub(crate) fn journal_error(error: ClaimError) -> Error {
 }
 
 #[cfg(not(unix))]
-pub(crate) fn inspect(request_id: Id, _mode: ReadMode) -> Record {
+pub(crate) fn inspect(request_id: Id, _mode: Mode) -> Record {
     Record::status_error(request_id, None, Error::JournalUnsupported, None)
 }

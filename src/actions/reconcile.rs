@@ -113,10 +113,10 @@ struct Listing {
 }
 
 #[derive(Deserialize)]
-struct Run {
-    id: NonZeroU64,
-    display_title: String,
-    run_attempt: u32,
+pub(super) struct Run {
+    pub(super) id: NonZeroU64,
+    pub(super) display_title: String,
+    pub(super) run_attempt: u32,
     workflow_id: NonZeroU64,
     event: String,
     path: String,
@@ -141,7 +141,12 @@ struct Actor {
 }
 
 impl Run {
-    fn matches(&self, record: &Record, start: OffsetDateTime, end: OffsetDateTime) -> bool {
+    pub(super) fn matches(
+        &self,
+        record: &Record,
+        start: OffsetDateTime,
+        end: OffsetDateTime,
+    ) -> bool {
         let expected = &record.intent;
         let repository_matches = |repo: &Repository| {
             repo.id == expected.repository_id

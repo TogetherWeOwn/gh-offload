@@ -25,7 +25,7 @@ impl RunReader {
         }
         let http = self.http.as_ref().expect("HTTP client was initialized");
         let mut response = http.get_response(&query.path(page), JSON)?;
-        let next_page = next_page(response.headers(), query, page)?;
+        let next_page = next_page(response.headers(), page, |target| link_page(target, query))?;
         Ok(RunPage {
             response: Response {
                 status: response.status().as_u16(),
@@ -36,10 +36,10 @@ impl RunReader {
     }
 }
 
-fn next_page(
+pub(super) fn next_page(
     headers: &HeaderMap,
-    query: &RunQuery,
     current: u32,
+    link_page: impl Fn(&str) -> Option<u32>,
 ) -> Result<Option<u32>, ReadIssue> {
     let mut relations = HashSet::new();
     let mut next = None;
@@ -60,7 +60,7 @@ fn next_page(
                 .and_then(|value| value.trim().strip_prefix("rel=\""))
                 .and_then(|value| value.strip_suffix('"'))
                 .ok_or(ReadIssue::InvalidPagination)?;
-            let page = link_page(target, query).ok_or(ReadIssue::InvalidPagination)?;
+            let page = link_page(target).ok_or(ReadIssue::InvalidPagination)?;
             let valid = match relation {
                 "first" => page == 1,
                 "prev" => page.checked_add(1) == Some(current),
