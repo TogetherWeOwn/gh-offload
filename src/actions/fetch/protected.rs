@@ -29,6 +29,8 @@ struct Receipt {
     sha: String,
     exit_code: u8,
     process: Process,
+    #[serde(default)]
+    delivery_incomplete: bool,
     files: Vec<Object<Output>>,
 }
 
@@ -152,7 +154,7 @@ fn receipt_files(
         return Err(InvalidOutputArtifact);
     }
 
-    let partial = receipt.files.len() != selected.len() + 1;
+    let partial = receipt.delivery_incomplete || receipt.files.len() != selected.len() + 1;
     let process = receipt.process;
     let code = process.code()?;
     if exit_code != if partial && code == 0 { 74 } else { code } {
@@ -359,6 +361,38 @@ mod tests {
         fs::write(&path, b"tampered!").unwrap();
         assert!(matches!(repeat(), Err(Failure::OutputDestinationOccupied)));
         assert_eq!(fs::read(path).unwrap(), b"tampered!");
+    }
+
+    #[test]
+    fn lost_delivery_is_partial_even_when_all_selected_files_arrive() {
+        let mut data = receipt();
+        data["delivery_incomplete"] = json!(true);
+        assert!(
+            receipt_files(
+                &serde_json::to_vec(&data).unwrap(),
+                ID,
+                "Example/Private",
+                SHA,
+                0,
+                &expected()
+            )
+            .is_err()
+        );
+        for (exit, stored) in [(0, 74), (17, 17)] {
+            data["process"]["code"] = json!(exit);
+            data["exit_code"] = json!(stored);
+            let (_, result) = receipt_files(
+                &serde_json::to_vec(&data).unwrap(),
+                ID,
+                "Example/Private",
+                SHA,
+                stored,
+                &expected(),
+            )
+            .unwrap_or_else(|_| panic!("valid partial delivery"));
+            assert!(result.partial);
+            assert_eq!(result.process.code().ok(), Some(exit));
+        }
     }
 
     #[test]

@@ -267,7 +267,63 @@ def restore(task, work, env, sha):
     require(changes(work, env, sha) == patch)
 
 
-def run_task(job, task, work, env, saves, final_events, uploads):
+class TaskUploads:
+    """One outstanding write, with ordered diagnostics after shutdown."""
+
+    def __init__(self, job, pool):
+        self.job = job
+        self.pool = pool
+        self.stopping = False
+        self.pending = None
+        self.deferred = []
+        self.seq = 0
+
+    def put(self, route, body):
+        if self.stopping:
+            return False
+        future = self.pool.submit(self.job.put, route, body)
+        while not future.done():
+            if self.stopping:
+                # The command must freeze before waiting for this response.
+                self.pending = (route, future)
+                return False
+            wait([future], timeout=0.05)
+        future.result()
+        return True
+
+    def event(self, stream, data):
+        body = {"stream": stream, "data": data}
+        if self.stopping:
+            self.deferred.append(body)
+            return
+        self.seq += 1
+        if not self.put(f"events/{self.seq}", body) and self.pending is None:
+            # A signal arrived between allocating a sequence and submitting it.
+            self.seq -= 1
+            self.deferred.append(body)
+
+    def finish(self):
+        failed = False
+        if self.pending is not None:
+            route, future = self.pending
+            try:
+                future.result()
+            except (ValueError, OSError, http.client.HTTPException):
+                failed = True
+                reason = "output_incomplete" if route.startswith("events/") else "checkpoint_failed"
+                self.deferred.insert(0, {"stream": "system", "data": reason})
+        # A failed diagnostic must not prevent final collection. Never reuse
+        # a sequence whose acknowledgement may have been lost.
+        for body in self.deferred:
+            self.seq += 1
+            try:
+                self.job.put(f"events/{self.seq}", body)
+            except (ValueError, OSError, http.client.HTTPException):
+                failed = True
+        return failed
+
+
+def run_task(task, work, env, saves, uploads):
     try:
         child = subprocess.Popen(
             task["argv"],
@@ -283,30 +339,18 @@ def run_task(job, task, work, env, saves, final_events, uploads):
         return "start_failed", 127
 
     interrupted = 0
-    stopping = False
 
     def stop():
         with suppress(ProcessLookupError):
             os.killpg(child.pid, signal.SIGKILL)
 
     def interrupt(number, frame):
-        nonlocal interrupted, stopping
-        stopping = True
+        nonlocal interrupted
+        uploads.stopping = True
         # Delivery may still be in progress after the command has exited.
         if child.poll() is None and not interrupted:
             interrupted = 124 if number == signal.SIGALRM else 128 + number
         stop()
-
-    def put(route, body):
-        # Serialize writes, but keep the caller free to freeze the command's
-        # result on a signal. At most one write can still be in flight.
-        pending = uploads.submit(job.put, route, body)
-        while not pending.done():
-            if stopping:
-                return False
-            wait([pending], timeout=0.05)
-        pending.result()
-        return True
 
     with child, selectors.DefaultSelector() as streams:
         handlers = {
@@ -315,35 +359,25 @@ def run_task(job, task, work, env, saves, final_events, uploads):
         }
         try:
             signal.alarm(task["timeout_seconds"])
-            seq = 0
             for name in ("stdout", "stderr"):
                 decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
                 streams.register(getattr(child, name), selectors.EVENT_READ, (name, decoder))
-
-            def event(stream, data):
-                nonlocal seq
-                seq += 1
-                entry = (f"events/{seq}", {"stream": stream, "data": data})
-                if stopping:
-                    final_events.append(entry)
-                else:
-                    put(*entry)
 
             def emit(key, block):
                 name, decoder = key.data
                 text = decoder.decode(block, final=not block)
                 if text:
-                    event(name, text)
+                    uploads.event(name, text)
 
             while streams.get_map() or child.poll() is None:
-                if not stopping and child.poll() is None:
+                if not uploads.stopping and child.poll() is None:
                     try:
-                        saves.tick(put)
+                        saves.tick(uploads.put)
                     except (ValueError, OverflowError, OSError, http.client.HTTPException, subprocess.SubprocessError):
-                        stopping = True
+                        uploads.stopping = True
                         stop()
-                        event("system", "checkpoint_failed")
-                if stopping:
+                        uploads.event("system", "checkpoint_failed")
+                if uploads.stopping:
                     child.wait()
                     # Freeze both pipes before any more network I/O. A detached
                     # writer could otherwise refill them during every upload.
@@ -363,10 +397,10 @@ def run_task(job, task, work, env, saves, final_events, uploads):
                             emit(key, data[offset:offset + 32768])
                         emit(key, b"")
                     if incomplete:
-                        event("system", "output_incomplete")
+                        uploads.event("system", "output_incomplete")
                     break
                 for key, _ in streams.select(timeout=0.5):
-                    if stopping:
+                    if uploads.stopping:
                         break
                     block = os.read(key.fd, 32 * 1024)
                     emit(key, block)
@@ -508,10 +542,10 @@ def freeze(task, root, work, env):
     return patch, selected, incomplete
 
 
-def collect(job, task, result, frozen, final_events):
+def collect(job, task, result, frozen, uploads_failed):
     kind, code = result
     patch, selected, incomplete = frozen
-    if incomplete:
+    if incomplete or uploads_failed:
         code = code or 74
     files = []
 
@@ -526,12 +560,6 @@ def collect(job, task, result, frozen, final_events):
             }
         )
 
-    for route, body in final_events:
-        try:
-            job.put(route, body)
-        except (ValueError, OSError, http.client.HTTPException):
-            # A failed diagnostic must not prevent final collection.
-            pass
     if patch is None:
         job.complete(code or 74)
         return code or 74
@@ -547,6 +575,8 @@ def collect(job, task, result, frozen, final_events):
         "process": {"kind": kind, "code": result[1]},
         "files": files,
     }
+    if uploads_failed:
+        receipt["delivery_incomplete"] = True
     body = encode(receipt)
     require(len(body) <= 16 * 1024)
     job.put("outputs/receipt.json", body)
@@ -588,12 +618,11 @@ def main():
             return 78
         saves = Checkpoints(job, task, root, work, env)
         saves.tick()
-        final_events = []
-        with ThreadPoolExecutor(max_workers=1) as uploads:
-            result = run_task(job, task, work, env, saves, final_events, uploads)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            uploads = TaskUploads(job, pool)
+            result = run_task(task, work, env, saves, uploads)
             frozen = freeze(task, root, work, env)
-        # Any outstanding upload has finished. Final delivery owns the job again.
-        return collect(job, task, result, frozen, final_events)
+        return collect(job, task, result, frozen, uploads.finish())
 
 
 if __name__ == "__main__":

@@ -317,6 +317,27 @@ raise SystemExit(9)
             [{"stream": "stdout", "data": "first"}, {"stream": "stderr", "data": "second"}],
         )
 
+    def test_lost_last_event_marks_delivery_incomplete_after_successful_exit(self):
+        self.task.update(timeout_seconds=1, argv=["sh", "-c", "echo only"])
+        self.launch(responses={"event_delay": 1.4, "events/1": [[503, {}]]})
+        self.assertEqual(self.completed, {"state": "failed", "exit_code": 74})
+        receipt = json.loads(self.outputs["receipt.json"])
+        self.assertEqual(receipt["process"], {"kind": "exited", "code": 0})
+        self.assertTrue(receipt["delivery_incomplete"])
+        self.assertEqual(self.events[-1], {"stream": "system", "data": "output_incomplete"})
+
+    def test_late_checkpoint_failure_is_reported_without_replacing_exit(self):
+        self.task.update(
+            timeout_seconds=1, outputs=["tracked"],
+            argv=["sh", "-c", "printf state > tracked; echo ready; sleep 0.3; exit 17"],
+        )
+        key = "outputs/blob-" + hashlib.sha256(b"state").hexdigest()
+        self.launch(responses={"delay_on": "events/1", "slow_ack": key, key: [[503, {}]]})
+        self.assertEqual(self.completed, {"state": "failed", "exit_code": 17})
+        self.assertEqual(self.outputs["file-1"], b"state")
+        self.assertEqual(self.events[-1], {"stream": "system", "data": "checkpoint_failed"})
+        self.assertTrue(json.loads(self.outputs["receipt.json"])["delivery_incomplete"])
+
     def test_timeout_keeps_checkpoint_while_large_child_closes_pipes(self):
         for close in (False, True):
             with self.subTest(close=close):

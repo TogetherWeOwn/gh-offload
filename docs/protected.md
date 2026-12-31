@@ -64,6 +64,8 @@ The final command result needs the local journal and the final upload. An abrupt
 
 Before starting the command, the launcher saves a baseline that includes applied inputs. It tries another save every 60 seconds while the command runs, up to 16 generations including the baseline. Slow storage or event delivery can increase that interval. If files change between the two reads used for a save, the launcher skips that generation. Changes since the timestamp of the last verified save can be lost.
 
+On timeout or interruption the launcher stops the command and captures the remaining output, patch and selected files before waiting for a pending upload. If the upload fails after shutdown, the receipt flags `delivery_incomplete` and recovery reports `partial_recovery`. A successful command keeps process exit 0 while the failed delivery returns 74. A nonzero process exit stays intact. Inspect private events for `checkpoint_failed` or `output_incomplete`.
+
 ```sh
 gh-offload private checkpoint REQUEST_ID --output saved-work
 ```
