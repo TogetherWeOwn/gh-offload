@@ -230,9 +230,18 @@ jobs:
           [[ -n "$MODEL" ]] && args+=(--model "$MODEL")
           [[ -n "$EFFORT" ]] && args+=(-c "model_reasoning_effort=\"$EFFORT\"")
           started=$(date -u +%s)
-          code=0
-          CODEX_HOME="$home" "$TOOLS/codex/bin/codex" "${args[@]}" "$PROMPT" \
-            > "$out/transcript.txt" 2> "$out/stderr.txt" < /dev/null || code=$?
+          code=$(CODEX_HOME="$home" python3 -I - "$out" "$TOOLS/codex/bin/codex" "${args[@]}" "$PROMPT" <<'PYTHON'
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          out = Path(sys.argv[1])
+          with (out / "transcript.txt").open("wb") as stdout, (out / "stderr.txt").open("wb") as stderr:
+              result = subprocess.run(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr)
+          status = result.returncode
+          print(status if status >= 0 else 128 - status)
+          PYTHON
+          )
           finished=$(date -u +%s)
           git add -A > /dev/null 2>&1
           git diff --cached --binary "$base" > "$out/changes.patch"

@@ -25,7 +25,7 @@ fn step(name: &str) -> String {
 
 #[test]
 fn actions_errexit_preserves_the_child_exit_and_partial_work() {
-    for code in [17, 0, 1, 143, 17] {
+    for code in [17, 0, 1, 126, 127, 143, 17, -1, -2, -3] {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let checkout = root.join("work");
@@ -69,7 +69,13 @@ exit "$STUB_EXIT"
 "#,
         )
         .unwrap();
-        fs::set_permissions(stub, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o700)).unwrap();
+        match code {
+            -1 => fs::remove_file(stub).unwrap(),
+            -2 => fs::set_permissions(stub, fs::Permissions::from_mode(0o600)).unwrap(),
+            -3 => fs::create_dir_all(root.join("result/stderr.txt")).unwrap(),
+            _ => {}
+        }
         let result = Command::new("bash")
             .env_clear()
             .env("HOME", root)
@@ -94,6 +100,13 @@ exit "$STUB_EXIT"
             ])
             .output()
             .unwrap();
+        if code < 0 {
+            assert!(!result.status.success());
+            for file in ["calls", "outputs", "result/result.json"] {
+                assert!(!root.join(file).exists());
+            }
+            continue;
+        }
         assert!(
             result.status.success(),
             "runner stopped before recording {code}"
