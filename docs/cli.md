@@ -62,6 +62,8 @@ The files are `reply.md`, `changes.patch`, `transcript.txt`, `result.json`, and 
 
 Attached runs and `fetch` return `codex_exit` from `result.json`. Structured results report `command_exited`, the numeric `exit_code`, and saved paths in `outputs`. A completed workflow without a valid result artifact leaves the outcome unknown and returns 3.
 
+GitHub can upload a partial archive after a cancellation or timeout. If the artifact is missing or fails validation, the CLI names the interruption in `error.message`. Check `provider.conclusion` for `cancelled` or `timed_out`. The Codex exit stays unknown. Treat the task as incomplete and inspect the original run before starting another job.
+
 ### Prepare a repository for Codex
 
 1. Open a reviewed pull request adding [codex-agent.yml](../.github/workflows/codex-agent.yml) unchanged under `.github/workflows/` on the target's default branch. Keep branch protections and existing review requests. If a workflow with that name already exists, stop and reconcile it with its owner.

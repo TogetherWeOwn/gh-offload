@@ -396,17 +396,17 @@ impl Saved {
             if waiting {
                 current = current.into_wait();
             }
-            let completed = matches!(timeline.terminal(), Ok(Some(_)));
+            let terminal = timeline.terminal();
             let sha = timeline.workflow_sha.as_str().to_owned();
             if current.update_timeline(timeline) && waiting {
                 update(&current)?;
             }
-            if completed {
+            if let Ok(Some(terminal)) = terminal {
                 let result = self.collect(&http, run, &sha, action, timing);
                 return Ok(match result {
                     Ok(Some(report)) => current.codex_finished(report),
                     Ok(None) => current.codex_available(),
-                    Err(failure) => current.fetch_error(Error::Fetch(failure), None, None),
+                    Err(failure) => current.codex_fetch_error(terminal, failure),
                 });
             }
             if !waiting {
