@@ -41,7 +41,7 @@ Each project can have several [task templates](docs/design.md#one-reusable-setup
 
 * [Standard hosted runner compute](docs/research.md#capacity-and-cost) is free for public repositories. Private jobs draw on the owner's included usage and may incur costs. The design targets up to 500 concurrent standard jobs on eligible Enterprise accounts, subject to shared capacity and GitHub limits.
 * Public jobs always reveal some metadata. The [privacy design](docs/design.md#keep-private-data-out-of-public-actions-logs) keeps sensitive task details in a separate private destination. Only approved public content can use public logs or artifacts. Protected work stops if private delivery is unavailable.
-* Codex, Claude Code and Antigravity are planned integrations. Each must support subscription use in the selected context and keep credentials confined to the official agent. [Provider restrictions](docs/research.md#agent-compatibility) leave some combinations unresolved. No automatic API billing.
+* Run Harness Switch and the selected unmodified client on the GitHub machine. Trust the approved job, keep credentials out of public output and use only the official client for provider requests. [Subscription support](docs/evidence/agent-access.md) varies by provider. Never fall back to paid APIs.
 
 We will measure repeat builds, tests with services and agent sessions separately and give all three equal weight.
 
