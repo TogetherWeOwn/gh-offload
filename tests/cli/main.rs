@@ -860,6 +860,44 @@ fn codex_requires_public_approval_and_one_prompt_source() {
 }
 
 #[test]
+fn fast_requires_an_explicit_astra_model_on_a_new_codex_job() {
+    let base = [
+        "agent",
+        "--provider",
+        "codex",
+        "--public",
+        "--repo",
+        REPO,
+        "--offline",
+        "--json",
+    ];
+    for (flags, code) in [
+        (&["--fast"][..], "invalid_agent_fast_model"),
+        (&["--fast", "--model=custom:1"], "invalid_agent_fast_model"),
+        (&["--fast", "--fast"], "duplicate_option"),
+        (&["--fast=true"], "invalid_option"),
+        (&["--fast=false"], "invalid_option"),
+        (&["--fast", "--model", "gpt-6.3-astra"], "agent_offline"),
+    ] {
+        let args = [&base[..], flags, &["--", MARKER]].concat();
+        assert_eq!(
+            record(&invoke(&args), 2)["error"]["code"],
+            code,
+            "{flags:?}"
+        );
+    }
+    for args in [
+        &["doctor", "--offline"][..],
+        &["agent", "--provider", "codex", "--stdio"],
+        &["agent", "--provider", "claude-code"],
+        &["wait", "1234567890abcdef1234567890abcdef"],
+    ] {
+        let args = [args, &["--fast", "--json"]].concat();
+        assert_eq!(record(&invoke(&args), 2)["error"]["code"], "invalid_option");
+    }
+}
+
+#[test]
 fn effort_is_per_codex_dispatch_and_rejected_for_other_operations() {
     for effort in [
         "low",

@@ -76,6 +76,7 @@ pub(crate) enum Error {
     AgentPromptRequired,
     AgentOffline,
     InvalidAgentTimeout,
+    InvalidAgentFastModel,
     InvalidAgentEffort,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     AgentRepositoryMismatch,
@@ -204,6 +205,7 @@ impl Error {
                 "Provide one nonempty UTF-8 prompt with --prompt-stdin or after --. Use only one of these forms."
             }
             Self::AgentOffline => "Codex dispatch requires online GitHub access. Remove --offline.",
+            Self::InvalidAgentFastModel => "Use --fast with --model gpt-6.3-astra.",
             Self::InvalidAgentEffort => {
                 "Choose low, medium, high, xhigh, max, ultra or persistent for --effort."
             }

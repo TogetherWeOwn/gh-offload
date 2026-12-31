@@ -50,11 +50,13 @@ Use `gh-offload` on Linux or macOS. The token needs metadata, contents and Actio
 
 Choose the model and effort independently per run. Omit either flag for its default. Use an effort level the chosen model supports. The CLI accepts `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, and `persistent`.
 
+For an authorized Fast job, add `--model gpt-6.3-astra --fast` to either client before the prompt. Fast uses more plan allowance. It applies only to this request. Leave the flag out for normal jobs. If the project still has the previous workflow, Fast stops before dispatch. Update the workflow in that project before trying again. Never silently change speed, effort or model.
+
 Replace `OWNER/NAME` with the public target. For an attached job, use `--json` for a structured result or omit it to print the reply.
 
 ```sh
 gh-offload agent --provider codex --public --repo OWNER/NAME --via OWNER/NAME --json \
-  --model gpt-6.2-sol --effort high -- \
+  --model gpt-6.3-astra --effort high -- \
   "Fix the failing test in src/lib.rs. Run cargo test --locked and report the result."
 ```
 
@@ -98,11 +100,11 @@ Save and review any partial patch against its base. Report the request ID, known
 
 ## Use the shell helper for a new job
 
-If the Rust CLI or its token is unavailable, use `gh-offload-codex` on PATH or `scripts/gh-offload-codex` from the gh-offload checkout. It requires Bash, an approved GitHub CLI login, and `jq`. Verify public visibility before calling the helper. Use the helper bundled with the matching workflow. It dispatches to the default branch.
+If the Rust CLI or its token is unavailable, use `gh-offload-codex` on PATH or `scripts/gh-offload-codex` from the gh-offload checkout. It requires Bash, an approved GitHub CLI login, `jq`, and `sha256sum` or `shasum`. Verify public visibility before calling the helper. Use the helper bundled with the matching workflow. It dispatches to the default branch.
 
 ```sh
 export GH_OFFLOAD_REPO=OWNER/NAME
-job=$(gh-offload-codex --repo OWNER/NAME --model gpt-6.2-sol --effort high \
+job=$(gh-offload-codex --repo OWNER/NAME --model gpt-6.3-astra --effort high \
   --detach "Run cargo test --locked and report any failures.") &&
   gh-offload-codex wait "$job" --json
 ```

@@ -23,6 +23,7 @@ Options:
   -r, --repo OWNER/NAME   project for a new job, or original workflow host for wait
       --ref REF           branch, tag or commit (default: the repository's default branch)
   -m, --model MODEL       Codex model (default: Codex's default)
+      --fast              request Fast for this job with --model gpt-6.3-astra
   -e, --effort LEVEL      reasoning effort: low, medium, high, xhigh, max, ultra or persistent
                           (default: the model's default; not every model supports every level)
   -t, --timeout MINUTES   job time limit, 5 to 300 (default: 60)
@@ -47,6 +48,7 @@ note() { printf '%s\n' "$*" >&2; }
 target_repo=""
 ref="" model="" effort="" timeout=60 out="" apply=0 detach=0 json=0 job_id="" prompt=""
 mode="start"
+fast=0
 if [[ "${1:-}" == wait ]]; then
 	mode="wait"
 	job_id=${2:-}
@@ -60,6 +62,10 @@ while (($#)); do
 	-r | --repo) target_repo=${2:?}; shift 2 ;;
 	--ref) ref=${2:?}; shift 2 ;;
 	-m | --model) model=${2:?}; shift 2 ;;
+	--fast)
+		(( fast == 0 )) || die "use --fast only once" 2
+		fast=1
+		shift ;;
 	-e | --effort) effort=${2:?}; shift 2 ;;
 	-t | --timeout) timeout=${2:?}; shift 2 ;;
 	-o | --out) out=${2:?}; shift 2 ;;
@@ -73,6 +79,11 @@ while (($#)); do
 	*) words+=("$1"); shift ;;
 	esac
 done
+
+if (( fast )); then
+	[[ $mode == start && $model == gpt-6.3-astra ]] ||
+		die "--fast requires a new job with --model gpt-6.3-astra" 2
+fi
 
 if [[ $mode == start ]]; then
 	[[ -n "$target_repo" ]] || die "new jobs require --repo OWNER/NAME" 2
@@ -115,8 +126,17 @@ if [[ $mode == start ]]; then
 	[[ "$id" == "$configured" ]] || die "Codex setup belongs to a different repository"
 	script=$(realpath "${BASH_SOURCE[0]}")
 	expected=$(dirname "$script")/../.github/workflows/$WORKFLOW
-	gh api -H 'Accept: application/vnd.github.raw+json' "repos/$target_repo/contents/.github/workflows/$WORKFLOW" |
-		cmp -s - "$expected" || die "Missing or incompatible Codex workflow on target"
+	digest() {
+		if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi | cut -d' ' -f1
+	}
+	current=$(digest < "$expected") || die "Cannot verify bundled Codex workflow"
+	installed=$(gh api -H 'Accept: application/vnd.github.raw+json' "repos/$target_repo/contents/.github/workflows/$WORKFLOW" | digest) ||
+		die "Cannot verify target Codex workflow"
+	if [[ $installed != "$current" ]]; then
+		grep -Fxq "$current $installed" "$(dirname "$script")/codex-workflows.sha256" ||
+			die "Missing or incompatible Codex workflow on target"
+		(( fast == 0 )) || die "Update the target's codex-agent.yml before using --fast"
+	fi
 	if [[ ${#words[@]} -eq 1 && ${words[0]} == "-" ]]; then
 		prompt=$(cat)
 	else
@@ -125,9 +145,10 @@ if [[ $mode == start ]]; then
 	[[ -n "${prompt//[[:space:]]/}" ]] || die "give a prompt (see --help)" 2
 	# Bash randomness only: some systems shadow od or xxd with other programs.
 	job_id=$(printf 'codex-%s-%04x%04x%04x' "$(date -u +%Y%m%dT%H%M%SZ)" "$RANDOM" "$RANDOM" "$$")
-	gh workflow run "$WORKFLOW" --repo "$DISPATCH_REPO" --ref "$branch" \
-		-f job_id="$job_id" -f prompt="$prompt" -f repo="$target_repo" \
-		-f ref="$ref" -f model="$model" -f effort="$effort" -f timeout_minutes="$timeout" > /dev/null ||
+	fields=(-f job_id="$job_id" -f prompt="$prompt" -f repo="$target_repo"
+		-f ref="$ref" -f model="$model" -f effort="$effort" -f timeout_minutes="$timeout")
+	if (( fast )); then fields+=(-f fast=true); fi
+	gh workflow run "$WORKFLOW" --repo "$DISPATCH_REPO" --ref "$branch" "${fields[@]}" > /dev/null ||
 		die "GitHub refused the dispatch"
 	note "Started $job_id: Codex in $target_repo${ref:+ at $ref}."
 elif [[ ${#words[@]} -gt 0 ]]; then

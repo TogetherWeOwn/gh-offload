@@ -1,4 +1,7 @@
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
+
+#[path = "support/pre_fast.rs"]
+mod pre_fast;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -36,9 +39,16 @@ esac
     let file =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/codex-agent.yml");
     let command = || {
-        let mut cmd = Command::new(&helper);
-        cmd.env_clear()
-            .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
+        let mut cmd = Command::new("/bin/bash");
+        cmd.arg(&helper)
+            .env_clear()
+            .env(
+                "PATH",
+                format!(
+                    "{}:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin",
+                    dir.display()
+                ),
+            )
             .env("HOME", dir)
             .env("FILE", &file)
             .env("ENROLLED", "9")
@@ -47,6 +57,17 @@ esac
         cmd
     };
     let args = ["--repo", "team/project", "--detach", "synthetic"];
+    for flags in [
+        &["--fast"][..],
+        &["--fast", "--model", "custom"],
+        &["--fast", "--fast", "--model", "gpt-6.3-astra"],
+        &["--fast=true", "--model", "gpt-6.3-astra"],
+        &["wait", "codex-job", "--fast", "--model", "gpt-6.3-astra"],
+    ] {
+        let output = command().args(flags).args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{flags:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--fast"));
+    }
     for (name, value) in [
         ("GH_OFFLOAD_REPO", "other/project"),
         ("ENROLLED", "10"),
@@ -77,6 +98,38 @@ esac
     let posts = fs::read_to_string(dir.join("posted")).unwrap();
     assert!(posts.contains("--repo team/project --ref trunk"));
     assert!(posts.contains("repo=team/project"));
+    assert!(!posts.contains("fast="));
+    let fast = ["--model", "gpt-6.3-astra", "--effort", "high", "--fast"];
+    let output = command().args(fast).args(args).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let posts = fs::read_to_string(dir.join("posted")).unwrap();
+    let post = posts.lines().last().unwrap();
+    assert!(post.ends_with("-f fast=true"));
+    assert!(post.contains("-f model=gpt-6.3-astra -f effort=high "));
+    let legacy = dir.join("legacy.yml");
+    fs::write(
+        &legacy,
+        pre_fast::workflow(&fs::read_to_string(&file).unwrap()),
+    )
+    .unwrap();
+    let denied = command()
+        .env("FILE", &legacy)
+        .args(fast)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("before using --fast"));
+    assert_eq!(fs::read_to_string(dir.join("posted")).unwrap(), posts);
+    assert!(
+        command()
+            .env("FILE", &legacy)
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
     for host in ["TogetherWeOwn/gh-offload", "team/project"] {
         let mut cmd = command();
         cmd.args(["wait", "codex-job", "--json", "--out", "result"]);
@@ -98,6 +151,6 @@ esac
             .unwrap()
             .lines()
             .count(),
-        1
+        3
     );
 }

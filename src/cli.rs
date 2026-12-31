@@ -40,7 +40,7 @@ Usage
   gh-offload agent --provider codex --stdio --repo OWNER/PROJECT --sha FULL_COMMIT
     --public --disposable [--github-app-installation] --request-id REQUEST_ID -- PROGRAM [ARG...]  (Unix)
   gh-offload agent --provider codex --repo OWNER/PROJECT --public [--sha FULL_COMMIT | --ref REF]
-    [--model MODEL] [--effort LEVEL] [--timeout MINUTES] [--via OWNER/PROJECT] [--detach]
+    [--model MODEL] [--fast] [--effort LEVEL] [--timeout MINUTES] [--via OWNER/PROJECT] [--detach]
     (--prompt-stdin | -- PROMPT WORDS...)  (Linux and macOS)
   gh-offload status REQUEST_ID [--offline | --refresh]  (Unix)
   gh-offload wait REQUEST_ID [--timeout SECONDS]  (Unix)
@@ -68,6 +68,7 @@ Options
   --timeout          wait and batch accept 1 to 3600 seconds (default 300). Codex accepts 5 to 300 minutes (default 60).
   --ack-run-scope    Authorize cancellation of the entire GitHub Actions run
   --model MODEL      Select the Codex model for this task
+  --fast             Request Fast mode for this task with --model gpt-6.3-astra
   --effort LEVEL     Codex reasoning effort: low, medium, high, xhigh, max, ultra, persistent
   --help             Show this help
   --version          Show the version
@@ -171,6 +172,7 @@ struct Options {
     github_app: bool,
     reference: Option<String>,
     model: Option<String>,
+    fast: bool,
     effort: Option<String>,
     via: Option<Repository>,
     timeout: Option<String>,
@@ -266,6 +268,7 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
             "--model" => {
                 options.model = Some(once(options.model, inline_or_next(inline, &mut args)?)?)
             }
+            "--fast" => set_flag(&mut options.fast, inline)?,
             "--effort" => {
                 let value = inline_or_next(inline, &mut args)?;
                 if !matches!(
@@ -371,6 +374,7 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
     }
     if options.reference.is_some()
         || options.model.is_some()
+        || options.fast
         || options.effort.is_some()
         || options.via.is_some()
         || (options.timeout.is_some() && command != Some("wait"))
@@ -539,6 +543,9 @@ fn bounded_number(value: &str, range: std::ops::RangeInclusive<u64>) -> Option<u
 }
 
 fn parse_codex(options: Options, tail: Option<Vec<OsString>>) -> Result<Invocation, Error> {
+    if options.fast && options.model.as_deref() != Some("gpt-6.3-astra") {
+        return Err(Error::InvalidAgentFastModel);
+    }
     if options.dry_run
         || options.github_app
         || options.disposable
@@ -623,6 +630,7 @@ fn parse_codex(options: Options, tail: Option<Vec<OsString>>) -> Result<Invocati
             repo,
             reference,
             model,
+            fast: options.fast,
             effort: options.effort.unwrap_or_default(),
             minutes,
             prompt,

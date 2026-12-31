@@ -143,7 +143,14 @@ impl<'a> Client<'a> {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(crate) fn verify_codex_workflow(&mut self, project: &Project) -> Result<(), ReadIssue> {
+    pub(crate) fn verify_codex_workflow(
+        &mut self,
+        project: &Project,
+        fast: bool,
+    ) -> Result<(), ReadIssue> {
+        use crate::actions::artifacts::sha256_hex;
+        use sha2::{Digest, Sha256};
+
         #[derive(Deserialize)]
         struct Enrollment {
             name: String,
@@ -161,8 +168,21 @@ impl<'a> Client<'a> {
             "/repos/{}/contents/.github/workflows/codex-agent.yml",
             repo.name
         );
-        if (self.get)(&path, RAW)? != include_bytes!("../../.github/workflows/codex-agent.yml") {
+        let installed = (self.get)(&path, RAW)?;
+        let expected = include_bytes!("../../.github/workflows/codex-agent.yml");
+        if installed == expected {
+            return Ok(());
+        }
+        let digest = |bytes: &[u8]| sha256_hex(&Sha256::digest(bytes));
+        let pair = format!("{} {}", digest(expected), digest(&installed));
+        if !include_str!("../../scripts/codex-workflows.sha256")
+            .lines()
+            .any(|line| line == pair)
+        {
             return Err(ReadIssue::WorkflowDrift);
+        }
+        if fast {
+            return Err(ReadIssue::FastWorkflowRequired);
         }
         Ok(())
     }

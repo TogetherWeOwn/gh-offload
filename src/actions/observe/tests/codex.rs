@@ -625,6 +625,87 @@ fn acknowledged_run_survives_initial_visibility_delays_without_resubmission() {
 }
 
 #[test]
+fn previous_workflow_only_accepts_ordinary_jobs() {
+    #[path = "../../../../tests/support/pre_fast.rs"]
+    mod pre_fast;
+    let legacy = pre_fast::workflow(std::str::from_utf8(WORKFLOW).unwrap());
+    for fast in [true, false] {
+        loopback_with_post(
+            POST,
+            || true,
+            |_, path, count, body| match path {
+                FILE => ApiReply::Http(200, String::new(), legacy.as_bytes().to_vec()),
+                POST => {
+                    assert!(!fast);
+                    assert_eq!(count, 1);
+                    assert!(body["inputs"].get("fast").is_none());
+                    crate::actions::public_run::tests::ack(421)
+                }
+                _ => ready(path),
+            },
+            |endpoint| {
+                let mut args = BASE.to_vec();
+                args.extend(["--detach", "--json", "--model=gpt-6.3-astra"]);
+                if fast {
+                    args.push("--fast");
+                }
+                args.extend(["--", "synthetic"]);
+                let result: Value =
+                    serde_json::from_str(&cli(endpoint, None, &args, if fast { 2 } else { 0 }))
+                        .unwrap();
+                if fast {
+                    assert_eq!(result["error"]["reason"], "fast_workflow_required");
+                    assert!(!endpoint.journal.exists());
+                } else {
+                    assert_eq!(result["remote"]["run_id"], "421");
+                }
+            },
+        );
+    }
+}
+
+#[test]
+fn astra_dispatch_only_sends_fast_when_explicitly_requested() {
+    for fast in [true, false] {
+        loopback_with_post(
+            POST,
+            || true,
+            |_, path, count, body| match path {
+                POST => {
+                    assert_eq!(count, 1);
+                    let inputs = &body["inputs"];
+                    assert_eq!(inputs["model"], "gpt-6.3-astra");
+                    assert_eq!(inputs["effort"], "high");
+                    assert_eq!(inputs["prompt"], "--fast");
+                    if fast {
+                        assert_eq!(inputs["fast"], "true");
+                    } else {
+                        assert!(inputs.get("fast").is_none());
+                    }
+                    crate::actions::public_run::tests::ack(421)
+                }
+                _ => ready(path),
+            },
+            |endpoint| {
+                let mut args = BASE.to_vec();
+                args.extend([
+                    "--detach",
+                    "--json",
+                    "--model=gpt-6.3-astra",
+                    "--effort=high",
+                ]);
+                if fast {
+                    args.push("--fast");
+                }
+                args.extend(["--", "--fast"]);
+                let result: Value = serde_json::from_str(&cli(endpoint, None, &args, 0)).unwrap();
+                assert_eq!(result["remote"]["run_id"], "421");
+            },
+        );
+    }
+}
+
+#[test]
 fn codex_checks_the_encoded_inputs_before_creating_a_request() {
     let empty = json!({
         "job_id":format!("req_{}", "0".repeat(32)), "repo":REPO,
