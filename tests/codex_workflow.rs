@@ -137,7 +137,7 @@ esac
 #[test]
 fn actions_errexit_preserves_the_child_exit_and_partial_work() {
     let prompts = ["--help", "-", "review", "resume", "first\nsecond\n"];
-    for (index, code) in [17, 0, 1, 126, 127, 143, 17, -1, -2, -3, 124, -4]
+    for (index, code) in [17, 0, 1, 126, 127, 143, 17, -1, -2, -3, 124, -4, -5]
         .into_iter()
         .enumerate()
     {
@@ -193,6 +193,7 @@ exit "$STUB_EXIT"
             -1 => fs::remove_file(stub).unwrap(),
             -2 => fs::set_permissions(stub, fs::Permissions::from_mode(0o600)).unwrap(),
             -3 => fs::create_dir_all(root.join("result/stderr.txt")).unwrap(),
+            -5 => fs::write(checkout.join(".git/index.lock"), "").unwrap(),
             _ => {}
         }
         let now = SystemTime::now()
@@ -218,7 +219,7 @@ exit "$STUB_EXIT"
             .env("CODEX_DEADLINE", (now + budget).to_string())
             .env("MODEL", "test")
             .env("EFFORT", "high")
-            .env("STUB_EXIT", code.to_string())
+            .env("STUB_EXIT", if code == -5 { 17 } else { code }.to_string())
             .args([
                 "--noprofile",
                 "--norc",
@@ -229,6 +230,20 @@ exit "$STUB_EXIT"
             ])
             .output()
             .unwrap();
+        if code == -5 {
+            assert!(!result.status.success());
+            assert_eq!(
+                fs::read_to_string(root.join("outputs")).unwrap(),
+                "exit=17\n"
+            );
+            let receipt: serde_json::Value =
+                serde_json::from_slice(&fs::read(root.join("result/result.json")).unwrap())
+                    .unwrap();
+            assert_eq!(receipt["codex_exit"], 17);
+            assert!(receipt["changed_files"].is_null());
+            assert!(!root.join("result/changes.patch").exists());
+            continue;
+        }
         if code == -4 {
             assert!(result.status.success());
             assert!(!root.join("calls").exists());

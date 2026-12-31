@@ -159,9 +159,10 @@ jobs:
           trap 'shred -u "$key"' EXIT
           printf '%s' "$NETBIRD_SETUP_KEY" > "$key"
           unset NETBIRD_SETUP_KEY
-          sudo "$TOOLS/netbird" service install > /dev/null
-          sudo "$TOOLS/netbird" service start > /dev/null
-          if ! sudo "$TOOLS/netbird" up --management-url "$NETBIRD_MANAGEMENT_URL" \
+          sudo install -o root -g root -m 0755 "$TOOLS/netbird" /usr/local/bin/netbird
+          sudo /usr/local/bin/netbird service install > /dev/null
+          sudo /usr/local/bin/netbird service start > /dev/null
+          if ! sudo /usr/local/bin/netbird up --management-url "$NETBIRD_MANAGEMENT_URL" \
             --setup-key-file "$key" --disable-dns \
             --hostname "gh-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" > /dev/null 2>&1; then
             echo "::error::Could not join the NetBird network."
@@ -286,15 +287,23 @@ jobs:
           PYTHON
           )
           finished=$(date -u +%s)
-          git add -A > /dev/null 2>&1
-          git diff --cached --binary "$base" > "$out/changes.patch"
-          changed=$(git diff --cached --name-only "$base" | wc -l)
+          printf 'exit=%s\n' "$code" >> "$GITHUB_OUTPUT"
+          changed=null
+          if git add -A 2>> "$out/stderr.txt" &&
+             git diff --cached --binary "$base" > "$RUNNER_TEMP/changes.tmp" 2>> "$out/stderr.txt" &&
+             count=$(git diff --cached --name-only "$base" | wc -l) &&
+             mv "$RUNNER_TEMP/changes.tmp" "$out/changes.patch"; then
+            changed=$count
+          fi
           jq -n --arg job_id "$JOB_ID" --arg repo "$TARGET_REPO" --arg base "$base" \
             --arg run_id "$GITHUB_RUN_ID" --argjson exit "$code" --argjson changed "$changed" \
             --argjson seconds "$((finished - started))" \
             '{job_id: $job_id, repo: $repo, base_sha: $base, run_id: $run_id,
               codex_exit: $exit, changed_files: $changed, seconds: $seconds}' > "$out/result.json"
-          printf 'exit=%s\n' "$code" >> "$GITHUB_OUTPUT"
+          if [[ "$changed" == null ]]; then
+            echo "::error::Failed to capture the patch. Codex exited with code $code."
+            exit 1
+          fi
           echo "Codex exit code: $code. Changed files: $changed. Seconds: $((finished - started))."
           if (( code == 0 )); then
             echo "Codex reply:"
@@ -308,8 +317,8 @@ jobs:
         run: |
           sudo systemctl stop offload-switcher.service || true
           sudo rm -rf /run/offload-switcher
-          if [[ -n "${TOOLS:-}" ]]; then
-            sudo "$TOOLS/netbird" down > /dev/null 2>&1 || true
+          if [[ -x /usr/local/bin/netbird ]]; then
+            sudo /usr/local/bin/netbird down > /dev/null 2>&1 || true
           fi
           rm -rf "$RUNNER_TEMP/codex-home"
 
