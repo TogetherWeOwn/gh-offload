@@ -85,16 +85,21 @@ impl Guidance {
 
 // Use only explicit, integral seconds. Local clock times may lack a date or zone.
 fn delay(message: &str) -> Option<u32> {
-    let (value, suffix) = if let Some((_, tail)) = message.split_once("retry-after: ") {
-        (tail, "")
+    if message.matches("retry-after").count() + message.matches("try again").count() != 1 {
+        return None;
+    }
+    let digits = if let Some((_, tail)) = message.trim().split_once("retry-after: ") {
+        // Retry-After uses a bare integer. Any following unit makes it ambiguous.
+        tail
     } else {
-        (message.split_once("try again in ")?.1, "s")
+        message
+            .split_once("try again in ")?
+            .1
+            .split_ascii_whitespace()
+            .next()?
+            .trim_end_matches(['.', ','])
+            .strip_suffix('s')?
     };
-    let token = value
-        .split_ascii_whitespace()
-        .next()?
-        .trim_end_matches(['.', ',']);
-    let digits = token.strip_suffix(suffix)?;
     if !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -127,6 +132,21 @@ mod tests {
                 "rate limit exceeded: try again in 9s.",
                 Reason::RateLimited,
                 Some(9),
+            ),
+            (
+                "rate limit reached. Retry-After: 2 minutes",
+                Reason::RateLimited,
+                None,
+            ),
+            (
+                "rate limit reached. Try again in 30s. Retry-After: 5",
+                Reason::RateLimited,
+                None,
+            ),
+            (
+                "rate limit reached. Retry-After: 5 Retry-After: 30",
+                Reason::RateLimited,
+                None,
             ),
             (
                 "rate limit reached. Try again in 9ms.",
