@@ -13,6 +13,10 @@ set -euo pipefail
 repo=${GH_OFFLOAD_REPO:-TogetherWeOwn/gh-offload}
 environment=${GH_OFFLOAD_ENVIRONMENT:-codex-live}
 
+if [[ $EUID -eq 0 ]]; then
+  echo "run this without sudo, as the user who owns the sign-in and the gh login" >&2
+  exit 2
+fi
 if [[ $# -ne 1 ]]; then
   echo "usage: $0 <harness-switch account | path to auth.json>" >&2
   exit 2
