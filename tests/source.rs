@@ -168,7 +168,14 @@ fn preserves_opaque_path_bytes_and_never_displays_link_targets() {
 
     let (repo, base) = fixture();
     let dir = repo.path();
-    let strange = OsStr::from_bytes(b"\xff\n\x1b[31m\t");
+    // macOS rejects invalid UTF-8 before Git can see the file. Exercise
+    // non-ASCII bytes and control characters there, and raw bytes elsewhere.
+    // The byte-level parser test covers invalid UTF-8 on every platform.
+    let (strange, escaped) = if cfg!(target_os = "macos") {
+        (OsStr::new("雪\n\x1b[31m\t"), r"\xe9\x9b\xaa\n\x1b[31m\t")
+    } else {
+        (OsStr::from_bytes(b"\xff\n\x1b[31m\t"), r"\xff\n\x1b[31m\t")
+    };
     fs::write(dir.join(strange), MARKER).unwrap();
     symlink(format!("../{MARKER}"), dir.join("staged-link")).unwrap();
     git(dir, &["add", "staged-link"]);
@@ -177,11 +184,11 @@ fn preserves_opaque_path_bytes_and_never_displays_link_targets() {
     let source = &record["source"];
     assert_eq!(source["staged"][0]["kind"], "symlink");
     assert_eq!(source["untracked"][0]["kind"], "symlink");
-    assert_eq!(source["untracked"][1]["path"], r"\xff\n\x1b[31m\t");
+    assert_eq!(source["untracked"][1]["path"], escaped);
     let text = invoke(dir, &["--sha", &base], 0);
     assert!(text.is_ascii());
     assert!(!text.contains('\x1b'));
-    assert!(text.contains(r"\xff\n\x1b[31m\t"));
+    assert!(text.contains(escaped));
 }
 
 #[test]
