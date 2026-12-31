@@ -4,9 +4,8 @@ name: Codex live run
 # copied from the operator's server. The sign-in comes from the
 # CODEX_AUTH_B64 secret of the codex-live environment, which only the
 # codex/live-run branch may use. Upload it with scripts/codex-auth-to-github.sh.
+# Fallback only: prefer codex-switcher.yml, which keeps the sign-in on the server.
 on:
-  push:
-    branches: [codex/live-run]
   workflow_dispatch:
 
 permissions:

@@ -1,0 +1,155 @@
+name: Codex via Switcher
+
+# Runs one real Codex agent turn on a GitHub-hosted machine. No Codex sign-in
+# reaches the runner: the runner joins the operator's NetBird network as a
+# temporary peer, pairs with the Switcher on the operator's server, and
+# unmodified Codex sends its requests through that Switcher. The ChatGPT
+# tokens and their refreshes stay on the server.
+#
+# Secrets of the codex-live environment, which only codex/live-run may use:
+#   NETBIRD_SETUP_KEY   reusable, ephemeral key that puts the runner in the
+#                       `ci` group; NetBird lets `ci` reach only TCP 8788 on
+#                       the server.
+#   SWITCHER_PAIR_CODE  a one-time pairing code from `switcher share code`,
+#                       valid for ten minutes. The server revokes the
+#                       runner's pairing after the job.
+on:
+  push:
+    branches: [codex/live-run]
+    paths: [.github/workflows/codex-switcher.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codex-switcher
+  cancel-in-progress: false
+
+env:
+  SWITCHER_HOST: 100.110.61.134
+  NETBIRD_VERSION: 0.86.1
+  NETBIRD_SHA256: c9a4aa27aaa67e0a01f0c2f09f9e6936256860a0c2d829c979424f5af7a36180
+  SWITCHER_VERSION: 1.55.0
+  SWITCHER_SHA256: 4fc591c932e2a535b55ef7e4886197987cb73ba4772a8e421f23907e36de4d46
+  CODEX_VERSION: 0.180.0
+  CODEX_SHA256: 2cb8bcc392ab7d5a18e767bbd7350fbd88d499ada25d6ba7baaf33dc10b70cb2
+
+jobs:
+  codex:
+    name: Codex turn through the server's Switcher
+    if: github.repository == 'TogetherWeOwn/gh-offload'
+    runs-on: ubuntu-24.04
+    environment: codex-live
+    timeout-minutes: 15
+    steps:
+      - name: Fetch and verify NetBird, Switcher and Codex
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools=$(mktemp -d /var/tmp/tools.XXXXXXXX)
+          printf 'TOOLS=%s\n' "$tools" >> "$GITHUB_ENV"
+          fetch() { curl --disable --fail --silent --show-error --location --max-time 120 "$1" --output "$2"; }
+          fetch "https://github.com/netbirdio/netbird/releases/download/v$NETBIRD_VERSION/netbird_${NETBIRD_VERSION}_linux_amd64.tar.gz" "$tools/netbird.tgz"
+          fetch "https://github.com/00xmario/Switcher/releases/download/v$SWITCHER_VERSION/switcher-server_${SWITCHER_VERSION}_linux_amd64" "$tools/switcher"
+          fetch "https://github.com/openai/codex/releases/download/rust-v$CODEX_VERSION/codex-package-x86_64-unknown-linux-musl.tar.gz" "$tools/codex.tgz"
+          sha256sum --check --strict <<EOF
+          $NETBIRD_SHA256  $tools/netbird.tgz
+          $SWITCHER_SHA256  $tools/switcher
+          $CODEX_SHA256  $tools/codex.tgz
+          EOF
+          tar -xzf "$tools/netbird.tgz" -C "$tools" netbird
+          mkdir -p "$tools/codex" && tar -xzf "$tools/codex.tgz" -C "$tools/codex"
+          chmod 0755 "$tools/switcher" "$tools/netbird"
+          "$tools/switcher" version
+          "$tools/codex/bin/codex" --version
+
+      - name: Join the NetBird network as a temporary ci peer
+        shell: bash
+        env:
+          NETBIRD_SETUP_KEY: ${{ secrets.NETBIRD_SETUP_KEY }}
+        run: |
+          set -euo pipefail
+          [[ -n "${NETBIRD_SETUP_KEY:-}" ]] || { echo "::error::NETBIRD_SETUP_KEY is missing."; exit 1; }
+          umask 077
+          key=$(mktemp)
+          printf '%s' "$NETBIRD_SETUP_KEY" > "$key"
+          unset NETBIRD_SETUP_KEY
+          sudo "$TOOLS/netbird" service install > /dev/null
+          sudo "$TOOLS/netbird" service start > /dev/null
+          sudo "$TOOLS/netbird" up --setup-key-file "$key" --disable-dns \
+            --hostname "gh-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" > /dev/null
+          shred -u "$key"
+          for _ in $(seq 1 60); do
+            if timeout 2 bash -c "</dev/tcp/$SWITCHER_HOST/8788" 2> /dev/null; then
+              echo "Reached the server's Switcher over NetBird."
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::The server's Switcher was not reachable over NetBird within 60 seconds."
+          exit 1
+
+      - name: Pair with the server's Switcher
+        shell: bash
+        env:
+          SWITCHER_PAIR_CODE: ${{ secrets.SWITCHER_PAIR_CODE }}
+        run: |
+          set -euo pipefail
+          [[ -n "${SWITCHER_PAIR_CODE:-}" ]] || { echo "::error::SWITCHER_PAIR_CODE is missing."; exit 1; }
+          nohup "$TOOLS/switcher" > "$RUNNER_TEMP/switcher.log" 2>&1 &
+          for _ in $(seq 1 30); do
+            curl --silent --fail --max-time 2 http://127.0.0.1:8787/ > /dev/null && break
+            sleep 1
+          done
+          "$TOOLS/switcher" connect "$SWITCHER_HOST" --code "$SWITCHER_PAIR_CODE" --json \
+            | jq '{connected: (.connected // .using_host // null), host: (.host_name // .host // null)}'
+          "$TOOLS/switcher" status --json \
+            | jq '{sharing: .sharing, codex_accounts: ([.accounts[]? | select(.provider == "codex")] | length)}' || true
+
+      - name: Run one Codex agent turn
+        shell: bash
+        run: |
+          set -uo pipefail
+          home="$RUNNER_TEMP/codex-home"
+          mkdir -p "$home"
+          # Unmodified Codex, pointed at the local Switcher exactly as
+          # `switcher setup codex` would do. There is no auth.json.
+          cat > "$home/config.toml" <<'EOF'
+          model_provider = "switcher"
+          [model_providers.switcher]
+          name = "Switcher"
+          base_url = "http://127.0.0.1:8787/codex/v1"
+          wire_api = "responses"
+          requires_openai_auth = true
+          EOF
+          work=$(mktemp -d)
+          cd "$work"
+          out="$RUNNER_TEMP/codex-out"
+          mkdir -p "$out"
+          marker="gh-offload-switcher-ok-$GITHUB_RUN_ID"
+          CODEX_HOME="$home" "$TOOLS/codex/bin/codex" exec --ephemeral --skip-git-repo-check \
+            --sandbox danger-full-access --output-last-message "$out/last.txt" \
+            "Create a file named proof.txt whose only content is the line $marker. Then run the shell command 'uname -sm' and reply with exactly two lines: first the content of proof.txt, then the output of that command." \
+            > "$out/stdout.txt" 2> "$out/stderr.txt" < /dev/null
+          code=$?
+          echo "codex exit code: $code"
+          echo "runner: $(uname -sm) on $(hostname)"
+          echo "proof.txt: $(cat proof.txt 2> /dev/null || echo missing)"
+          echo "Codex reply:"; cat "$out/last.txt" 2> /dev/null || true
+          if [[ $code -eq 0 ]] && grep -qx "$marker" proof.txt 2> /dev/null && grep -qx "$marker" "$out/last.txt"; then
+            echo "Codex ran on this GitHub machine through the server's Switcher."
+            exit 0
+          fi
+          echo "::error::Codex did not complete the task."
+          tail -n 20 "$out/stderr.txt" || true
+          exit 1
+
+      - name: Disconnect and leave the network
+        if: always()
+        shell: bash
+        run: |
+          "$TOOLS/switcher" disconnect --yes > /dev/null 2>&1 || true
+          sudo "$TOOLS/netbird" down > /dev/null 2>&1 || true
+          rm -rf "$HOME/.switcher" "$RUNNER_TEMP/codex-home" "$RUNNER_TEMP/codex-out"
+          echo "Disconnected."
