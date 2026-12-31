@@ -9,12 +9,29 @@ INVALID_OPTION = "--gh-offload-proof-invalid-option"
 OUTPUT_LIMIT = 16 * 1024
 
 
+def auth_error(diagnostic):
+    if not diagnostic:
+        return "missing-auth-output"
+    diagnostic = diagnostic.lower()
+    for parts, status in (
+        ((b"permission denied", b"eacces", b"operation not permitted", b"eperm"), "permissions-error"),
+        ((b"no such file", b"enoent", b"not a directory"), "filesystem-error"),
+        ((b"network", b"enotfound", b"eai_again", b"connection refused"), "network-error"),
+        ((b"managed settings", b"force login", b"gateway"), "managed-auth-error"),
+        ((b"not logged in", b"not signed in"), "signed-out-diagnostic-without-json"),
+    ):
+        if any(part in diagnostic for part in parts):
+            return status
+    return "auth-error-without-json"
+
+
 def check_auth(scratch, command, invalid_option=False):
     with tempfile.TemporaryDirectory(dir=scratch) as temporary:
         root = Path(temporary)
         home = root / "home"
+        config = home / ".claude"
         work = root / "work"
-        home.mkdir()
+        config.mkdir(parents=True)
         work.mkdir()
         args = [*command, "auth", "status", "--json"]
         if invalid_option:
@@ -27,6 +44,7 @@ def check_auth(scratch, command, invalid_option=False):
                     cwd=work,
                     env={
                         "HOME": str(home),
+                        "CLAUDE_CONFIG_DIR": str(config),
                         "PATH": f"{scratch}:/usr/bin:/bin",
                         "TMPDIR": str(root),
                         "DISABLE_AUTOUPDATER": "1",
@@ -58,7 +76,7 @@ def check_auth(scratch, command, invalid_option=False):
         return "unexpected-diagnostic"
 
     if not output:
-        return "auth-error-without-json" if diagnostic else "missing-auth-output"
+        return auth_error(diagnostic)
     try:
         status = json.loads(output)
     except (ValueError, RecursionError):
@@ -67,7 +85,7 @@ def check_auth(scratch, command, invalid_option=False):
         return "unexpected-login-state"
     if status.get("authMethod") != "none":
         return "unexpected-auth-method"
-    if status.get("configDirectory") != str(home / ".claude"):
+    if status.get("configDirectory") != str(config):
         return "unexpected-config-directory"
     return "signed-out"
 

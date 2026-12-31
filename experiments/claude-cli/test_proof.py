@@ -23,7 +23,10 @@ if args[:3] != ["auth", "status", "--json"]:
     sys.exit(9)
 if "PROOF_PARENT_MARKER" in os.environ or list(Path.cwd().iterdir()):
     sys.exit(9)
-if list(Path.home().iterdir()) or os.environ.get("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB") != "1":
+config = Path(os.environ["CLAUDE_CONFIG_DIR"])
+if set(Path.home().iterdir()) != {config} or list(config.iterdir()):
+    sys.exit(9)
+if os.environ.get("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB") != "1":
     sys.exit(9)
 
 print(MARKER, file=sys.stderr)
@@ -38,6 +41,9 @@ if MODE == "bad-json":
     sys.exit(1)
 if MODE == "empty-output":
     sys.exit(1)
+if MODE == "permissions-error":
+    print("error: EACCES: " + MARKER, file=sys.stderr)
+    sys.exit(1)
 if MODE == "oversized":
     print(MARKER * 1024)
     sys.exit(1)
@@ -45,7 +51,7 @@ if MODE == "oversized":
 print(json.dumps({
     "loggedIn": MODE == "unexpected-login",
     "authMethod": "none",
-    "configDirectory": str(Path.home() / ".claude"),
+    "configDirectory": str(config),
     "privateField": MARKER,
 }))
 sys.exit(0 if MODE == "wrong-exit" else 1)
@@ -89,6 +95,7 @@ class ProofTest(unittest.TestCase):
         for mode, status in (
             ("bad-json", "invalid-auth-json"),
             ("empty-output", "auth-error-without-json"),
+            ("permissions-error", "permissions-error"),
             ("oversized", "oversized-output"),
             ("wrong-exit", "unexpected-exit"),
             ("unexpected-login", "unexpected-login-state"),
