@@ -23,7 +23,8 @@ Options:
   -r, --repo OWNER/NAME   public repository to work in (default: TogetherWeOwn/gh-offload)
       --ref REF           branch, tag or commit (default: the repository's default branch)
   -m, --model MODEL       Codex model (default: Codex's default)
-  -e, --effort LEVEL      reasoning effort: low, medium, high or xhigh (default: Codex's default)
+  -e, --effort LEVEL      reasoning effort: low, medium, high, xhigh, max, ultra or persistent
+                          (default: the model's default; not every model supports every level)
   -t, --timeout MINUTES   job time limit, 5 to 300 (default: 60)
   -o, --out DIR           where to save the result (default: ./gh-offload-results/JOB_ID)
       --apply             apply Codex's changes to the Git checkout in the current directory
@@ -73,6 +74,14 @@ while (($#)); do
 done
 
 command -v gh > /dev/null || die "the GitHub CLI (gh) is required"
+# A stale GH_TOKEN in the environment hides a working stored gh login. Fall
+# back to the stored login only when GitHub rejects the variable's token.
+if [[ -n "${GH_TOKEN:-}" ]] && ! gh api rate_limit > /dev/null 2>&1; then
+	if env -u GH_TOKEN gh api rate_limit > /dev/null 2>&1; then
+		note "GH_TOKEN was rejected by GitHub; using the stored gh login instead."
+		unset GH_TOKEN
+	fi
+fi
 command -v jq > /dev/null || die "jq is required"
 [[ "$target_repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "--repo must look like owner/name" 2
 if ! [[ "$timeout" =~ ^[0-9]+$ ]] || ((timeout < 5 || timeout > 300)); then
