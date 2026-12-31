@@ -210,3 +210,14 @@ timeout_seconds = 1
     assert!(root.join("started").exists());
     assert!(!root.join("late").exists());
 }
+
+#[test]
+fn task_signal_matches_a_direct_invocation() {
+    use std::os::unix::process::ExitStatusExt;
+    let local = checkout();
+    let task = ["sh", "-c", "kill -PIPE $$; exit 0"];
+    let direct = run(local.path(), &["sh".into()], &task[1..]);
+    assert_eq!(direct.status.signal(), Some(libc::SIGPIPE));
+    let wrapped = run(local.path(), &prepare(local.path(), ""), &task);
+    assert_eq!(wrapped.status.signal(), direct.status.signal());
+}

@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -80,6 +81,10 @@ try:
     for item in recipe["checks"]:
         require(check(item["argv"]).startswith(item["expect_prefix"].encode()))
     stage = "task launch"
+    # Match the signal defaults of a direct subprocess launch.
+    for name in ("SIGPIPE", "SIGXFZ", "SIGXFSZ"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), signal.SIG_DFL)
     os.execvp(task[0], task)
 except Exception:
     sys.exit("Snapshot failed during " + stage)
