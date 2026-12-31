@@ -142,6 +142,31 @@ impl<'a> Client<'a> {
             .enabled)
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn verify_codex_workflow(&mut self, project: &Project) -> Result<(), ReadIssue> {
+        #[derive(Deserialize)]
+        struct Enrollment {
+            name: String,
+            value: String,
+        }
+
+        let repo = &project.metadata;
+        let enrollment: Enrollment =
+            self.json(project, "/actions/variables/GH_OFFLOAD_CODEX_REPO_ID")?;
+        if enrollment.name != "GH_OFFLOAD_CODEX_REPO_ID" || enrollment.value != repo.id.to_string()
+        {
+            return Err(ReadIssue::IdentityMismatch);
+        }
+        let path = format!(
+            "/repos/{}/contents/.github/workflows/codex-agent.yml",
+            repo.name
+        );
+        if (self.get)(&path, RAW)? != include_bytes!("../../.github/workflows/codex-agent.yml") {
+            return Err(ReadIssue::WorkflowDrift);
+        }
+        Ok(())
+    }
+
     pub(crate) fn workflow(&mut self, project: &Project) -> Result<Workflow, ReadIssue> {
         let path = format!(
             "/repos/{}/actions/workflows/gh-offload.yml",

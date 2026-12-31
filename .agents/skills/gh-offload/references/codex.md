@@ -5,8 +5,8 @@ Use this mode when Codex itself should work remotely. With `agent --provider cod
 ## Before dispatch
 
 - Use a trusted public repository and revision. The workflow gives Codex full access to the disposable runner.
-- Use the target project's own Actions workflow for development of that project. Verify that the trusted workflow and its protected environment are installed on the target. Stop if they are missing. The supplied job skips other repositories if copied unchanged. Never use a shared dispatch repository for unrelated work.
-- Set `--via OWNER/NAME` to the same repository as `--repo`. For the helper, set `GH_OFFLOAD_REPO` to that same repository. Both clients otherwise default to `TogetherWeOwn/gh-offload`. Existing jobs stay on the original workflow host. Reconnect by ID.
+- Use only the target project's own Actions workflow. Verify the matching `codex-agent.yml` on its default branch, protected `codex-live` environment and `GH_OFFLOAD_CODEX_REPO_ID` repository variable. Stop if setup is missing. Do not select another host.
+- New clients default to `--repo`. Remove conflicting `GH_OFFLOAD_AGENT_REPO`, `--via` or helper `GH_OFFLOAD_REPO` values. If unsure of the client version, explicitly match `--via` or the helper variable to `--repo`. Existing jobs stay on the original workflow host. Reconnect by ID.
 - The prompt, reply, patch, transcript, and diagnostics are public. Keep unpublished findings out of the job.
 - The Rust CLI accepts `--sha` for a full commit ID. Both clients accept `--ref` for a branch, tag, or commit. Otherwise the runner uses the default branch.
 - State the goal, relevant files, and checks to run. Ask Codex to leave edits uncommitted and report test results. The supplied workflow returns a patch and has read-only repository access.
@@ -14,7 +14,7 @@ Use this mode when Codex itself should work remotely. With `agent --provider cod
 
 ## Start a job with the Rust CLI
 
-Use `gh-offload` on Linux or macOS. The token needs metadata access to both repositories and Actions write access to dispatch. Reconnecting and downloading require Actions read access.
+Use `gh-offload` on Linux or macOS. The token needs metadata, contents and Actions variables read access and Actions write access on the target. Reconnecting and downloading require Actions read access.
 
 Choose the model and effort independently per run. Omit either flag for its default. Use an effort level the chosen model supports. The CLI accepts `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, and `persistent`.
 
@@ -66,7 +66,7 @@ Save and review any partial patch against its base. Report the request ID, known
 
 ## Use the shell helper for a new job
 
-If the Rust CLI or its token is unavailable, use `gh-offload-codex` on PATH or `scripts/gh-offload-codex` from the gh-offload checkout. It requires Bash, an approved GitHub CLI login, and `jq`. Verify public visibility before calling the helper. The helper submits to `main` before the runner checks the target. Verify that branch first.
+If the Rust CLI or its token is unavailable, use `gh-offload-codex` on PATH or `scripts/gh-offload-codex` from the gh-offload checkout. It requires Bash, an approved GitHub CLI login, and `jq`. Verify public visibility before calling the helper. Use the helper bundled with the matching workflow. It dispatches to the default branch.
 
 ```sh
 export GH_OFFLOAD_REPO=OWNER/NAME
@@ -75,4 +75,4 @@ job=$(gh-offload-codex --repo OWNER/NAME --model gpt-6.2-sol --effort high \
   gh-offload-codex wait "$job" --json
 ```
 
-In a fresh shell, set `GH_OFFLOAD_REPO` to the original workflow host before reconnecting. Use the helper's job ID with its own `wait` command. It downloads the files to `gh-offload-results/JOB_ID/`. Never switch clients to resubmit an uncertain job.
+For a helper job, run `gh-offload-codex wait JOB_ID --repo ORIGINAL_HOST` on the new client or set `GH_OFFLOAD_REPO` to the original workflow host. Older jobs may use `TogetherWeOwn/gh-offload`. Use the helper's job ID with its own `wait` command. It downloads the files to `gh-offload-results/JOB_ID/`. Never switch clients to resubmit an uncertain job.

@@ -26,11 +26,11 @@ gh-offload run --dry-run --offline --jsonl --repo TogetherWeOwn/gh-offload \
 
 **Only submit public work.** The dispatch repository publishes the prompt, reply, and patch in its Actions run. The artifact also includes the transcript and stderr. Keep secrets and unpublished code out of the prompt. Use `--public` to acknowledge publication, including when you read the prompt from stdin.
 
-Use the Linux or macOS client. Set `GH_OFFLOAD_GITHUB_TOKEN` through your secret manager. The token needs metadata access to the target and dispatch repositories and Actions write access on the dispatch repository. Use Actions read access to follow the run and download results. The CLI checks that GitHub reports both the target and dispatch repositories as public before reading stdin. It refuses private, internal, and unverified targets. You cannot dispatch offline.
+Use the Linux or macOS client. Set `GH_OFFLOAD_GITHUB_TOKEN` through your secret manager. The token needs metadata, contents and Actions variables read access and Actions write access on the target repository. Use Actions read access to follow the run and download results. Before reading stdin, the CLI checks public visibility, the enrolled repository ID and the installed workflow bytes. It refuses private, internal, and unverified targets. You cannot dispatch offline.
 
 ```sh
-gh-offload agent --provider codex --repo OWNER/NAME --via OWNER/NAME --public -- Fix the failing test
-gh-offload agent --provider codex --repo OWNER/NAME --via OWNER/NAME --public --ref topic/fix \
+gh-offload agent --provider codex --repo OWNER/NAME --public -- Fix the failing test
+gh-offload agent --provider codex --repo OWNER/NAME --public --ref topic/fix \
   --model gpt-6.2-sol --effort max --timeout 30 --detach --prompt-stdin < prompt.txt
 ```
 
@@ -40,9 +40,9 @@ GitHub checks out the target's default branch unless you select `--sha FULL_SHA`
 
 The runner timeout defaults to 60 minutes and accepts 5 to 300 whole minutes. The attached client allows five extra minutes for queueing and collection. If the client times out, reconnect with the same request ID.
 
-Use the target project's own default branch for [codex-agent.yml](../.github/workflows/codex-agent.yml). [GitHub's Actions terms](https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features#actions) tie hosted work to the software project associated with the workflow repository. This client uses `--via` in preference to `GH_OFFLOAD_AGENT_REPO`. Both clients currently default to `TogetherWeOwn/gh-offload`, so explicitly match `--via` to `--repo`. The supplied job is restricted to `TogetherWeOwn/gh-offload`. Copying it unchanged to another project skips the job. Verify that the target has a compatible reviewed workflow scoped to that repository and a protected environment. Stop if setup is missing. Recover existing jobs on the original host.
+[Prepare the target project](#prepare-a-repository-for-codex) before its first job. [GitHub's Actions terms](https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features#actions) tie hosted work to the software project associated with the workflow repository. The run URL, logs and artifacts belong to the target project. The job checks out that project under `work/`. For a review, pin the commit with `--sha` and verify `repo` and `base_sha` in the returned `result.json`.
 
-The Actions URL, logs and artifacts belong to the workflow host. The runner checks out the public project given by `--repo` under `work/`. For a review, pin the commit with `--sha` and verify `repo` and `base_sha` in the returned `result.json`. Ordinary `run` and `batch` commands use workflows installed in the target repositories.
+Omit `--via` and unset `GH_OFFLOAD_AGENT_REPO`. For compatibility, `--via` takes precedence over that variable. If set, the effective value must match `--repo`. A conflicting value stops dispatch. Existing request IDs still resolve on their original host. Never submit the prompt again to move an existing job.
 
 By default the CLI waits, prints Codex's reply, and saves the files under `./gh-offload-results/REQUEST_ID/`. Inspect `changes.patch` before applying it. The CLI leaves your checkout unchanged. With `--detach`, stdout gives the request ID or a structured acknowledgement. Use that ID on the same machine to reconnect.
 
@@ -59,6 +59,14 @@ Online `status` reports the workflow state. `wait` follows it and checks for the
 The files are `reply.md`, `changes.patch`, `transcript.txt`, `result.json`, and `stderr.txt`. A failed Codex process can leave no reply. The files can total up to 64 MiB, with limits of 1 MiB for the reply and 16 KiB for the receipt. The CLI checks the archive digest, filenames, sizes, and receipt identity before publishing files. For a full commit SHA, the reported checkout must match that exact revision. A repeat fetch downloads the archive again and verifies the existing directory before accepting it.
 
 Attached runs and `fetch` return `codex_exit` from `result.json`. Structured results report `command_exited`, the numeric `exit_code`, and saved paths in `outputs`. A completed workflow without a valid result artifact leaves the outcome unknown and returns 3.
+
+### Prepare a repository for Codex
+
+1. Open a reviewed pull request adding [codex-agent.yml](../.github/workflows/codex-agent.yml) unchanged under `.github/workflows/` on the target's default branch. Keep branch protections and existing review requests. If a workflow with that name already exists, stop and reconcile it with its owner.
+2. Protect the target's `codex-live` environment. Allow only the reviewed default branch and retain required reviewers. Review who can write workflows and dispatch jobs. The selected checkout and the prompt must be trusted. The agent has full access to the disposable runner.
+3. Set the environment secrets `NETBIRD_MANAGEMENT_URL`, `NETBIRD_SETUP_KEY` and `SWITCHER_CLIENT_JSON` through the operator's approved secret manager. Use a CI-only network key and a revocable pairing. Verify `SWITCHER_HOST` if the server address differs. Never put credentials in the workflow, prompt or dispatch inputs.
+4. After the merge and environment checks, set the repository Actions variable `GH_OFFLOAD_CODEX_REPO_ID` to the target's numeric GitHub repository ID. The workflow compares it with the running repository. Leave it unset until ready. Both clients require the workflow bytes shipped with their version. Review updates before upgrading.
+5. Submit one approved public development check against a known commit in that project. Verify the run URL, receipt, base SHA and result. Fetch twice with the same ID. If anything is missing, hold new jobs and reconnect. Removing the variable disables new submissions without affecting saved requests.
 
 ### When Codex hits a limit
 
