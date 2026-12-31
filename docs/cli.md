@@ -11,6 +11,7 @@ gh-offload run --dry-run --offline --jsonl --repo TogetherWeOwn/gh-offload \
 
 - [`private`](protected.md) previews, submits, and recovers a synthetic private command on Linux and macOS. This path requires separate storage setup and has no public fallback.
 - `doctor` can check the metadata credential alone. Add `--repo OWNER/PROJECT` to check a repository and its expected workflow. Add `--sha FULL_COMMIT` to check a specific commit.
+- [`source inspect --sha FULL_SHA`](source.md) checks which changes a fresh checkout would miss in a trusted local Git worktree. Inspection is offline.
 - `init --repo OWNER/PROJECT` checks the workflow setup for a public GitHub.com project. See [Preview repository setup](#preview-repository-setup).
 - `run --dry-run` requires one GitHub.com `OWNER/PROJECT`, a full 40-character commit SHA, and a nonempty executable after `--`. Quote arguments as needed for your shell. The CLI treats the resulting argument vector literally. It reports the argument count and redacts all elements, including the executable.
 - `--offline` skips network and credential reads. The result marks GitHub metadata unknown. A syntactically valid offline preview can still return exit 0.
