@@ -21,12 +21,14 @@ Usage
   gh-offload run --dry-run --repo OWNER/PROJECT --sha FULL_COMMIT [--public]
     [--public-output RELATIVE_FILE]... [--snapshot NAME|sha256:DIGEST] -- PROGRAM [ARG...]
   gh-offload run --public --disposable --detach --repo OWNER/PROJECT --sha FULL_COMMIT
-    [--public-output RELATIVE_FILE]... [--request-id REQUEST_ID] -- PROGRAM [ARG...]  (Unix)
+    [--public-output RELATIVE_FILE]... [--github-app-installation] [--request-id REQUEST_ID] -- PROGRAM [ARG...]  (Unix)
   gh-offload snapshot create NAME --from FILE [--repo OWNER/PROJECT]
   gh-offload snapshot list [--repo OWNER/PROJECT]
   gh-offload snapshot show NAME|sha256:DIGEST [--repo OWNER/PROJECT]
   gh-offload snapshot remove NAME [--repo OWNER/PROJECT]
   gh-offload agent --provider PROVIDER --repo OWNER/PROJECT [--sha FULL_COMMIT]
+  gh-offload agent --provider codex --stdio --repo OWNER/PROJECT --sha FULL_COMMIT
+    --public --disposable [--github-app-installation] --request-id REQUEST_ID -- PROGRAM [ARG...]  (Unix)
   gh-offload status REQUEST_ID [--offline | --refresh]  (Unix)
   gh-offload wait REQUEST_ID [--timeout SECONDS]  (Unix)
   gh-offload cancel REQUEST_ID [--ack-run-scope]  (Unix)
@@ -45,6 +47,8 @@ Options
   --public-output    Publish one exact checkout file's name and contents. Repeat up to 8 times.
   --disposable       Confirm the task needs no secrets, lasting changes, or private recovery
   --detach           Return the submission state without waiting for the task
+  --stdio            Serve a Codex GitHub Actions tool for one approved public command
+  --github-app-installation  Use a dedicated installation token and trusted launcher grant
   --request-id       Use a caller-supplied ID. An existing ID is only looked up.
   --output           Publish selected public files to a fresh directory
   --timeout          Wait locally for 1 to 3600 seconds (default 300)
@@ -53,13 +57,16 @@ Options
   --version          Show the version
 
 Snapshot commands and previews that select a snapshot are offline.
-Agent providers are codex, claude-code, and antigravity. All agent jobs are blocked.
+Codex --stdio keeps control and sign-in local. Direct runner sign-in is unavailable
+for codex, claude-code, and antigravity.
 All other operations require a future release.";
 
 pub(crate) enum Invocation {
     Inspect(Request),
     #[cfg(unix)]
     Dispatch(public_run::Request),
+    #[cfg(unix)]
+    AgentTool(crate::agent::Task),
     Init(init::Request),
     Status {
         request_id: Id,
@@ -107,7 +114,12 @@ pub(crate) fn parse(mut args: Vec<OsString>) -> (Format, Result<Invocation, Erro
         return (format, Err(Error::OutputFormatConflict));
     }
     args.retain(|arg| arg != "--json" && arg != "--jsonl");
-    (format, parse_request(args, tail))
+    let request = parse_request(args, tail);
+    #[cfg(unix)]
+    if !matches!(format, Format::Terminal) && matches!(request, Ok(Invocation::AgentTool(_))) {
+        return (format, Err(Error::OutputFormatConflict));
+    }
+    (format, request)
 }
 
 #[derive(Default)]
@@ -128,6 +140,8 @@ struct Options {
     detach: bool,
     dispatch_id: Option<Id>,
     prompt_stdin: bool,
+    stdio: bool,
+    github_app: bool,
     timeout: Option<u64>,
     ack_run_scope: bool,
     output: Option<PathBuf>,
@@ -222,6 +236,8 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
                 options.dispatch_id = Some(once(options.dispatch_id, parse_id(&value)?)?);
             }
             "--prompt-stdin" => set_flag(&mut options.prompt_stdin, inline)?,
+            "--stdio" => set_flag(&mut options.stdio, inline)?,
+            "--github-app-installation" => set_flag(&mut options.github_app, inline)?,
             "--snapshot" => {
                 let value = inline_or_next(inline, &mut args)?;
                 options.snapshot = Some(once(options.snapshot, Selector::parse(&value)?)?);
@@ -276,11 +292,20 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
     if options.ack_run_scope && command != Some("cancel") {
         return Err(Error::InvalidOption);
     }
+    if options.stdio {
+        if command != Some("agent") {
+            return Err(Error::InvalidOption);
+        }
+        return parse_agent_tool(options, tail);
+    }
     if options.detach || options.disposable || options.dispatch_id.is_some() {
         if command != Some("run") || options.dry_run {
             return Err(Error::InvalidOption);
         }
         return parse_dispatch(options, mode, tail);
+    }
+    if options.github_app {
+        return Err(Error::InvalidOption);
     }
     if command == Some("init") {
         return parse_init(options, mode, tail.is_none());
@@ -378,6 +403,40 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
     Ok(Invocation::Inspect(Request { mode, operation }))
 }
 
+fn parse_agent_tool(options: Options, tail: Option<Vec<OsString>>) -> Result<Invocation, Error> {
+    if options.provider != Some(Provider::Codex) {
+        return Err(Error::AgentToolProvider);
+    }
+    if !(options.public && options.disposable) {
+        return Err(Error::AgentToolOptInRequired);
+    }
+    if options.offline
+        || options.dry_run
+        || options.detach
+        || options.snapshot.is_some()
+        || options.prompt_stdin
+        || options.open_pr
+        || options.approve.is_some()
+        || options.setup_status
+    {
+        return Err(Error::InvalidOption);
+    }
+    let repo = options.repo.ok_or(Error::SourceDecisionRequired)?;
+    let sha = options.sha.ok_or(Error::FullCommitRequired)?;
+    let id = options.dispatch_id.ok_or(Error::InvalidRequestId)?;
+    let argv = tail.and_then(Argv::new).ok_or(Error::CommandRequired)?;
+    #[cfg(unix)]
+    return Ok(Invocation::AgentTool(crate::agent::Task::new(
+        id,
+        public_run::Command::new(repo, sha, argv, None, options.github_app)?,
+    )));
+    #[cfg(not(unix))]
+    {
+        let _ = (id, repo, sha, argv);
+        Err(Error::JournalUnsupported)
+    }
+}
+
 fn parse_dispatch(
     options: Options,
     mode: ReadMode,
@@ -407,6 +466,7 @@ fn parse_dispatch(
         id: options.dispatch_id,
         mode,
         public_outputs,
+        github_app: options.github_app,
     }));
     #[cfg(not(unix))]
     {

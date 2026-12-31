@@ -1,3 +1,5 @@
+#[cfg(unix)]
+pub(crate) mod installation;
 pub(crate) mod setup;
 pub(crate) mod transport;
 
@@ -67,6 +69,10 @@ pub(crate) enum ReadIssue {
     RepositoryIneligible,
     #[cfg(unix)]
     PushPermissionUnverified,
+    #[cfg(unix)]
+    InstallationGrantUnverified,
+    #[cfg(unix)]
+    InstallationRepositoryUnverified,
     #[cfg(unix)]
     ActionsDisabled,
     #[cfg(unix)]
@@ -153,6 +159,14 @@ impl ReadIssue {
             #[cfg(unix)]
             Self::PushPermissionUnverified => {
                 "GitHub did not confirm repository push permission for this caller."
+            }
+            #[cfg(unix)]
+            Self::InstallationGrantUnverified => {
+                "The trusted launcher must supply a current GitHub App grant for this exact token."
+            }
+            #[cfg(unix)]
+            Self::InstallationRepositoryUnverified => {
+                "GitHub did not confirm that the token has installation access to exactly the approved repository."
             }
             #[cfg(unix)]
             Self::ActionsDisabled => "GitHub Actions is disabled for this repository.",

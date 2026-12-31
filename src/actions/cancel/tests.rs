@@ -54,7 +54,7 @@ fn seed(endpoint: &Endpoint, detached: bool, bound: bool) {
     )
     .unwrap();
     let intent = if detached {
-        intent.with_command(&["synthetic-command".into()])
+        intent.with_command(&["synthetic-command".into()], None)
     } else {
         intent
     };

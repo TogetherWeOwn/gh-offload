@@ -22,8 +22,8 @@ pub(crate) enum Mode {
 pub(crate) fn inspect(request_id: Id, mode: Mode) -> Record {
     match load(request_id) {
         Ok((journal, claim)) => match mode {
-            Mode::Online => resolve(request_id, ReadMode::Online, &journal, &claim),
-            Mode::Offline => resolve(request_id, ReadMode::Offline, &journal, &claim),
+            Mode::Online => resolve(request_id, ReadMode::Online, &journal, &claim, None),
+            Mode::Offline => resolve(request_id, ReadMode::Offline, &journal, &claim, None),
             Mode::Refresh => refresh(request_id, &journal, &claim),
         },
         Err(error) => Record::status_error(request_id, None, error, None),
@@ -53,8 +53,7 @@ pub(crate) fn saved_binding(journal: &Journal, claim: &ClaimRecord) -> Result<Ru
 #[cfg(unix)]
 fn refresh(request_id: Id, journal: &Journal, claim: &ClaimRecord) -> Record {
     match saved_binding(journal, claim) {
-        Ok(binding) => bound(request_id, claim, binding)
-            .with_refresh(crate::actions::observe::refresh(claim, binding)),
+        Ok(binding) => refresh_bound(request_id, claim, binding),
         Err(error) => Record::status_error(
             request_id,
             Some(claim.repository().1.to_string()),
@@ -65,16 +64,28 @@ fn refresh(request_id: Id, journal: &Journal, claim: &ClaimRecord) -> Record {
 }
 
 #[cfg(unix)]
+pub(crate) fn refresh_bound(request_id: Id, claim: &ClaimRecord, binding: RunBinding) -> Record {
+    bound(request_id, claim, binding).with_refresh(crate::actions::observe::refresh(claim, binding))
+}
+
+#[cfg(unix)]
 pub(crate) fn resolve(
     request_id: Id,
     mode: ReadMode,
     journal: &Journal,
     claim: &ClaimRecord,
+    acknowledged: Option<RunBinding>,
 ) -> Record {
-    let mut reader = RunReader::default();
-    let result = claim.resolve(journal, |query, page| match mode {
+    let mut reader = None;
+    let result = claim.resolve(journal, acknowledged, |query, page| match mode {
         ReadMode::Offline => Err(ReadIssue::Offline),
-        ReadMode::Online => reader.list(query, page),
+        ReadMode::Online => {
+            let reader = match &mut reader {
+                Some(reader) => reader,
+                slot @ None => slot.insert(RunReader::new(claim.installation_http(|| Ok(None))?)),
+            };
+            reader.list(query, page)
+        }
     });
     let (_, repo_id) = claim.repository();
     let error =
