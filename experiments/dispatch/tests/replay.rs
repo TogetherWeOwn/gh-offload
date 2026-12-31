@@ -15,7 +15,8 @@ fn request() -> Request {
         repository_id: 9,
         repository_slug: "synthetic-org/dispatch-fixture".into(),
         workflow_id: 7,
-        workflow_path: ".github/workflows/dispatch.yml@main".into(),
+        workflow_path: ".github/workflows/dispatch.yml".into(),
+        head_branch: "main".into(),
         actor_id: 11,
         head_sha: SHA.into(),
         created: "2026-03-10T12:00:00Z".parse().unwrap()..="2026-03-10T12:01:00Z".parse().unwrap(),
@@ -41,7 +42,7 @@ struct Replay {
 }
 
 impl Replay {
-    fn submit<'a>(&self, request: &mut Request, reply: Option<(u16, &'a str)>) -> Submission {
+    fn submit(&self, request: &mut Request, reply: Option<(u16, &str)>) -> Submission {
         request.submit(|version, intent| {
             assert_eq!(version, "2026-03-10");
             assert_eq!(intent.display_title, TITLE);
@@ -205,7 +206,9 @@ fn matching_title_with_conflicting_identity_stays_ambiguous() {
         ("triggering_actor", json!({"id": 12})),
         ("repository", json!({"id": 10})),
         ("workflow_id", json!(8)),
-        ("path", json!(".github/workflows/dispatch.yml@other")),
+        ("path", json!(".github/workflows/other.yml")),
+        ("head_branch", json!("other")),
+        ("head_branch", Value::Null),
         ("run_attempt", json!(2)),
         ("event", json!("push")),
         (

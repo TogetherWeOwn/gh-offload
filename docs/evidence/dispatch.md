@@ -31,7 +31,11 @@ across the initial call and a repeated submission.
 
 The fixed marker is `gh-offload request synthetic-51d768ea`. Recovery checks the exact
 `display_title`, repository ID, workflow ID and path, dispatch event, actor and
-triggering actor IDs, first attempt, head SHA and creation window.
+triggering actor IDs, first attempt, head branch, head SHA and creation window.
+The [public canary record](https://api.github.com/repos/TogetherWeOwn/boat-offload-canary/actions/runs/52065733139)
+reports the workflow file in `path` and the branch separately in `head_branch`.
+Two branches may point at the same commit, so the probe requires both to match
+and refuses to adopt a run with a missing branch.
 
 | Listing after the dropped reply | Probe result |
 | --- | --- |
@@ -49,15 +53,14 @@ a competing marker may be outside the returned results.
 
 ## Reproduce
 
-Run from the repository root. The task number refers to [PR #2][pr].
+Run from the repository root with Rust and Cargo installed.
 
 ```sh
-t3-route run dispatch-replay --task 2 --public -- cargo test --locked --manifest-path experiments/dispatch/Cargo.toml
+cargo test --locked --manifest-path experiments/dispatch/Cargo.toml
 ```
 
-The router ran locally at `70c9371dbc58b518e9a92ae89625e8ced26feccc` and exited 0.
-All six integration tests passed. The router log is `8080e7c33ec64d6f.log` on
-`paperclip-rbx1`.
+All six integration tests passed locally on the initial probe commit
+`70c9371dbc58b518e9a92ae89625e8ced26feccc`. The branch checks were added later.
 
 ## Evidence still needed
 
@@ -75,4 +78,3 @@ remain unverified. The base commit has no dispatch implementation to benchmark.
 
 [schema]: https://github.com/github/rest-api-description/blob/f6e4f83cce295bae027f1e53bb6d36c97c945f5e/descriptions/api.github.com/api.github.com.2026-03-10.json
 [runs]: https://docs.github.com/en/rest/actions/workflow-runs?apiVersion=2026-03-10
-[pr]: https://github.com/TogetherWeOwn/gh-offload/pull/2

@@ -15,6 +15,7 @@ pub struct Intent {
     pub repository_slug: String,
     pub workflow_id: u64,
     pub workflow_path: String,
+    pub head_branch: String,
     pub actor_id: u64,
     pub head_sha: String,
     pub created: RangeInclusive<DateTime<Utc>>,
@@ -207,6 +208,7 @@ struct Run {
     actor: Option<Identity>,
     triggering_actor: Option<Identity>,
     run_attempt: u32,
+    head_branch: Option<String>,
     head_sha: String,
     created_at: DateTime<Utc>,
 }
@@ -220,6 +222,7 @@ impl Run {
             && self.actor.as_ref().map(|actor| actor.id) == Some(intent.actor_id)
             && self.triggering_actor.as_ref().map(|actor| actor.id) == Some(intent.actor_id)
             && self.run_attempt == 1
+            && self.head_branch.as_deref() == Some(intent.head_branch.as_str())
             && self.head_sha == intent.head_sha
             && intent.created.contains(&self.created_at)
     }
