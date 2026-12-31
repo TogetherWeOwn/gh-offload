@@ -163,6 +163,8 @@ pub enum InvalidInput {
 /// The runner load covers all work outside this roster in the same capacity
 /// pool, including competing clients and queued work. Repository budgets are
 /// remaining admissions for the current pass, net of existing workflow load.
+/// For a new request, report the first blocker among runner, repository and
+/// API budgets, in that order.
 /// Supply times in seconds on the same clock. A later plan needs a refreshed
 /// view of any claims and API calls made since this one.
 ///
@@ -239,21 +241,22 @@ fn admit(
     writes: &mut Result<u32, Deferral>,
 ) -> Result<(), Deferral> {
     let slots = slots.as_mut().map_err(|reason| *reason)?;
-    let repo_slots = repo_slots.as_mut().map_err(|reason| *reason)?;
-    let writes = writes.as_mut().map_err(|reason| *reason)?;
+    let needed = demand.slots();
     if *slots == 0 {
         return Err(Deferral::NoRunnerSlots);
     }
-    if *slots < demand.slots() {
+    if *slots < needed {
         return Err(Deferral::ChildNeedsSlot);
     }
+    let repo_slots = repo_slots.as_mut().map_err(|reason| *reason)?;
     if *repo_slots == 0 {
         return Err(Deferral::NoRepositorySlots);
     }
+    let writes = writes.as_mut().map_err(|reason| *reason)?;
     if *writes == 0 {
         return Err(Deferral::NoApiWrites);
     }
-    *slots -= demand.slots();
+    *slots -= needed;
     *repo_slots -= 1;
     *writes -= 1;
     Ok(())
