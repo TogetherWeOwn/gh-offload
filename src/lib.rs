@@ -65,6 +65,10 @@ fn run_with_progress(
             Ok(report) => output::Record::setup(report),
             Err(error) => output::Record::error(error),
         },
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Ok(cli::Invocation::Fetch { request_id, output }) => {
+            actions::fetch::inspect(request_id, &output)
+        }
         Ok(cli::Invocation::Snapshot { operation, repo }) => {
             match snapshot::manage(operation, repo.as_ref()) {
                 Ok(report) => output::Record::snapshot(report),

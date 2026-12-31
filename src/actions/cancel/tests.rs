@@ -49,6 +49,7 @@ fn seed(endpoint: &Endpoint, detached: bool, bound: bool) {
             issued_at: NOW,
             expires_at: NOW + 900,
             argv: &["synthetic-command".into()],
+            public_outputs: None,
         },
     )
     .unwrap();

@@ -6,15 +6,19 @@ pub mod artifacts;
 pub(crate) mod cancel;
 #[cfg(unix)]
 pub(crate) mod collect;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod fetch;
 pub(crate) mod init;
 #[cfg(unix)]
 pub(crate) mod logs;
 #[cfg(unix)]
 pub(crate) mod observe;
+mod public_outputs;
 #[cfg(unix)]
 pub(crate) mod public_run;
 mod workflow;
 
+pub use public_outputs::{InvalidPublicOutputs, PublicOutputs};
 pub use workflow::{
     Dispatch, DispatchInputs, PublicRequest, WORKFLOW_PATH, WorkflowError, WorkflowPolicy,
 };

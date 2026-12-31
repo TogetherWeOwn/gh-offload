@@ -3,6 +3,7 @@ use std::num::NonZeroU64;
 
 use serde::Serialize;
 
+use super::PublicOutputs;
 use crate::journal::Id;
 use crate::request::{CommitSha, Repository};
 
@@ -34,6 +35,7 @@ pub struct PublicRequest<'a> {
     pub issued_at: u64,
     pub expires_at: u64,
     pub argv: &'a [String],
+    pub public_outputs: Option<&'a PublicOutputs>,
 }
 
 /// JSON body for the workflow dispatch endpoint at [`WORKFLOW_PATH`].
@@ -91,6 +93,8 @@ struct WireRequest<'a> {
     issued_at: u64,
     expires_at: u64,
     argv: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    public_outputs: Option<&'a PublicOutputs>,
 }
 
 impl WorkflowPolicy {
@@ -126,13 +130,43 @@ impl WorkflowPolicy {
 
     /// Render the workflow bytes for review or local verification.
     pub fn render(&self) -> String {
-        let policy = serde_json::to_string(self).expect("policy has only JSON primitives");
         // A Windows checkout may have expanded the template's line endings.
-        TEMPLATE.replace("\r\n", "\n").replacen(
-            EMPTY_POLICY,
-            &format!("          GH_OFFLOAD_POLICY: >-\n            {policy}"),
-            1,
-        )
+        TEMPLATE
+            .replace("\r\n", "\n")
+            .replacen(EMPTY_POLICY, &self.policy_yaml(), 1)
+    }
+
+    fn policy_yaml(&self) -> String {
+        let json = serde_json::to_string(self).expect("policy has only JSON primitives");
+        format!("          GH_OFFLOAD_POLICY: >-\n            {json}")
+    }
+
+    #[cfg(unix)]
+    pub(super) fn matches_installed(&self, bytes: &[u8], needs_outputs: bool) -> bool {
+        use ring::digest::{SHA256, digest};
+
+        // The exact receipt-only template shipped before public output selection.
+        const RECEIPT_ONLY_TEMPLATE_SHA256: [u8; 32] = [
+            0x5c, 0xbb, 0xef, 0xff, 0x6e, 0xc5, 0x31, 0x06, 0x51, 0x27, 0x9d, 0xa9, 0x02, 0xb3,
+            0x5c, 0x6d, 0x9e, 0x2c, 0x3c, 0x02, 0xe9, 0xfa, 0xc9, 0xb3, 0xd5, 0x84, 0x64, 0x66,
+            0x76, 0xb1, 0x1a, 0xe7,
+        ];
+
+        if bytes == self.render().as_bytes() {
+            return true;
+        }
+        if needs_outputs {
+            return false;
+        }
+        let Ok(text) = std::str::from_utf8(bytes) else {
+            return false;
+        };
+        let policy = self.policy_yaml();
+        if !text.contains(&policy) {
+            return false;
+        }
+        let template = text.replacen(&policy, EMPTY_POLICY, 1);
+        digest(&SHA256, template.as_bytes()).as_ref() == RECEIPT_ONLY_TEMPLATE_SHA256
     }
 
     /// Encode a request after verifying the reviewed remote workflow and public source.
@@ -179,6 +213,7 @@ impl WorkflowPolicy {
             issued_at: request.issued_at,
             expires_at: request.expires_at,
             argv: request.argv,
+            public_outputs: request.public_outputs,
         })
         .expect("request has only JSON primitives");
         if body.len() > MAX_REQUEST_BYTES {

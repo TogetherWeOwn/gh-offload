@@ -26,6 +26,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     issued_at: now,
                     expires_at: now + 300,
                     argv: &["printf".into(), "%s\n".into(), "public example".into()],
+                    public_outputs: None,
                 },
                 now,
             )?;

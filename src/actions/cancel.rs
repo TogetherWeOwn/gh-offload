@@ -326,7 +326,14 @@ impl Target<'_> {
         let workflow_commit =
             CommitSha::parse(&intent.workflow_sha).ok_or(ReadIssue::InvalidResponse)?;
         let source = CommitSha::parse(&intent.source_sha).ok_or(ReadIssue::InvalidResponse)?;
-        reviewed_policy(client, project, actor, &workflow_commit, &source)?;
+        reviewed_policy(
+            client,
+            project,
+            actor,
+            &workflow_commit,
+            &source,
+            self.claim.expects_public_outputs(),
+        )?;
         Ok(())
     }
 

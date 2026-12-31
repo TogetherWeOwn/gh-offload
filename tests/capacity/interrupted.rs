@@ -65,6 +65,7 @@ fn a_replayed_plan_after_a_lost_reply_cannot_bypass_the_journal() {
                 issued_at: NOW - 10,
                 expires_at: NOW + 50,
                 argv: &["echo".to_owned(), "offline fixture".to_owned()],
+                public_outputs: None,
             },
             NOW,
             endpoint,

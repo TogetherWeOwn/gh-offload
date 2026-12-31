@@ -66,6 +66,7 @@ fn submit_at(
             issued_at: ISSUED,
             expires_at: EXPIRES,
             argv: &["echo".to_owned(), ARG.to_owned()],
+            public_outputs: None,
         },
         now,
         endpoint,

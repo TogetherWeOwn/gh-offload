@@ -1,14 +1,15 @@
-use std::io::Read;
+use std::io::{Read, Write};
 use std::num::NonZeroU64;
 use std::time::Duration;
 
+use sha2::{Digest, Sha256, digest::Output};
 use time::OffsetDateTime;
 use ureq::http::{HeaderMap, Response, StatusCode, Uri, header};
 use ureq::{Agent, Body};
 
 use super::storage;
 use super::{API, Credential, HTTP_TIMEOUT, Http, JSON, PageLinks, page_links, read_body};
-use crate::actions::artifacts::{ArtifactError, PAGE_SIZE, ZIP_LIMIT};
+use crate::actions::artifacts::{ArtifactError, ArtifactIdentity, DownloadLimits, PAGE_SIZE};
 
 const PAGE_LIMIT: usize = 128 * 1024;
 
@@ -69,9 +70,12 @@ impl<'a> ArtifactTransport<'a> {
     pub(crate) fn download(
         &self,
         repo: &str,
-        id: NonZeroU64,
-        expected_size: usize,
-    ) -> Result<Vec<u8>, ArtifactError> {
+        identity: &ArtifactIdentity,
+        limits: DownloadLimits,
+        output: &mut impl Write,
+    ) -> Result<Output<Sha256>, ArtifactError> {
+        let id = identity.id;
+        let expected_size = identity.archive_size;
         let redirect = self.api_get(&format!("/repos/{repo}/actions/artifacts/{id}/zip"))?;
         check_status(&redirect, StatusCode::FOUND)?;
         let raw = single_header(redirect.headers(), header::LOCATION)
@@ -80,12 +84,13 @@ impl<'a> ArtifactTransport<'a> {
             .ok_or(ArtifactError::UnsafeRedirect)?;
         let uri = storage_uri(raw).ok_or(ArtifactError::UnsafeRedirect)?;
         let mut request = self.storage.get(uri);
-        if let Some(budget) = (self.budget)()? {
-            request = request
-                .config()
-                .timeout_global(Some(budget.min(HTTP_TIMEOUT)))
-                .build();
-        }
+        let timeout = limits.timeout.unwrap_or(HTTP_TIMEOUT);
+        request = request
+            .config()
+            .timeout_global(Some(
+                (self.budget)()?.map_or(timeout, |left| left.min(timeout)),
+            ))
+            .build();
         let mut response = request
             .call()
             .map_err(|_| ArtifactError::TransportFailure)?;
@@ -99,7 +104,7 @@ impl<'a> ArtifactTransport<'a> {
             let length = length
                 .parse::<u64>()
                 .map_err(|_| ArtifactError::InvalidResponse)?;
-            if length > ZIP_LIMIT as u64 {
+            if length > limits.size as u64 {
                 return Err(ArtifactError::SizeLimit);
             }
             if length != expected_size as u64 {
@@ -107,20 +112,35 @@ impl<'a> ArtifactTransport<'a> {
             }
         }
 
-        let mut zip = Vec::with_capacity(expected_size.min(ZIP_LIMIT));
-        response
-            .body_mut()
-            .as_reader()
-            .take((ZIP_LIMIT + 1) as u64)
-            .read_to_end(&mut zip)
-            .map_err(|_| ArtifactError::InvalidResponse)?;
-        if zip.len() > ZIP_LIMIT {
-            return Err(ArtifactError::SizeLimit);
+        let mut digest = Sha256::new();
+        let mut body = response.body_mut().as_reader();
+        let mut buffer = [0; 32 * 1024];
+        let mut size = 0;
+        loop {
+            (self.budget)()?;
+            let next = buffer.len().min(expected_size - size + 1);
+            let count = body
+                .read(&mut buffer[..next])
+                .map_err(|_| limits.body_error)?;
+            if count == 0 {
+                break;
+            }
+            size += count;
+            if size > limits.size {
+                return Err(ArtifactError::SizeLimit);
+            }
+            if size > expected_size {
+                return Err(ArtifactError::SizeMismatch);
+            }
+            output
+                .write_all(&buffer[..count])
+                .map_err(|_| ArtifactError::StagingFailure)?;
+            digest.update(&buffer[..count]);
         }
-        if zip.len() != expected_size {
+        if size != expected_size {
             return Err(ArtifactError::SizeMismatch);
         }
-        Ok(zip)
+        Ok(digest.finalize())
     }
 
     fn api_get(&self, path: &str) -> Result<Response<Body>, ArtifactError> {

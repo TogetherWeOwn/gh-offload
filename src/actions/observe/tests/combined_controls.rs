@@ -13,6 +13,7 @@ const LATEST: &str = "/repos/example/checks/actions/runs/421";
 const CANCEL: &str = "/repos/example/checks/actions/runs/421/cancel";
 const COMMAND: &str = "synthetic-detached-command";
 const LOG_TEXT: &str = "synthetic delayed public log";
+const FETCH_SUPPORTED: bool = cfg!(any(target_os = "linux", target_os = "macos"));
 const FIXTURE: &str = "actions::observe::tests::combined_controls::cli_process_fixture";
 
 #[test]
@@ -77,6 +78,8 @@ fn cli(endpoint: &Endpoint, storage: Option<SocketAddr>, args: &[&str], code: i3
             REDACT,
             COMMAND,
             "synthetic-location",
+            "synthetic-output-location",
+            "public synthetic report contents",
             fixture::STORAGE_HOST,
         ] {
             assert!(!text.contains(marker));
@@ -94,7 +97,7 @@ fn cli(endpoint: &Endpoint, storage: Option<SocketAddr>, args: &[&str], code: i3
 }
 
 #[test]
-fn detached_command_reattaches_after_cancel_loses_completion_race() {
+fn detached_command_reattaches_to_exit_logs_and_selected_outputs() {
     let authenticated = AtomicBool::new(true);
     let completed = AtomicBool::new(false);
     let created_at = Mutex::new(None);
@@ -103,7 +106,9 @@ fn detached_command_reattaches_after_cancel_loses_completion_race() {
     let command = json!({"state": "exited", "exit_code": 17});
     let ([artifacts, archive], receipt_storage) =
         verified_wait::transfer(&verified_wait::receipt(command.clone()));
-    let dispatch = [
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let (output_artifact, output_redirect, output_storage) = super::fetch::output_fixture();
+    let mut dispatch = vec![
         "run",
         "--public",
         "--disposable",
@@ -115,10 +120,16 @@ fn detached_command_reattaches_after_cancel_loses_completion_race() {
         "--request-id",
         ID,
         "--json",
-        "--",
-        COMMAND,
-        "17",
     ];
+    if FETCH_SUPPORTED {
+        dispatch.extend([
+            "--public-output",
+            "report.xml",
+            "--public-output",
+            "build/tool",
+        ]);
+    }
+    dispatch.extend(["--", COMMAND, "17"]);
     loopback_with_auth(
         || authenticated.load(Ordering::Acquire),
         |endpoint, path, count, body| {
@@ -132,6 +143,14 @@ fn detached_command_reattaches_after_cancel_loses_completion_race() {
                         serde_json::from_str(body["inputs"]["request"].as_str().unwrap()).unwrap();
                     assert_eq!(body["inputs"]["marker"], ID);
                     assert_eq!(request["argv"], json!([COMMAND, "17"]));
+                    if FETCH_SUPPORTED {
+                        assert_eq!(
+                            request["public_outputs"],
+                            json!(["build/tool", "report.xml"])
+                        );
+                    } else {
+                        assert!(request.get("public_outputs").is_none());
+                    }
                     *created_at.lock().unwrap() =
                         Some(OffsetDateTime::now_utc().format(&Rfc3339).unwrap());
                     ack(421)
@@ -146,7 +165,11 @@ fn detached_command_reattaches_after_cancel_loses_completion_race() {
                 }
                 path if path == jobs => {
                     let job = if finished {
-                        verified_wait::completed_job("failure")
+                        verified_wait::completed_job(
+                            "failure",
+                            "failure",
+                            FETCH_SUPPORTED.then_some(("success", "success", "skipped")),
+                        )
                     } else {
                         let mut job = job(601, "in_progress", None);
                         job["name"] = json!("public-check");
@@ -172,14 +195,42 @@ fn detached_command_reattaches_after_cancel_loses_completion_race() {
                     }
                     ApiReply::Http(log_redirect.status, log_redirect.headers.clone(), vec![])
                 }
-                path if path == artifacts.path || path == archive.path => {
+                path if path == artifacts.path => {
+                    if count == 1 {
+                        return ApiReply::Http(
+                            artifacts.status,
+                            String::new(),
+                            artifacts.body.clone(),
+                        );
+                    }
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    {
+                        assert!(count <= 3, "only the two online fetches list artifacts");
+                        let receipt = serde_json::from_slice::<Value>(&artifacts.body).unwrap();
+                        ApiReply::json(json!({
+                            "total_count": 2,
+                            "artifacts": [receipt["artifacts"][0], output_artifact]
+                        }))
+                    }
+                    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                    panic!("wait must reuse the verified receipt");
+                }
+                path if path == archive.path => {
                     assert_eq!(count, 1, "wait must reuse the verified receipt");
-                    let reply = if path == artifacts.path {
-                        &artifacts
-                    } else {
-                        &archive
-                    };
-                    ApiReply::Http(reply.status, reply.headers.clone(), reply.body.clone())
+                    ApiReply::Http(
+                        archive.status,
+                        archive.headers.clone(),
+                        archive.body.clone(),
+                    )
+                }
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                path if path == output_redirect.path => {
+                    assert!(count <= 2, "repeat fetch must verify the local files");
+                    ApiReply::Http(
+                        output_redirect.status,
+                        output_redirect.headers.clone(),
+                        vec![],
+                    )
                 }
                 _ => metadata(path, true),
             }
@@ -242,6 +293,9 @@ fn detached_command_reattaches_after_cancel_loses_completion_race() {
                 assert_eq!(verified["exit_code"], 17);
                 assert_eq!(verified["command"], command);
                 assert_eq!(verified["collection"]["state"], "verified");
+                if FETCH_SUPPORTED {
+                    assert_eq!(verified["public_output_collection"]["state"], "uploaded");
+                }
             };
             with_storage_endpoint(receipt_storage, |address| verify_wait(Some(address)));
             let verified = journal_files(endpoint);
@@ -250,11 +304,76 @@ fn detached_command_reattaches_after_cancel_loses_completion_race() {
             let repeated = json_record(&cli(endpoint, None, &cancel, 0));
             assert_eq!(repeated["cancellation"], raced["cancellation"]);
             assert_eq!(repeated["outcome"], "finished");
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            {
+                let fetch = ["fetch", ID, "--output", "results", "--json"];
+                let destination = endpoint.setup_home.join("results");
+                let failure = Reply::new(&output_storage.path, 503, "", REDACT);
+                with_storage_endpoint(failure, |address| {
+                    let result = json_record(&cli(endpoint, Some(address), &fetch, 3));
+                    assert_eq!(result["error"]["code"], "output_download_failed");
+                    assert!(result["exit_code"].is_null());
+                    assert!(result.get("retrieval").is_none());
+                });
+                assert!(!destination.exists());
+                assert_eq!(journal_files(endpoint), verified);
+
+                with_storage_endpoint(output_storage, |address| {
+                    let result = json_record(&cli(endpoint, Some(address), &fetch, 0));
+                    assert_eq!(result["outcome"], "fetched");
+                    assert_eq!(result["remote"]["run_id"], submitted["remote"]["run_id"]);
+                    assert_eq!(result["remote"]["attempt"], submitted["remote"]["attempt"]);
+                    assert_eq!(
+                        result["remote"]["url"],
+                        "https://github.com/example/checks/actions/runs/421/attempts/1"
+                    );
+                    assert_eq!(result["retrieval"]["state"], "published");
+                    assert_eq!(
+                        result["retrieval"]["artifact"]["digest"],
+                        output_artifact["digest"]
+                    );
+                    assert!(result["exit_code"].is_null());
+                });
+                assert_eq!(
+                    fs::read(destination.join("build/tool")).unwrap(),
+                    super::fetch::BINARY
+                );
+                assert_eq!(
+                    fs::read(destination.join("report.xml")).unwrap(),
+                    super::fetch::REPORT
+                );
+
+                let after = journal_files(endpoint);
+                let offline = Endpoint {
+                    address: "127.0.0.1:0".parse().unwrap(),
+                    ..anonymous
+                };
+                let result = json_record(&cli(&offline, None, &fetch, 0));
+                assert_eq!(result["retrieval"]["state"], "already_verified");
+                assert_eq!(result["remote"]["run_id"], submitted["remote"]["run_id"]);
+                assert_eq!(result["remote"]["attempt"], submitted["remote"]["attempt"]);
+                assert_eq!(journal_files(endpoint), after);
+            }
             verify_wait(None);
-            assert_eq!(journal_files(endpoint), verified);
-            for bytes in verified.values() {
+            let mut final_files = journal_files(endpoint);
+            if FETCH_SUPPORTED {
+                assert!(
+                    final_files
+                        .remove(std::ffi::OsStr::new(&format!("{ID}.outputs")))
+                        .is_some()
+                );
+            }
+            assert_eq!(final_files, verified);
+            for bytes in journal_files(endpoint).values() {
                 let data = String::from_utf8_lossy(bytes);
-                for marker in [LOG_TEXT, TOKEN, COMMAND, "synthetic-location"] {
+                for marker in [
+                    LOG_TEXT,
+                    TOKEN,
+                    COMMAND,
+                    "synthetic-location",
+                    "synthetic-output-location",
+                    "public synthetic report contents",
+                ] {
                     assert!(!data.contains(marker));
                 }
             }

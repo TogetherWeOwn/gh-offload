@@ -2,12 +2,11 @@
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Write};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use zip::{CompressionMethod, ZipArchive};
 
@@ -62,7 +61,11 @@ pub struct ArtifactIdentity {
 #[cfg(unix)]
 impl ArtifactIdentity {
     pub(crate) fn is_valid(&self) -> bool {
-        (1..=ZIP_LIMIT).contains(&self.archive_size)
+        self.is_valid_bounded(ZIP_LIMIT)
+    }
+
+    pub(crate) fn is_valid_bounded(&self, limit: usize) -> bool {
+        (1..=limit).contains(&self.archive_size)
             && self.digest.strip_prefix("sha256:").is_some_and(|hex| {
                 hex.len() == 64
                     && hex
@@ -86,6 +89,7 @@ pub enum ArtifactError {
     Forbidden,
     RateLimited { retry_after: Duration },
     TransportFailure,
+    StagingFailure,
     UnexpectedStatus(u16),
     InvalidResponse,
     IncompleteListing,
@@ -122,6 +126,58 @@ pub(crate) fn read_with(
         "gh-offload-result-v1-{}-{}",
         binding.run_id, binding.attempt
     );
+    let limits = DownloadLimits {
+        size: ZIP_LIMIT,
+        timeout: None,
+        body_error: ArtifactError::InvalidResponse,
+    };
+    let selected = select(binding, transport, &name, limits)?;
+    let mut zip = Vec::with_capacity(selected.identity.archive_size);
+    selected.download(transport, &mut zip)?;
+    let result_json = read_zip(&zip)?;
+    Ok(VerifiedArtifact {
+        identity: selected.identity,
+        result_json,
+    })
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct DownloadLimits {
+    pub(crate) size: usize,
+    pub(crate) timeout: Option<Duration>,
+    pub(crate) body_error: ArtifactError,
+}
+
+pub(crate) struct SelectedArtifact<'a> {
+    pub(crate) identity: ArtifactIdentity,
+    repository: &'a str,
+    limits: DownloadLimits,
+    expires_at: OffsetDateTime,
+}
+
+impl SelectedArtifact<'_> {
+    pub(crate) fn download(
+        &self,
+        transport: &ArtifactTransport<'_>,
+        output: &mut impl Write,
+    ) -> Result<(), ArtifactError> {
+        let digest = transport.download(self.repository, &self.identity, self.limits, output)?;
+        if self.expires_at <= OffsetDateTime::now_utc() {
+            return Err(ArtifactError::Expired);
+        }
+        if self.identity.digest != format!("sha256:{}", sha256_hex(&digest)) {
+            return Err(ArtifactError::DigestMismatch);
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn select<'a>(
+    binding: &'a PublicResultBinding,
+    transport: &ArtifactTransport<'_>,
+    name: &str,
+    limits: DownloadLimits,
+) -> Result<SelectedArtifact<'a>, ArtifactError> {
     let (repo, repo_id, run_id) = (
         binding.repository.as_str(),
         binding.repository_id,
@@ -172,45 +228,42 @@ pub(crate) fn read_with(
     }
 
     let item = selected.ok_or(ArtifactError::Missing)?;
-    let expiry = OffsetDateTime::parse(&item.expires_at, &Rfc3339)
+    let expires_at = OffsetDateTime::parse(&item.expires_at, &Rfc3339)
         .map_err(|_| ArtifactError::InvalidResponse)?;
-    if item.expired || expiry <= OffsetDateTime::now_utc() {
+    if item.expired || expires_at <= OffsetDateTime::now_utc() {
         return Err(ArtifactError::Expired);
     }
     let archive_size = usize::try_from(item.size_in_bytes)
         .ok()
-        .filter(|&size| size <= ZIP_LIMIT)
+        .filter(|&size| size <= limits.size)
         .ok_or(ArtifactError::SizeLimit)?;
     if archive_size == 0 {
         return Err(ArtifactError::SizeMismatch);
     }
     let digest = item.digest.ok_or(ArtifactError::MissingDigest)?;
-    let hex = digest
+    digest
         .strip_prefix("sha256:")
         .filter(|hex| hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .ok_or(ArtifactError::InvalidDigest)?;
-
-    let zip = transport.download(repo, item.id, archive_size)?;
-    if expiry <= OffsetDateTime::now_utc() {
-        return Err(ArtifactError::Expired);
-    }
-    let mut actual_hex = String::with_capacity(64);
-    for byte in Sha256::digest(&zip).iter() {
-        write!(actual_hex, "{byte:02x}").expect("writing to a String cannot fail");
-    }
-    if !hex.eq_ignore_ascii_case(&actual_hex) {
-        return Err(ArtifactError::DigestMismatch);
-    }
-    let result_json = read_zip(&zip)?;
-    Ok(VerifiedArtifact {
+    Ok(SelectedArtifact {
         identity: ArtifactIdentity {
             id: item.id,
-            name,
+            name: name.to_owned(),
             digest: digest.to_ascii_lowercase(),
             archive_size,
         },
-        result_json,
+        repository: repo,
+        limits,
+        expires_at,
     })
+}
+
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hex = String::with_capacity(2 * bytes.len());
+    for byte in bytes {
+        write!(hex, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    hex
 }
 
 #[derive(Deserialize)]

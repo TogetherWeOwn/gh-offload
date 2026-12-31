@@ -11,13 +11,15 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::super::dispatch::{Intent, Record, Response, RunBinding, Submission};
-use super::super::{PublicRequest, WORKFLOW_PATH, WorkflowPolicy};
+use super::super::{PublicOutputs, PublicRequest, WORKFLOW_PATH, WorkflowPolicy};
 use super::{MAX_JOBS, MAX_STEPS_PER_JOB};
 use crate::github::transport::fixture::{self, Endpoint, TOKEN};
 use crate::github::transport::observe::JOBS_PER_PAGE;
 use crate::journal::{Id, Journal};
 
 mod combined_controls;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(in crate::actions) mod fetch;
 mod public_logs;
 mod verified_wait;
 mod wait;
@@ -80,6 +82,16 @@ fn with_api(
     token: Option<&'static str>,
     test: impl FnOnce(&Endpoint),
 ) {
+    with_api_claim(bound, replies, token, None, test);
+}
+
+fn with_api_claim(
+    bound: bool,
+    replies: Vec<Reply>,
+    token: Option<&'static str>,
+    outputs: Option<&PublicOutputs>,
+    test: impl FnOnce(&Endpoint),
+) {
     let dir = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir()
@@ -91,7 +103,17 @@ fn with_api(
         setup_home: dir.path().to_owned(),
         token,
     };
-    seed(&endpoint, bound);
+    seed(&endpoint, bound, outputs);
+    serve_api(&endpoint, listener, replies, test);
+}
+
+fn serve_api(
+    endpoint: &Endpoint,
+    listener: TcpListener,
+    replies: Vec<Reply>,
+    test: impl FnOnce(&Endpoint),
+) {
+    let token = endpoint.token;
     let tls = Arc::new(fixture::server_tls());
     let done = AtomicBool::new(false);
     thread::scope(|scope| {
@@ -109,7 +131,7 @@ fn with_api(
             assert!(replies.next().is_none(), "expected more HTTP requests");
         });
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            endpoint.scope(|| test(&endpoint));
+            endpoint.scope(|| test(endpoint));
         }));
         done.store(true, Ordering::Release);
         let _ = TcpStream::connect(endpoint.address);
@@ -221,7 +243,7 @@ fn serve(
     stream.get_mut().flush().unwrap();
 }
 
-fn seed(endpoint: &Endpoint, bound: bool) {
+fn seed(endpoint: &Endpoint, bound: bool, outputs: Option<&PublicOutputs>) {
     let journal = Journal::open(&endpoint.journal).unwrap();
     let number = |id| std::num::NonZeroU64::new(id).unwrap();
     let id: Id = ID.parse().unwrap();
@@ -233,6 +255,7 @@ fn seed(endpoint: &Endpoint, bound: bool) {
         issued_at: CLAIMED,
         expires_at: CLAIMED + 50,
         argv: &[],
+        public_outputs: outputs,
     };
     let intent = Intent::new(&policy, number(33), id, &request).unwrap();
     let claim = Record::new(id, CLAIMED, intent).unwrap();

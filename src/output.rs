@@ -7,11 +7,13 @@ use serde::Serialize;
 use crate::actions::cancel::{Observed as CancelObservation, Report as Cancellation};
 #[cfg(unix)]
 use crate::actions::collect::{Collected, Collection, Failure};
-use crate::actions::init;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::actions::fetch::{Failure as FetchFailure, Retrieval};
 #[cfg(unix)]
 use crate::actions::logs::PublicLogs;
 #[cfg(unix)]
-use crate::actions::observe::{ReceiptProducer, Terminal, Timeline};
+use crate::actions::observe::{PublicOutputCollection, ReceiptProducer, Terminal, Timeline};
+use crate::actions::{PublicOutputs, init};
 use crate::cli::HELP;
 use crate::github::{
     Authentication, CommitLookup, Metadata, Observation, ReadIssue, RepositoryMetadata, Workflow,
@@ -44,6 +46,8 @@ pub(crate) enum Error {
     ProviderRequired,
     Unavailable,
     PublicDispatchOptInRequired,
+    PublicOutputOptInRequired,
+    InvalidPublicOutput,
     #[cfg(unix)]
     PublicDispatchPreflight,
     #[cfg(unix)]
@@ -83,6 +87,9 @@ pub(crate) enum Error {
     JournalUnavailable,
     #[cfg(not(unix))]
     JournalUnsupported,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[serde(untagged)]
+    Fetch(FetchFailure),
     #[serde(untagged)]
     Snapshot(snapshot::Error),
 }
@@ -117,6 +124,12 @@ impl Error {
             Self::PublicDispatchOptInRequired => {
                 "Public dispatch requires --public, --disposable, and --detach."
             }
+            Self::PublicOutputOptInRequired => {
+                "--public-output requires a public run or public dry run without a snapshot."
+            }
+            Self::InvalidPublicOutput => {
+                "Choose up to eight distinct relative file paths, each at most 240 bytes. Use letters, digits, underscores, hyphens, and dots within non-hidden path segments."
+            }
             #[cfg(unix)]
             Self::PublicDispatchPreflight => {
                 "The public dispatch prerequisites could not be verified."
@@ -139,6 +152,8 @@ impl Error {
             Self::InvalidRequestId => {
                 "Supply one request ID with 32 hexadecimal digits. The req_ prefix is optional."
             }
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::Fetch(error) => error.message(),
             Self::InvalidWaitTimeout => "Supply a whole number of seconds from 1 to 3600.",
             #[cfg(unix)]
             Self::CancelUnsupportedRequest => {
@@ -236,6 +251,8 @@ impl Error {
             Self::JournalUnsupported => {
                 "Use the Unix client that recorded the original submission."
             }
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::Fetch(error) => error.next_action(),
             Self::Snapshot(snapshot::Error::SnapshotNotFound) => {
                 "Use snapshot list with the intended repository, or select a retained revision by digest."
             }
@@ -256,6 +273,8 @@ enum Outcome {
     InfrastructureFailure,
     #[cfg(unix)]
     Bound,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Fetched,
     #[cfg(unix)]
     CancellationReady,
     #[cfg(unix)]
@@ -286,6 +305,8 @@ struct Diagnostic {
     code: Error,
     message: &'static str,
     reason: Option<ReadIssue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_after_seconds: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -327,6 +348,8 @@ pub(crate) struct Record {
     setup: Option<init::Report>,
     #[serde(skip_serializing_if = "Option::is_none")]
     snapshot: Option<snapshot::Report>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    public_outputs: Option<PublicOutputs>,
     #[cfg(unix)]
     #[serde(skip_serializing_if = "Option::is_none")]
     provider: Option<Timeline>,
@@ -342,6 +365,12 @@ pub(crate) struct Record {
     #[cfg(unix)]
     #[serde(skip_serializing_if = "Option::is_none")]
     logs: Option<PublicLogs>,
+    #[cfg(unix)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    public_output_collection: Option<PublicOutputCollection>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retrieval: Option<Retrieval>,
 }
 
 impl Record {
@@ -367,6 +396,7 @@ impl Record {
             message: None,
             setup: None,
             snapshot: None,
+            public_outputs: None,
             #[cfg(unix)]
             provider: None,
             #[cfg(unix)]
@@ -377,6 +407,10 @@ impl Record {
             collection: None,
             #[cfg(unix)]
             logs: None,
+            #[cfg(unix)]
+            public_output_collection: None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            retrieval: None,
         }
     }
 
@@ -412,6 +446,7 @@ impl Record {
         result.repository = Some(repository);
         result.workflow = Some(workflow);
         result.plan = Some(prepared.plan);
+        result.public_outputs = prepared.public_outputs;
         result.next_action = match outcome {
             Outcome::Diagnosed => {
                 Some("Use run --dry-run with an explicit repository and full commit SHA.".into())
@@ -511,7 +546,7 @@ impl Record {
         self.add_attempt_url();
         match result {
             Ok(provider) => {
-                self.provider = Some(provider);
+                self.update_timeline(provider);
                 self.next_action = Some(
                     "Repeat status --refresh with the original request ID to update the GitHub timeline.".into(),
                 );
@@ -644,6 +679,7 @@ impl Record {
         if self.provider.as_ref() == Some(&timeline) {
             return false;
         }
+        self.public_output_collection = timeline.public_output_collection();
         self.provider = Some(timeline);
         true
     }
@@ -740,12 +776,49 @@ impl Record {
         self
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn into_fetch(mut self) -> Self {
+        self.phase = "fetch";
+        self.add_attempt_url();
+        self
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn with_retrieval(mut self, retrieval: Retrieval) -> Self {
+        self.outcome = Outcome::Fetched;
+        self.retrieval = Some(retrieval);
+        self
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn fetch_error(
+        self,
+        error: Error,
+        reason: Option<ReadIssue>,
+        retry: Option<u64>,
+    ) -> Self {
+        let mut record = self.with_error(Some(error), reason);
+        record.outcome = match error {
+            Error::JournalUnavailable
+            | Error::WaitSignalUnavailable
+            | Error::Fetch(FetchFailure::OutputDestinationUnavailable) => {
+                Outcome::InfrastructureFailure
+            }
+            _ => Outcome::Unknown,
+        };
+        if let Some(diagnostic) = &mut record.error {
+            diagnostic.retry_after_seconds = retry;
+        }
+        record
+    }
+
     fn with_error(mut self, error: Option<Error>, reason: Option<ReadIssue>) -> Self {
         if let Some(code) = error {
             self.error = Some(Diagnostic {
                 code,
                 message: code.message(),
                 reason,
+                retry_after_seconds: None,
             });
             self.next_action = Some(code.next_action().into());
         }
@@ -766,6 +839,15 @@ impl Record {
 
     pub(crate) fn code(&self) -> u8 {
         match self.outcome {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Outcome::Unknown
+                if matches!(
+                    self.error.as_ref().map(|error| error.code),
+                    Some(Error::Fetch(FetchFailure::FetchInterrupted))
+                ) =>
+            {
+                130
+            }
             Outcome::Refused => 2,
             #[cfg(unix)]
             Outcome::CommandExited => match self.command {
@@ -883,6 +965,7 @@ fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
             "wait" => writeln!(out, "Wait result for {id}")?,
             "cancel" => writeln!(out, "Cancellation for {id}")?,
             "logs" => writeln!(out, "Public job logs for {id}")?,
+            "fetch" => writeln!(out, "Public output retrieval for {id}")?,
             _ => {}
         }
     }
@@ -944,7 +1027,8 @@ fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
             }
             Some(TaskOutcome::StartFailed {}) => writeln!(out, "The command could not start.")?,
             Some(TaskOutcome::Signaled {}) => writeln!(out, "A signal terminated the command.")?,
-            None => writeln!(out, "Task execution result is unknown.")?,
+            None if record.phase != "fetch" => writeln!(out, "Task execution result is unknown.")?,
+            None => {}
         }
         #[cfg(not(unix))]
         writeln!(out, "Task execution result is unknown.")?;
@@ -954,6 +1038,14 @@ fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
             Some(Collection::Failed { reason }) => writeln!(out, "{}", reason.message())?,
             None => {}
         }
+        #[cfg(unix)]
+        if let Some(collection) = record.public_output_collection {
+            writeln!(out, "{}", collection.message())?;
+        }
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(retrieval) = &record.retrieval {
+        retrieval.summary(out)?;
     }
     if let Some(plan) = &record.plan {
         match plan.task {
@@ -1055,6 +1147,15 @@ fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
                 "Public disclosure acknowledged for this preview. No task data was published."
             )?;
         }
+        if let Some(outputs) = &record.public_outputs {
+            writeln!(
+                out,
+                "Selected file paths and contents will be public on dispatch."
+            )?;
+            for path in outputs.paths() {
+                writeln!(out, "  {path}")?;
+            }
+        }
         writeln!(out, "Still required before dispatch")?;
         for prerequisite in &plan.prerequisites {
             writeln!(out, "  - {}", prerequisite.message())?;
@@ -1065,8 +1166,10 @@ fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
     }
     if let Some(error) = &record.error {
         writeln!(out, "{}", error.message)?;
-        if matches!(record.phase, "status" | "dispatch" | "wait" | "cancel")
-            && let Some(reason) = error.reason
+        if matches!(
+            record.phase,
+            "status" | "dispatch" | "wait" | "cancel" | "fetch"
+        ) && let Some(reason) = error.reason
         {
             writeln!(out, "{}", reason.message())?;
         }

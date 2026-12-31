@@ -1,9 +1,9 @@
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
-use crate::actions::init;
 #[cfg(unix)]
 use crate::actions::public_run;
+use crate::actions::{PublicOutputs, init};
 use crate::journal::Id;
 use crate::output::{Error, Format};
 use crate::request::{
@@ -12,15 +12,16 @@ use crate::request::{
 };
 use crate::snapshot::{self, Name, Selector};
 
-pub(crate) const HELP: &str = "gh-offload previews, submits, and looks up GitHub Actions requests.
+pub(crate) const HELP: &str =
+    "gh-offload previews and submits GitHub Actions requests and retrieves their results.
 
 Usage
   gh-offload doctor [--repo OWNER/PROJECT [--sha FULL_COMMIT]]
   gh-offload init --repo OWNER/PROJECT [--dry-run | --open-pr [--approve APPROVAL] | --setup-status]
   gh-offload run --dry-run --repo OWNER/PROJECT --sha FULL_COMMIT [--public]
-    [--snapshot NAME|sha256:DIGEST] -- PROGRAM [ARG...]
+    [--public-output RELATIVE_FILE]... [--snapshot NAME|sha256:DIGEST] -- PROGRAM [ARG...]
   gh-offload run --public --disposable --detach --repo OWNER/PROJECT --sha FULL_COMMIT
-    [--request-id REQUEST_ID] -- PROGRAM [ARG...]  (Unix)
+    [--public-output RELATIVE_FILE]... [--request-id REQUEST_ID] -- PROGRAM [ARG...]  (Unix)
   gh-offload snapshot create NAME --from FILE [--repo OWNER/PROJECT]
   gh-offload snapshot list [--repo OWNER/PROJECT]
   gh-offload snapshot show NAME|sha256:DIGEST [--repo OWNER/PROJECT]
@@ -30,6 +31,7 @@ Usage
   gh-offload wait REQUEST_ID [--timeout SECONDS]  (Unix)
   gh-offload cancel REQUEST_ID [--ack-run-scope]  (Unix)
   gh-offload logs REQUEST_ID  (Unix, delayed public job logs)
+  gh-offload fetch REQUEST_ID --output DIRECTORY  (Linux and macOS)
 
 Options
   --offline          Skip GitHub and all credential reads
@@ -40,9 +42,11 @@ Options
   --json             Write one versioned result
   --jsonl            Write a result event and any wait progress
   --public           Approve publication of the command, arguments, and all task output
+  --public-output    Publish one exact checkout file's name and contents. Repeat up to 8 times.
   --disposable       Confirm the task needs no secrets, lasting changes, or private recovery
   --detach           Return the submission state without waiting for the task
   --request-id       Use a caller-supplied ID. An existing ID is only looked up.
+  --output           Publish selected public files to a fresh directory
   --timeout          Wait locally for 1 to 3600 seconds (default 300)
   --ack-run-scope    Authorize cancellation of the entire GitHub Actions run
   --help             Show this help
@@ -73,6 +77,11 @@ pub(crate) enum Invocation {
     },
     Logs {
         request_id: Id,
+    },
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Fetch {
+        request_id: Id,
+        output: PathBuf,
     },
     Snapshot {
         operation: snapshot::Operation,
@@ -114,12 +123,14 @@ struct Options {
     approve: Option<String>,
     setup_status: bool,
     public: bool,
+    public_outputs: Vec<String>,
     disposable: bool,
     detach: bool,
     dispatch_id: Option<Id>,
     prompt_stdin: bool,
     timeout: Option<u64>,
     ack_run_scope: bool,
+    output: Option<PathBuf>,
 }
 
 fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Invocation, Error> {
@@ -170,6 +181,17 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
             "--offline" => set_flag(&mut options.offline, inline)?,
             "--refresh" => set_flag(&mut options.refresh, inline)?,
             "--ack-run-scope" => set_flag(&mut options.ack_run_scope, inline)?,
+            "--output" => {
+                let value = inline
+                    .map(OsString::from)
+                    .or_else(|| args.next())
+                    .filter(|value| {
+                        !value.is_empty()
+                            && (inline.is_some() || !value.to_string_lossy().starts_with('-'))
+                    })
+                    .ok_or(Error::OptionValueRequired)?;
+                options.output = Some(once(options.output, PathBuf::from(value))?);
+            }
             "--timeout" => {
                 let value = inline_or_next(inline, &mut args)?;
                 let seconds = value
@@ -190,6 +212,9 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
             }
             "--setup-status" => set_flag(&mut options.setup_status, inline)?,
             "--public" => set_flag(&mut options.public, inline)?,
+            "--public-output" => options
+                .public_outputs
+                .push(inline_or_next(inline, &mut args)?),
             "--disposable" => set_flag(&mut options.disposable, inline)?,
             "--detach" => set_flag(&mut options.detach, inline)?,
             "--request-id" => {
@@ -203,6 +228,7 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
             }
             "--from-checkpoint" => return Err(Error::Unavailable),
             "doctor" | "init" | "run" | "agent" | "status" | "wait" | "cancel" | "logs"
+            | "fetch"
                 if command.is_none() =>
             {
                 command = Some(arg);
@@ -213,7 +239,7 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
             value
                 if matches!(
                     command.as_deref().and_then(OsStr::to_str),
-                    Some("status" | "wait" | "cancel" | "logs")
+                    Some("status" | "wait" | "cancel" | "logs" | "fetch")
                 ) && !value.starts_with('-') =>
             {
                 request_id = Some(once(request_id, parse_id(value)?)?);
@@ -233,7 +259,15 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
         Publication::Protected
     };
     let command = command.as_deref().and_then(OsStr::to_str);
+    if !options.public_outputs.is_empty()
+        && (command != Some("run") || !options.public || options.snapshot.is_some())
+    {
+        return Err(Error::PublicOutputOptInRequired);
+    }
     if options.refresh && (command != Some("status") || options.offline) {
+        return Err(Error::InvalidOption);
+    }
+    if options.output.is_some() && command != Some("fetch") {
         return Err(Error::InvalidOption);
     }
     if options.timeout.is_some() && command != Some("wait") {
@@ -255,7 +289,7 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
         return Err(Error::InvalidOption);
     }
     let operation = match command {
-        Some("status" | "wait" | "cancel" | "logs")
+        Some(command @ ("status" | "wait" | "cancel" | "logs" | "fetch"))
             if tail.is_none()
                 && !options.dry_run
                 && !options.public
@@ -266,42 +300,44 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
                 && options.snapshot.is_none() =>
         {
             let request_id = request_id.ok_or(Error::InvalidRequestId)?;
-            if command == Some("cancel") {
-                if options.offline {
-                    return Err(Error::InvalidOption);
-                }
-                return Ok(Invocation::Cancel {
+            if options.offline && command != "status" {
+                return Err(Error::InvalidOption);
+            }
+            return match command {
+                "cancel" => Ok(Invocation::Cancel {
                     request_id,
                     #[cfg(unix)]
                     ack_run_scope: options.ack_run_scope,
-                });
-            }
-            if command == Some("logs") {
-                if options.offline {
-                    return Err(Error::InvalidOption);
+                }),
+                "logs" => Ok(Invocation::Logs { request_id }),
+                "fetch" => {
+                    let output = options.output.ok_or(Error::OptionValueRequired)?;
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    {
+                        Ok(Invocation::Fetch { request_id, output })
+                    }
+                    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                    {
+                        let _ = output;
+                        Err(Error::Unavailable)
+                    }
                 }
-                return Ok(Invocation::Logs { request_id });
-            }
-            if command == Some("wait") {
-                if options.offline {
-                    return Err(Error::InvalidOption);
-                }
-                return Ok(Invocation::Wait {
+                "wait" => Ok(Invocation::Wait {
                     request_id,
                     #[cfg(unix)]
                     timeout: std::time::Duration::from_secs(options.timeout.unwrap_or(300)),
-                });
-            }
-            return Ok(Invocation::Status {
-                request_id,
-                mode: if options.refresh {
-                    crate::status::Mode::Refresh
-                } else if options.offline {
-                    crate::status::Mode::Offline
-                } else {
-                    crate::status::Mode::Online
-                },
-            });
+                }),
+                _ => Ok(Invocation::Status {
+                    request_id,
+                    mode: if options.refresh {
+                        crate::status::Mode::Refresh
+                    } else if options.offline {
+                        crate::status::Mode::Offline
+                    } else {
+                        crate::status::Mode::Online
+                    },
+                }),
+            };
         }
         Some("doctor")
             if tail.is_none()
@@ -326,6 +362,7 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
             argv: tail.and_then(Argv::new).ok_or(Error::CommandRequired)?,
             publication,
             snapshot: options.snapshot,
+            public_outputs: parse_public_outputs(options.public_outputs)?,
         },
         Some("agent") if options.snapshot.is_some() => return Err(Error::Unavailable),
         Some("agent") if tail.is_none() => Operation::Agent {
@@ -361,6 +398,7 @@ fn parse_dispatch(
     let repo = options.repo.ok_or(Error::SourceDecisionRequired)?;
     let sha = options.sha.ok_or(Error::FullCommitRequired)?;
     let argv = tail.and_then(Argv::new).ok_or(Error::CommandRequired)?;
+    let public_outputs = parse_public_outputs(options.public_outputs)?;
     #[cfg(unix)]
     return Ok(Invocation::Dispatch(public_run::Request {
         repo,
@@ -368,12 +406,22 @@ fn parse_dispatch(
         argv,
         id: options.dispatch_id,
         mode,
+        public_outputs,
     }));
     #[cfg(not(unix))]
     {
-        let _ = (repo, sha, argv, mode);
+        let _ = (repo, sha, argv, mode, public_outputs);
         Err(Error::JournalUnsupported)
     }
+}
+
+fn parse_public_outputs(paths: Vec<String>) -> Result<Option<PublicOutputs>, Error> {
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    PublicOutputs::new(paths)
+        .map(Some)
+        .map_err(|_| Error::InvalidPublicOutput)
 }
 
 fn parse_id(text: &str) -> Result<Id, Error> {

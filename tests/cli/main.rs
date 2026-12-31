@@ -96,6 +96,99 @@ fn offline_preview_uses_literal_argv_and_redacts_every_element() {
 }
 
 #[test]
+fn offline_preview_validates_and_lists_explicit_public_outputs() {
+    let base = [
+        "run",
+        "--dry-run",
+        "--offline",
+        "--repo",
+        REPO,
+        "--sha",
+        SHA,
+    ];
+    let preview =
+        |extra: &[&str]| invoke(&[&["--json"], &base[..], extra, &["--", MARKER]].concat());
+    let output = record(
+        &preview(&[
+            "--public",
+            "--public-output=report.xml",
+            "--public-output",
+            "target/tool",
+        ]),
+        0,
+    );
+    assert_eq!(
+        output["public_outputs"],
+        serde_json::json!(["report.xml", "target/tool"])
+    );
+    assert!(
+        record(&preview(&["--public"]), 0)
+            .get("public_outputs")
+            .is_none()
+    );
+    assert_eq!(
+        record(&preview(&["--public-output", "report.xml"]), 2)["error"]["code"],
+        "public_output_opt_in_required"
+    );
+    for path in [
+        "",
+        "/root",
+        "dir/../out",
+        "dir/./out",
+        "dir//out",
+        "dir/",
+        ".git/config",
+        "dir/.env",
+        "dir\\out",
+        "C:/file",
+        "dir/*",
+        "dir/[a]",
+        "dir/a?",
+        "line\n",
+        "dir/雪",
+        &"a".repeat(241),
+    ] {
+        assert_eq!(
+            record(
+                &preview(&["--public", &format!("--public-output={path}")]),
+                2
+            )["error"]["code"],
+            "invalid_public_output"
+        );
+    }
+    assert_eq!(
+        record(
+            &preview(&["--public", "--public-output", "out", "--public-output=out"]),
+            2
+        )["error"]["code"],
+        "invalid_public_output"
+    );
+    assert_eq!(
+        record(
+            &preview(&["--public", "--snapshot", "recipe", "--public-output=out"]),
+            2
+        )["error"]["code"],
+        "public_output_opt_in_required"
+    );
+    let too_many = [
+        "--public",
+        "--public-output=a",
+        "--public-output=b",
+        "--public-output=c",
+        "--public-output=d",
+        "--public-output=e",
+        "--public-output=f",
+        "--public-output=g",
+        "--public-output=h",
+        "--public-output=i",
+    ];
+    assert_eq!(
+        record(&preview(&too_many), 2)["error"]["code"],
+        "invalid_public_output"
+    );
+}
+
+#[test]
 fn empty_executable_is_a_structured_usage_error() {
     let output = invoke(&[
         "run",
@@ -240,7 +333,7 @@ fn agent_refusal_never_waits_for_or_echoes_a_prompt() {
 fn doctor_and_unavailable_operations_have_distinct_outcomes() {
     let value = record(&invoke(&["doctor", "--offline", "--json"]), 0);
     assert_eq!(value["outcome"], "diagnosed");
-    for command in ["fetch", "checkpoint", "recover", "batch", "run"] {
+    for command in ["checkpoint", "recover", "batch", "run"] {
         let value = record(&invoke(&[command, "--json"]), 2);
         assert_eq!(value["error"]["code"], "unavailable");
     }
@@ -304,6 +397,39 @@ fn logs_requires_one_request_id_and_accepts_only_output_options() {
     ] {
         let value = record(&invoke(&[&["--json"], args].concat()), 2);
         assert_eq!(value["error"]["code"], error);
+    }
+}
+
+#[test]
+fn fetch_requires_one_destination_for_one_saved_request() {
+    let id = "req_0123456789abcdef0123456789abcdef";
+    for (args, code) in [
+        (&["fetch"][..], "invalid_request_id"),
+        (
+            &["fetch", "bad-id", "--output", "out"],
+            "invalid_request_id",
+        ),
+        (&["fetch", id], "option_value_required"),
+        (&["fetch", id, "--output"], "option_value_required"),
+        (&["fetch", id, "--output="], "option_value_required"),
+        (
+            &["fetch", id, "--output=out", "--output=other"],
+            "duplicate_option",
+        ),
+        (
+            &["fetch", id, "--output=out", "--offline"],
+            "invalid_option",
+        ),
+        (
+            &["fetch", id, "--output=out", "--refresh"],
+            "invalid_option",
+        ),
+        (&["fetch", id, "--output=out", "--"], "invalid_option"),
+        (&["status", id, "--output=out"], "invalid_option"),
+    ] {
+        let args: Vec<_> = ["--json"].into_iter().chain(args.iter().copied()).collect();
+        let value = record(&invoke(&args), 2);
+        assert_eq!(value["error"]["code"], code, "{args:?}");
     }
 }
 

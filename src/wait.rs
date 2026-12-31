@@ -189,7 +189,7 @@ impl<C: Clock> Timing<'_, C> {
 static INTERRUPTS: AtomicUsize = AtomicUsize::new(0);
 static HANDLER: Mutex<Option<Handler>> = Mutex::new(None);
 
-struct Interrupt(usize);
+pub(crate) struct Interrupt(usize);
 
 impl Clock for Interrupt {
     fn now(&self) -> Instant {
@@ -215,7 +215,7 @@ extern "C" fn interrupt(_: libc::c_int) {
 }
 
 impl Interrupt {
-    fn install() -> Option<Self> {
+    pub(crate) fn install() -> Option<Self> {
         let mut handler = HANDLER
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);

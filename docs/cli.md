@@ -17,7 +17,7 @@ gh-offload agent --provider codex --offline --repo TogetherWeOwn/gh-offload
 - `snapshot create|list|show|remove` manages local snapshots on Linux, macOS, and Windows. Select a saved alias or exact digest with `run --dry-run --snapshot NAME|sha256:DIGEST` to preview it offline. [Read the snapshot commands and recipe reference](snapshots.md).
 - `--public` acknowledges publication of the command, arguments, run metadata, and output. In a dry run it records the acknowledgement for the preview.
 - `agent --provider codex|claude-code|antigravity` uses known visibility to explain the applicable refusal. The optional `--prompt-stdin` flag is recognized so callers can inspect the refusal without the CLI consuming their input.
-- `--help` and `--version` describe the local binary. `fetch` is unavailable.
+- `--help` and `--version` describe the local binary.
 
 ## Preview repository setup
 
@@ -80,9 +80,27 @@ gh-offload run --public --disposable --detach --json --repo OWNER/PROJECT \
 
 The CLI flushes the request ID to stderr before sending. Stdout holds the final result. A `bound` result identifies a GitHub run and attempt. The task exit stays null. If the reply is lost, redirected, rate limited, or otherwise unverified, the result stays `unknown` unless the journal already has a verified binding. The CLI makes one POST attempt per new claim and sends zero POSTs during recovery.
 
-Use `--request-id REQUEST_ID` if you need to choose the ID before launching the CLI. Keep the same ID, repository, SHA, and arguments when recovering a submission through `run`. A repeated ID can only look up the original operation. Conflicting reuse is refused. Add `--offline` to recover from a saved binding without GitHub or credentials. A new offline run is refused. Use a fresh ID for a separate, explicitly authorized check.
+Use `--request-id REQUEST_ID` if you need to choose the ID before launching the CLI. Keep the same ID, repository, SHA, arguments, and public output selection when recovering a submission through `run`. A repeated ID can only look up the original operation. Conflicting reuse is refused. Add `--offline` to recover from a saved binding without GitHub or credentials. A new offline run is refused. Use a fresh ID for a separate, explicitly authorized check.
 
 Local HTTPS tests cover submission and recovery. Live GitHub dispatch, execution, and recovery still require an approved P0 trial.
+
+### Keep selected public files
+
+Repeat `--public-output RELATIVE_FILE` before `--` to publish up to eight files from the runner's checkout. Use only filenames and contents you would publish in the repository. The paths are public request data. The upload requests one day of retention.
+
+Cargo can hard-link a release binary to another file in its build directory. The runner refuses hard links. Copy the binary to a new directory and select the copy.
+
+```sh
+	gh-offload run --public --disposable --detach --repo OWNER/PROJECT --sha FULL_COMMIT \
+	  --public-output public-build/my-program -- sh -c \
+	  'cargo build --release --locked && mkdir public-build && cp target/release/my-program public-build/'
+```
+
+Use the same selection with `run --dry-run --public` to list the exact paths without dispatching. Each path is at most 240 ASCII bytes. Separate path segments with `/`. Segments can contain letters, digits, underscores, hyphens, and dots, and must start with a letter, digit, underscore, or hyphen. The selection can include up to 64 MiB total. It requires the reviewed workflow with public output support.
+
+The runner collects regular files at these paths after the command returns, including after a nonzero exit. Duplicate declarations are refused. Directories, hidden paths, globs, and links are refused. If any file is missing, unsafe, changes during collection, or exceeds the limit, the workflow reports a collection failure and uploads no selected files. With no selection, the workflow only collects the result receipt.
+
+The artifact `gh-offload-outputs-v1-RUN_ID-ATTEMPT.zip` contains `manifest.json` and members named `file-01` through `file-08` in sorted selection order. The [manifest schema](../schema/public-outputs-v1.json) records the request, attempt, workflow and source revisions, and each member's exact path, byte count, and SHA-256 digest. The archive stores bytes without the original file permissions. View the artifact on the GitHub Actions run page or retrieve the verified files with [fetch](#fetch-selected-public-files).
 
 ## Find an interrupted submission
 
@@ -127,6 +145,8 @@ The local timeout covers polling and receipt collection and defaults to 300 seco
 Human progress goes to stderr. It shows the attempt link and changes in workflow, job, and step state. Stdout holds the final report. `--json` writes just the final record. `--jsonl` writes a `progress` record for each changed timeline and one final `result` record. `sequence` starts at 1 for each invocation. Reconnecting reads the current timeline. `--json` and `--jsonl` are mutually exclusive. `wait` accepts neither `--offline` nor `--refresh`.
 
 The final record uses `phase: "wait"`. The last verified timeline appears in `provider` when available. `collection.state` reports `verified` or `failed` once the wait evaluates a terminal attempt for a receipt. A failed collection includes `collection.reason.code` and any available `retry_after_seconds`. Missing or invalid evidence leaves the outcome `unknown` with exit 3.
+
+For a selected public archive, `public_output_collection` reports the upload seen in the job timeline. It reports `uploaded` or `failed` with a reason when the timeline provides that evidence. The result receipt still determines the command exit, even if an output staging or upload failure causes the workflow to fail.
 
 Inspect `outcome`, `command.state`, and `error.reason` in automation. A verified numeric exit reports `command_exited` and returns the child's code from 0 to 255. `command.state` distinguishes `exited`, `start_failed`, and `signaled`. A start failure returns 4. A signal returns 3. Both leave `exit_code` null. If the CLI verifies an exit but cannot save the evidence, it returns 4 and still reports the verified exit in `command` and `exit_code`.
 
@@ -173,6 +193,25 @@ Missing, expired, or unverifiable evidence returns exit 3 with a diagnostic and 
 
 After a cancellation request, use the same request ID for `wait` and `logs`. If the job finishes before GitHub cancels it, `wait` can still return the verified child exit. `logs` reads the completed job once GitHub publishes its log.
 
+## Fetch selected public files
+
+```sh
+	gh-offload fetch req_0123456789abcdef0123456789abcdef --output ./results
+	gh-offload fetch req_0123456789abcdef0123456789abcdef --output ./results --jsonl
+```
+
+On Linux and macOS, use the original request ID and the private journal that recorded the selection and run binding. If the binding is missing, recover it with plain `status REQUEST_ID`. Fetch requires the original completed `public-check` job and its successful selected output upload. The workflow can have conclusion `failure` after the child exits nonzero. Supply `GH_OFFLOAD_GITHUB_TOKEN` with Actions read access for the download. GitHub's API receives the token. Approved storage receives a separate HTTPS GET without credentials.
+
+Choose a new directory under an existing, caller-controlled parent on a local filesystem that supports atomic directory rename without replacement. Fetch checks the exact artifact name, original run metadata, archive length and SHA-256, manifest identity, saved file selection, and each file's size and SHA-256. It accepts the producer's stored ZIP layout and up to 64 MiB total file content. It stages the ZIP and files privately beside the destination, then publishes the whole directory at once. Published files have owner read and write permissions and no execute bits. To run a downloaded binary, inspect it and set its executable bit explicitly.
+
+A repeat with the same destination checks the files and directory layout against the verified evidence in the journal. If they match, the CLI returns success without a network request, even after expiry. If the destination changed or has unrelated files, choose a fresh directory. Concurrent first fetches can both download while the destination is absent. Only one can publish to the same path. The other verifies the winning files.
+
+After Ctrl-C or a failed transfer, repeat fetch with the same request ID and destination. Fetch either verifies the completed directory or starts the download again while the artifact is available. If the process was killed abruptly, remove only the abandoned `.gh-offload-fetch-*` staging directory after confirming no fetch is using it. Wait for GitHub's rate limit to reset before retrying a rate-limited fetch. Individual API requests have a five-second timeout and the storage read has a 30-second timeout, within a 90-second overall budget.
+
+Human output reports the run link and retrieval result. JSON uses `phase: "fetch"` and `outcome: "fetched"` on success. `retrieval.state` is `published` or `already_verified`, with verified archive metadata and file paths, sizes, and digests in `retrieval`. JSONL writes a single `result` event with sequence 1. Success exits 0. Unresolved retrieval exits 3, local staging or journal errors exit 4, and Ctrl-C exits 130. Inspect `error.code` and `next_action` when fetch fails. Fetch leaves `exit_code` null and leaves the saved command receipt to `wait`, which can still return the child's exit 17 after a successful fetch.
+
+GitHub's upload action uses the exact filename for a single-file `archive: false` upload. Fetch expects the artifact API redirect to serve those bytes and checks the reported size and digest. A live trial of that API behavior is pending. [Pinned upload action contract](https://github.com/actions/upload-artifact/blob/cf430e030ddbb5b0abf93d22962f4752f3646cd9/action.yml), [GitHub artifact API](https://docs.github.com/en/rest/actions/artifacts#download-an-artifact).
+
 ## Result contract
 
 `--json` writes one object with `schema_version: 1`. `--jsonl` adds `sequence` and `event` to the object. Only `wait` can emit more than one record. Both formats cover parse errors and refusals. Place format flags before the command delimiter `--`.
@@ -180,12 +219,12 @@ After a cancellation request, use the same request ID for `wait` and `logs`. If 
 | Process exit | Typed outcome |
 | --- | --- |
 | 0–255 | `command_exited` with the verified child exit |
-| 0 | `diagnosed`, `previewed`, `snapshot`, `bound`, `setup_pull_verified`, `cancellation_ready`, `finished`, `logs_read`, `help`, or `version` |
+| 0 | `diagnosed`, `previewed`, `snapshot`, `bound`, `setup_pull_verified`, `cancellation_ready`, `finished`, `logs_read`, `fetched`, `help`, or `version` |
 | 2 | `refused` |
 | 3 | `unknown` when the requested observation or command result is unresolved, or `command_signaled` |
 | 4 | `infrastructure_failure` for a verified child start failure or a local request ID, journal, or snapshot store failure. Output failure also exits 4. |
 | 124 | `timed_out` for a remote workflow timeout |
-| 130 | `cancelled` for a remote workflow cancellation, or `unknown` for local Ctrl-C during `wait` |
+| 130 | `cancelled` for a remote workflow cancellation, or `unknown` for local Ctrl-C during `wait` or `fetch` |
 
 The result includes `request_id`, `backend`, `repo_id`, `source`, `snapshot_digest`, `remote`, `phase`, `outcome`, `exit_code`, `outputs`, `error`, and `next_action`. Provider IDs are strings. An available dry run includes authentication, repository and workflow observations, and a plan. Its request ID is for correlation. A verified numeric child exit appears in `exit_code`. Other records leave it null. A saved binding supplies the `remote` run and attempt.
 
