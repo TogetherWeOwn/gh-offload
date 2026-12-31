@@ -52,6 +52,8 @@ gh-offload private events REQUEST_ID --after 0
 gh-offload private recover REQUEST_ID --output saved-result
 ```
 
+- A storage state of `bound` means the request is linked to a run. It may still be waiting for a runner. With GitHub Actions read access, `private status` also checks the exact attempt while storage reports `bound` or `running`. If GitHub has finished, it checks storage again for a late result. Without GitHub access, follow `next_action` and verify the original attempt.
+- `github_billing_blocked` means GitHub reported a billing or spending limit failure before any step started. Check the account's billing settings. Missing check annotations or other causes can produce `private_result_missing`. Both return CLI exit 3 and leave the command exit unknown. Do not retry the job automatically.
 - If GitHub acknowledged the run but binding failed, retry `gh-offload private bind REQUEST_ID` promptly. The runner waits up to two minutes for binding. A lost dispatch acknowledgement leaves the input sealed. Never pick a run by title or issue a new submission to retry an uncertain request.
 - Continue event pages with `page.next_after`. Report sequence gaps and any `system` event with `output_incomplete`. That event means a writer held the streams open past the shutdown window. An incomplete page can mean the task is still running.
 - Recover after completion. The client verifies the receipt against the saved request and output selection. It checks file sizes and hashes before publishing the directory. Repeating recovery verifies existing contents. It refuses to overwrite different files.
