@@ -355,3 +355,38 @@ fn visibility_grace_ends_after_the_first_batch_timeline() {
         },
     );
 }
+
+#[test]
+fn quota_exhaustion_takes_precedence_over_a_preflight_http_error() {
+    for (status, suffix) in [
+        (301, "/repos/example/checks"),
+        (401, "/user"),
+        (403, "/user"),
+        (404, "/user"),
+        (409, "/git/ref/heads/main"),
+        (422, "/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+        (500, "/user"),
+    ] {
+        let exhausted = AtomicBool::new(false);
+        server(
+            |_, path, _, _| {
+                assert!(
+                    !exhausted.load(Ordering::Acquire),
+                    "unexpected request: {path}"
+                );
+                if path.ends_with(suffix) {
+                    exhausted.store(true, Ordering::Release);
+                    ApiReply::Http(status, "X-RateLimit-Remaining: 0\r\n".into(), vec![])
+                } else {
+                    metadata(path, true)
+                }
+            },
+            |endpoint| {
+                let report = batch(endpoint, &[spec(ID), spec(SECOND)], 1, 3);
+                assert!(exhausted.load(Ordering::Acquire));
+                assert_eq!(report["stop_reason"], "rate_limited");
+                assert_eq!(report["tasks"][1]["state"], "pending");
+            },
+        );
+    }
+}

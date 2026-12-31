@@ -73,11 +73,7 @@ impl Http {
     }
 
     fn note_quota(&self, headers: &HeaderMap) {
-        if headers
-            .get_all("x-ratelimit-remaining")
-            .iter()
-            .any(|v| v == "0")
-        {
+        if exhausted(headers) {
             self.exhausted.set(true);
         }
     }
@@ -255,19 +251,21 @@ fn read_body(response: &mut Response<ureq::Body>, limit: usize) -> Result<Vec<u8
         .map_err(|_| ReadIssue::InvalidResponse)
 }
 
+fn exhausted(headers: &HeaderMap) -> bool {
+    headers
+        .get_all("x-ratelimit-remaining")
+        .iter()
+        .any(|value| value == "0")
+}
+
 fn check_status(status: StatusCode, headers: &HeaderMap) -> Result<(), ReadIssue> {
     match status.as_u16() {
         200 => Ok(()),
-        300..=399 => Err(ReadIssue::Redirected),
-        401 => Err(ReadIssue::AuthenticationRequired),
-        403 | 404
-            if headers
-                .get("x-ratelimit-remaining")
-                .is_some_and(|value| value == "0")
-                || headers.contains_key("retry-after") =>
-        {
+        _ if exhausted(headers) || headers.contains_key("retry-after") => {
             Err(ReadIssue::RateLimited)
         }
+        300..=399 => Err(ReadIssue::Redirected),
+        401 => Err(ReadIssue::AuthenticationRequired),
         403 => Err(ReadIssue::Forbidden),
         404 => Err(ReadIssue::MissingOrInaccessible),
         429 => Err(ReadIssue::RateLimited),
