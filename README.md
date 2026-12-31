@@ -36,10 +36,10 @@ To use it across repositories, copy the entire `.agents/skills/gh-offload` direc
 
 ## Run Codex on a GitHub machine
 
-On Linux or macOS, set `GH_OFFLOAD_GITHUB_TOKEN` to an approved token with Actions write access to the dispatch repository. Use a public target. **The prompt, reply, and patch are public** in the dispatch repository's Actions run.
+On Linux or macOS, set `GH_OFFLOAD_GITHUB_TOKEN` to an approved token with Actions write access to the dispatch repository. Use the same public project for `--repo` and `--via`. Verify its reviewed workflow and protected environment first. The supplied job is scoped to `TogetherWeOwn/gh-offload` and skips other repositories if copied unchanged. **The prompt, reply, and patch are public** in the dispatch repository's Actions run.
 
 ```sh
-gh-offload agent --provider codex --repo OWNER/NAME --model gpt-6.2-sol --effort high --public -- \
+gh-offload agent --provider codex --repo OWNER/NAME --via OWNER/NAME --model gpt-6.2-sol --effort high --public -- \
   "Fix the failing test in src/lib.rs and run cargo test"
 ```
 

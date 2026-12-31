@@ -5,8 +5,8 @@ Use this mode when Codex itself should work remotely. With `agent --provider cod
 ## Before dispatch
 
 - Use a trusted public repository and revision. The workflow gives Codex full access to the disposable runner.
-- Use the target project's own Actions workflow for development of that project. Verify that the trusted workflow and its protected environment are installed on the target. Stop if they are missing. Never use a shared dispatch repository for unrelated work.
-- Set `--via OWNER/NAME` to the same repository as `--repo`. For the helper, set `GH_OFFLOAD_REPO` to that same repository. Older clients otherwise default to `TogetherWeOwn/gh-offload`. Existing jobs stay on the original workflow host. Reconnect by ID.
+- Use the target project's own Actions workflow for development of that project. Verify that the trusted workflow and its protected environment are installed on the target. Stop if they are missing. The supplied job skips other repositories if copied unchanged. Never use a shared dispatch repository for unrelated work.
+- Set `--via OWNER/NAME` to the same repository as `--repo`. For the helper, set `GH_OFFLOAD_REPO` to that same repository. Both clients otherwise default to `TogetherWeOwn/gh-offload`. Existing jobs stay on the original workflow host. Reconnect by ID.
 - The prompt, reply, patch, transcript, and diagnostics are public. Keep unpublished findings out of the job.
 - The Rust CLI accepts `--sha` for a full commit ID. Both clients accept `--ref` for a branch, tag, or commit. Otherwise the runner uses the default branch.
 - State the goal, relevant files, and checks to run. Ask Codex to leave edits uncommitted and report test results. The supplied workflow returns a patch and has read-only repository access.
@@ -65,7 +65,7 @@ Save and review any partial patch against its base. Report the request ID, known
 
 ## Use the shell helper for a new job
 
-If the Rust CLI or its token is unavailable, use `gh-offload-codex` on PATH or `scripts/gh-offload-codex` from the gh-offload checkout. It requires Bash, an approved GitHub CLI login, and `jq`. Verify public visibility before calling the helper. It submits the prompt before the runner checks the target.
+If the Rust CLI or its token is unavailable, use `gh-offload-codex` on PATH or `scripts/gh-offload-codex` from the gh-offload checkout. It requires Bash, an approved GitHub CLI login, and `jq`. Verify public visibility before calling the helper. The helper submits to `main` before the runner checks the target. Verify that branch first.
 
 ```sh
 export GH_OFFLOAD_REPO=OWNER/NAME
@@ -74,4 +74,4 @@ job=$(gh-offload-codex --repo OWNER/NAME --model gpt-6.2-sol --effort high \
   gh-offload-codex wait "$job" --json
 ```
 
-Use the helper's job ID with its own `wait` command. It downloads the files to `gh-offload-results/JOB_ID/`. Never switch clients to resubmit an uncertain job.
+In a fresh shell, set `GH_OFFLOAD_REPO` to the original workflow host before reconnecting. Use the helper's job ID with its own `wait` command. It downloads the files to `gh-offload-results/JOB_ID/`. Never switch clients to resubmit an uncertain job.
