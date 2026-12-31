@@ -1032,3 +1032,40 @@ fn codex_checks_the_remaining_cost_after_each_preflight_response() {
         );
     }
 }
+
+#[test]
+fn codex_incomplete_quota_headers_cannot_hide_a_low_preflight_budget() {
+    for cached in [Some(100), None] {
+        for reset in ["", "X-RateLimit-Reset: 4102444800\r\n"] {
+            loopback_with_post(
+                POST,
+                || true,
+                |_, path, count, _| {
+                    assert_eq!(count, 1);
+                    assert_eq!(path, "/repos/example/checks");
+                    ApiReply::Http(
+                        200,
+                        format!("X-RateLimit-Remaining: 2\r\n{reset}"),
+                        repo().to_string().into_bytes(),
+                    )
+                },
+                |endpoint| {
+                    enable_monitor(endpoint)
+                        .publish(
+                            "quota.json",
+                            &serde_json::to_vec(&json!({
+                                "remaining":cached,"reset_at":4102444800_u64,"retry_at":42
+                            }))
+                            .unwrap(),
+                        )
+                        .unwrap();
+                    let (code, record) = stdin_dispatch(endpoint, PROMPT.as_bytes());
+                    assert_eq!(code, 2);
+                    assert_eq!(record["github_quota"]["remaining"], 2);
+                    assert_eq!(record["error"]["reason"], "rate_limited");
+                    assert!(!endpoint.journal.exists());
+                },
+            );
+        }
+    }
+}

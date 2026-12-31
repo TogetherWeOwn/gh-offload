@@ -49,21 +49,31 @@ impl Quota {
         let Some(prior) = prior else {
             return self;
         };
-        let mut merged = self;
-        // Parallel responses can arrive out of order within the same window.
-        if prior.reset_at > Some(now)
-            && (prior.reset_at > self.reset_at
-                || (prior.reset_at == self.reset_at && prior.remaining < self.remaining))
-        {
-            merged = prior;
-        }
+        // A missing header says nothing about the remaining budget. Combine
+        // live observations field by field, keeping counts out of expired windows.
+        let current = |q: Self| q.reset_at.is_none_or(|at| at > now);
+        let mut merged = match (current(self), current(prior)) {
+            (false, true) => prior,
+            (true, true) => {
+                let mut live = match (self.remaining, prior.remaining) {
+                    (None, Some(_)) => prior,
+                    (Some(a), Some(b)) if b < a => prior,
+                    _ => self,
+                };
+                live.reset_at = live.reset_at.or(self.reset_at).or(prior.reset_at);
+                live.limit = live.limit.or(self.limit).or(prior.limit);
+                live.resource = live.resource.or(self.resource).or(prior.resource);
+                live
+            }
+            _ => self,
+        };
         merged.retry_at = prior.retry_at.max(self.retry_at).filter(|at| *at > now);
         merged
     }
 
     pub(crate) fn delay(self, now: u64, dispatch: bool) -> u64 {
         let mut until = self.retry_at.unwrap_or(0);
-        if dispatch && self.remaining.is_some_and(|left| left < 4) {
+        if self.remaining == Some(0) || (dispatch && self.remaining.is_some_and(|left| left < 4)) {
             until = until.max(self.reset_at.unwrap_or(0));
         }
         until.saturating_sub(now)

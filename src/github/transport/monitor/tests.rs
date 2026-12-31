@@ -328,13 +328,33 @@ fn unpublished_quota_still_protects_the_reserve() {
         ..Monitor::default()
     };
     let mut headers = HeaderMap::new();
+    let reset = now() + 600;
+    monitor
+        .shared
+        .as_ref()
+        .unwrap()
+        .save(
+            "quota.json",
+            &json!({
+                "remaining":null, "reset_at":reset, "retry_at":now()-1
+            }),
+        )
+        .unwrap();
+    monitor.check(1).unwrap();
     headers.insert("x-ratelimit-remaining", "64".parse().unwrap());
-    headers.insert(
-        "x-ratelimit-reset",
-        (now() + 600).to_string().parse().unwrap(),
-    );
+    headers.insert("x-ratelimit-reset", reset.to_string().parse().unwrap());
     monitor.observe(StatusCode::OK, &headers, false);
-    assert!(!dir.path().join("quota.json").exists());
+    assert_eq!(monitor.quota().unwrap().remaining, Some(64));
+    assert!(
+        monitor
+            .shared
+            .as_ref()
+            .unwrap()
+            .load::<Quota>("quota.json")
+            .unwrap()
+            .remaining
+            .is_none()
+    );
     let clock = Timer {
         instant: Cell::new(Instant::now()),
         interrupt_after: None,
@@ -348,4 +368,46 @@ fn unpublished_quota_still_protects_the_reserve() {
         ),
         Err(ReadIssue::WaitTimedOut)
     );
+}
+
+#[test]
+fn incomplete_quota_observations_keep_the_lowest_live_count_in_both_orders() {
+    for old in [None, Some(0), Some(2), Some(64), Some(100)] {
+        for new in [None, Some(0), Some(2), Some(64), Some(100)] {
+            for reset in [None, Some(200)] {
+                let cached = Quota {
+                    remaining: old,
+                    reset_at: Some(200),
+                    limit: Some(5000),
+                    retry_at: Some(90),
+                    ..Default::default()
+                };
+                let response = Quota {
+                    remaining: new,
+                    reset_at: reset,
+                    ..Default::default()
+                };
+                let expected = old.into_iter().chain(new).min();
+                for merged in [
+                    cached.merge(Some(response), 100),
+                    response.merge(Some(cached), 100),
+                ] {
+                    assert_eq!(merged.remaining, expected);
+                    assert_eq!(merged.reset_at, Some(200));
+                    assert_eq!(merged.limit, Some(5000));
+                    assert_eq!(merged.retry_at, None);
+                    assert_eq!(merged.delay(100, false) > 0, expected == Some(0));
+                }
+                let next = Quota {
+                    remaining: new,
+                    reset_at: Some(300),
+                    ..Default::default()
+                };
+                for merged in [next.merge(Some(cached), 200), cached.merge(Some(next), 200)] {
+                    assert_eq!(merged.remaining, new);
+                    assert_eq!(merged.reset_at, Some(300));
+                }
+            }
+        }
+    }
 }
