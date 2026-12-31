@@ -191,10 +191,9 @@ pub(crate) fn dispatch(
         Err(reason) => (None, Some(reason)),
     };
     if installation.is_some() && reason.is_none() {
-        if let Some(ack) = reply
-            .as_ref()
-            .and_then(|reply| parse_acknowledgement(&claim, reply))
-        {
+        if let Some(ack) = reply.as_ref().and_then(|reply| {
+            parse_acknowledgement(claim.repository().0, reply.status, &reply.body)
+        }) {
             return status::resolve(id, mode, &journal, &claim, Some(ack)).into_dispatch();
         }
         reason = Some(ReadIssue::InvalidResponse);
@@ -218,7 +217,7 @@ pub(crate) fn dispatch(
     .into_dispatch()
 }
 
-fn open_journal(path: &Path) -> Result<Journal, ClaimError> {
+pub(super) fn open_journal(path: &Path) -> Result<Journal, ClaimError> {
     use std::fs::{self, DirBuilder};
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 

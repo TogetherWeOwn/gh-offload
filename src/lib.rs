@@ -13,6 +13,9 @@ mod status;
 #[cfg(unix)]
 mod wait;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use actions::codex::{self, Action};
+
 use std::ffi::OsString;
 use std::io::{self, Write};
 
@@ -31,7 +34,22 @@ fn run_with_progress(
             Ok(prepared) => output::Record::prepared(prepared),
             Err(error) => output::Record::error(error),
         },
-        Ok(cli::Invocation::Status { request_id, mode }) => status::inspect(request_id, mode),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Ok(cli::Invocation::Codex(request)) => {
+            return codex::submit(request, io::stdin(), format, stdout, _progress);
+        }
+        Ok(cli::Invocation::Status { request_id, mode }) => {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if let Some(saved) = codex::load(request_id) {
+                if matches!(mode, status::Mode::Offline) {
+                    let record = saved.offline();
+                    output::write(stdout, format, &record)?;
+                    return Ok(record.code());
+                }
+                return saved.run(Action::Status, format, stdout, _progress);
+            }
+            status::inspect(request_id, mode)
+        }
         #[cfg(unix)]
         Ok(cli::Invocation::Logs { request_id }) => actions::logs::read(request_id),
         #[cfg(not(unix))]
@@ -44,6 +62,10 @@ fn run_with_progress(
             request_id,
             timeout,
         }) => {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if let Some(saved) = codex::load(request_id) {
+                return saved.run(Action::Wait(timeout), format, stdout, _progress);
+            }
             return wait::run(request_id, timeout, format, stdout, _progress);
         }
         #[cfg(not(unix))]
@@ -74,7 +96,13 @@ fn run_with_progress(
         },
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Ok(cli::Invocation::Fetch { request_id, output }) => {
-            actions::fetch::inspect(request_id, &output)
+            if let Some(saved) = codex::load(request_id) {
+                return saved.run(Action::Fetch(output.as_deref()), format, stdout, _progress);
+            }
+            match output {
+                Some(path) => actions::fetch::inspect(request_id, &path),
+                None => output::Record::error(output::Error::OptionValueRequired),
+            }
         }
         Ok(cli::Invocation::Snapshot { operation, repo }) => {
             match snapshot::manage(operation, repo.as_ref()) {

@@ -768,3 +768,188 @@ fn detached_binary_keeps_progress_on_stderr_and_offline_refusal_on_stdout() {
     );
     assert_eq!(dir.path().read_dir().unwrap().count(), 0);
 }
+
+#[test]
+fn codex_requires_public_approval_and_one_prompt_source() {
+    let base = ["agent", "--provider", "codex", "--repo", REPO, "--jsonl"];
+    for (flags, code) in [
+        (&["--prompt-stdin"][..], "agent_public_required"),
+        (&["--", MARKER], "agent_public_required"),
+        (&["--public"], "agent_prompt_required"),
+        (&["--public", "--", "  "], "agent_prompt_required"),
+        (
+            &["--public", "--prompt-stdin", "--", MARKER],
+            "agent_prompt_required",
+        ),
+        (
+            &["--public", "--ref", "main", "--sha", SHA, "--", MARKER],
+            "invalid_option",
+        ),
+        (
+            &["--public", "--timeout", "4", "--", MARKER],
+            "invalid_agent_timeout",
+        ),
+        (
+            &["--public", "--timeout=301", "--", MARKER],
+            "invalid_agent_timeout",
+        ),
+        (
+            &["--public", "--ref=bad ref", "--", MARKER],
+            "invalid_option",
+        ),
+        (
+            &["--public", "--effort=extreme", "--", MARKER],
+            "invalid_agent_effort",
+        ),
+        (
+            &["--public", "--github-app-installation", "--", MARKER],
+            "invalid_option",
+        ),
+        (
+            &["--public", "--model=bad/model", "--", MARKER],
+            "invalid_option",
+        ),
+        (
+            &["--public", "--via=bad", "--", MARKER],
+            "source_decision_required",
+        ),
+        (
+            &[
+                "--public",
+                "--offline",
+                "--detach",
+                "--sha",
+                SHA,
+                "--prompt-stdin",
+            ],
+            "agent_offline",
+        ),
+        (
+            &[
+                "--public",
+                "--offline",
+                "--timeout=300",
+                "--via",
+                REPO,
+                "--ref=fix/test@x",
+                "--model=x:1",
+                "--",
+                MARKER,
+                "--json",
+            ],
+            "agent_offline",
+        ),
+    ] {
+        let value = record(&invoke(&[&base[..], flags].concat()), 2);
+        assert_eq!(value["error"]["code"], code, "{flags:?}");
+        assert_eq!(value["sequence"], 1);
+    }
+}
+
+#[test]
+fn effort_is_per_codex_dispatch_and_rejected_for_other_operations() {
+    for effort in [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra",
+        "persistent",
+    ] {
+        let value = record(
+            &invoke(&[
+                "agent",
+                "--provider",
+                "codex",
+                "--public",
+                "--repo",
+                REPO,
+                "--offline",
+                "--json",
+                "--effort",
+                effort,
+                "--",
+                MARKER,
+            ]),
+            2,
+        );
+        assert_eq!(value["error"]["code"], "agent_offline", "{effort}");
+    }
+    for args in [
+        &["doctor", "--offline", "--effort=high", "--json"][..],
+        &[
+            "agent",
+            "--provider",
+            "codex",
+            "--stdio",
+            "--effort=high",
+            "--json",
+        ],
+        &[
+            "agent",
+            "--provider",
+            "claude-code",
+            "--effort=low",
+            "--json",
+        ],
+    ] {
+        assert_eq!(record(&invoke(args), 2)["error"]["code"], "invalid_option");
+    }
+}
+
+#[test]
+fn other_agents_keep_their_visibility_refusals() {
+    for (provider, name) in [
+        ("claude-code", "claude_code"),
+        ("antigravity", "antigravity"),
+    ] {
+        let value = record(
+            &invoke(&[
+                "agent",
+                "--provider",
+                provider,
+                "--repo",
+                REPO,
+                "--public",
+                "--offline",
+                "--prompt-stdin",
+                "--json",
+            ]),
+            2,
+        );
+        assert_eq!(value["error"]["code"], "agent_unavailable");
+        assert_eq!(value["plan"]["task"]["provider"], name);
+        assert_eq!(
+            value["plan"]["task"]["decision"]["status"],
+            "visibility_unverified"
+        );
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn explicit_agent_repo_overrides_the_environment() {
+    for (flags, code) in [
+        (&[][..], "source_decision_required"),
+        (&["--via", REPO], "agent_preflight"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_gh-offload"))
+            .env_clear()
+            .env("GH_OFFLOAD_AGENT_REPO", "invalid")
+            .args([
+                "agent",
+                "--provider",
+                "codex",
+                "--public",
+                "--repo",
+                REPO,
+                "--json",
+            ])
+            .args(flags)
+            .args(["--", MARKER])
+            .output()
+            .unwrap();
+        assert_eq!(record(&output, 2)["error"]["code"], code);
+    }
+}

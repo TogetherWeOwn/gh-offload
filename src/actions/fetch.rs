@@ -21,6 +21,7 @@ use crate::output::{self, Error};
 use crate::result::deserialize_object;
 use crate::wait::{Clock, Interrupt};
 
+pub(crate) mod codex;
 mod destination;
 
 const FILE_LIMIT: u64 = 64 * 1024 * 1024;
@@ -222,7 +223,10 @@ pub(crate) fn inspect(id: Id, output: &Path) -> output::Record {
                     (Error::Fetch(Failure::FetchReadFailed), Some(reason), None)
                 }
                 (_, Problem::Local(error)) => (error, None, None),
-                (_, Problem::Artifact(error)) => artifact_diagnostic(error),
+                (_, Problem::Artifact(error)) => {
+                    let (failure, reason, retry) = artifact_diagnostic(error);
+                    (Error::Fetch(failure), reason, retry)
+                }
             };
             record.fetch_error(error, reason, retry)
         }
@@ -253,8 +257,8 @@ impl From<crate::journal::ClaimError> for Problem {
     }
 }
 
-fn artifact_diagnostic(error: ArtifactError) -> (Error, Option<ReadIssue>, Option<u64>) {
-    let (failure, reason, retry) = match error {
+fn artifact_diagnostic(error: ArtifactError) -> (Failure, Option<ReadIssue>, Option<u64>) {
+    match error {
         ArtifactError::AuthenticationRequired | ArtifactError::InvalidCredential => (
             Failure::OutputDownloadFailed,
             Some(ReadIssue::AuthenticationRequired),
@@ -277,8 +281,7 @@ fn artifact_diagnostic(error: ArtifactError) -> (Error, Option<ReadIssue>, Optio
         }
         ArtifactError::StagingFailure => (Failure::OutputDestinationUnavailable, None, None),
         _ => (Failure::InvalidOutputArtifact, None, None),
-    };
-    (Error::Fetch(failure), reason, retry)
+    }
 }
 
 fn retrieve(
@@ -453,17 +456,14 @@ fn invalid_archive(_: impl std::error::Error) -> Failure {
     Failure::InvalidOutputArtifact
 }
 
-fn extract(
+fn checked_archive(
     raw: File,
-    directory: &Path,
-    claim: &Record,
-    binding: RunBinding,
-    budget: &dyn Fn() -> Result<Duration, Failure>,
-) -> Result<Vec<FileSpec>, Failure> {
+    entries: std::ops::RangeInclusive<usize>,
+) -> Result<ZipArchive<File>, Failure> {
     let count = ZipIterable::try_new(&raw, Default::default())
         .map_err(invalid_archive)?
         .len();
-    if !(2..=MAX_FILES + 1).contains(&count) {
+    if !entries.contains(&count) {
         return Err(Failure::InvalidOutputArtifact);
     }
     let mut zip = ZipArchive::new(raw).map_err(invalid_archive)?;
@@ -471,9 +471,19 @@ fn extract(
         return Err(Failure::InvalidOutputArtifact);
     }
     zip.validate_header_consistency().map_err(invalid_archive)?;
+    Ok(zip)
+}
 
+fn extract(
+    raw: File,
+    directory: &Path,
+    claim: &Record,
+    binding: RunBinding,
+    budget: &dyn Fn() -> Result<Duration, Failure>,
+) -> Result<Vec<FileSpec>, Failure> {
+    let mut zip = checked_archive(raw, 2..=MAX_FILES + 1)?;
     let manifest = {
-        let file = member(&mut zip, "manifest.json")?;
+        let file = stored_member(&mut zip, "manifest.json")?;
         if file.size() > MANIFEST_LIMIT {
             return Err(Failure::InvalidOutputArtifact);
         }
@@ -506,13 +516,13 @@ fn extract(
             )
         || manifest.workflow_sha != intent.workflow_sha
         || manifest.source_sha != intent.source_sha
-        || manifest.files.len() + 1 != count
+        || manifest.files.len() + 1 != zip.len()
         || !valid_files(&manifest.files, claim)
     {
         return Err(Failure::InvalidOutputArtifact);
     }
     for file in &manifest.files {
-        let entry = member(&mut zip, &file.entry)?;
+        let entry = stored_member(&mut zip, &file.entry)?;
         if entry.size() != file.size_bytes {
             return Err(Failure::InvalidOutputArtifact);
         }
@@ -521,9 +531,28 @@ fn extract(
     Ok(manifest.files)
 }
 
-fn member<'a>(zip: &'a mut ZipArchive<File>, name: &str) -> Result<ZipFile<'a, File>, Failure> {
+fn stored_member<'a>(
+    zip: &'a mut ZipArchive<File>,
+    name: &str,
+) -> Result<ZipFile<'a, File>, Failure> {
+    let file = regular_member(zip, name)?;
+    if file.compression() != CompressionMethod::Stored {
+        return Err(Failure::InvalidOutputArtifact);
+    }
+    Ok(file)
+}
+
+fn regular_member<'a>(
+    zip: &'a mut ZipArchive<File>,
+    name: &str,
+) -> Result<ZipFile<'a, File>, Failure> {
     let file = zip.by_name(name).map_err(invalid_archive)?;
     let attributes = file.external_attributes();
+    let supported = match file.compression() {
+        CompressionMethod::Stored => file.compressed_size() == file.size(),
+        CompressionMethod::Deflated => true,
+        _ => false,
+    };
     if file.name_raw() != name.as_bytes()
         || !file.is_file()
         || !file.comment_raw().is_empty()
@@ -532,8 +561,7 @@ fn member<'a>(zip: &'a mut ZipArchive<File>, name: &str) -> Result<ZipFile<'a, F
         || !matches!((attributes >> 16) & 0o170000, 0 | 0o100000)
         || attributes & 0x18 != 0
         || file.encrypted()
-        || file.compression() != CompressionMethod::Stored
-        || file.compressed_size() != file.size()
+        || !supported
     {
         return Err(Failure::InvalidOutputArtifact);
     }

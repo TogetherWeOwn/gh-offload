@@ -65,6 +65,10 @@ pub(crate) enum ReadIssue {
     SearchLimit,
     #[cfg(unix)]
     NoMatchingRun,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    MultipleMatchingRuns,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    AgentTargetNotPublic,
     #[cfg(unix)]
     RepositoryIneligible,
     #[cfg(unix)]
@@ -150,6 +154,10 @@ impl ReadIssue {
             Self::WaitInterrupted => "Ctrl-C detached the local wait.",
             #[cfg(unix)]
             Self::SearchLimit => "The workflow run search reached GitHub's 1,000-result limit.",
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::MultipleMatchingRuns => "Multiple workflow runs match this Codex job ID.",
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::AgentTargetNotPublic => "Codex can only run against a public GitHub repository.",
             #[cfg(unix)]
             Self::NoMatchingRun => "No matching run was visible in the submission window.",
             #[cfg(unix)]

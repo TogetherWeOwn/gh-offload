@@ -163,6 +163,12 @@ impl Http {
         })
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn run_metadata(&self, path: &str, budget: Duration) -> Result<Vec<u8>, ReadIssue> {
+        let mut response = self.get_response_with_budget(path, JSON, Some(budget))?;
+        read_body(&mut response, crate::actions::PAGE_BYTES)
+    }
+
     pub(super) fn get(&self, endpoint: Endpoint<'_>) -> Result<Vec<u8>, ReadIssue> {
         self.get_path(&endpoint.path(), endpoint.media_type())
     }

@@ -26,14 +26,16 @@ Usage
   gh-offload snapshot list [--repo OWNER/PROJECT]
   gh-offload snapshot show NAME|sha256:DIGEST [--repo OWNER/PROJECT]
   gh-offload snapshot remove NAME [--repo OWNER/PROJECT]
-  gh-offload agent --provider PROVIDER --repo OWNER/PROJECT [--sha FULL_COMMIT]
   gh-offload agent --provider codex --stdio --repo OWNER/PROJECT --sha FULL_COMMIT
     --public --disposable [--github-app-installation] --request-id REQUEST_ID -- PROGRAM [ARG...]  (Unix)
+  gh-offload agent --provider codex --repo OWNER/PROJECT --public [--sha FULL_COMMIT | --ref REF]
+    [--model MODEL] [--effort LEVEL] [--timeout MINUTES] [--via OWNER/PROJECT] [--detach]
+    (--prompt-stdin | -- PROMPT WORDS...)  (Linux and macOS)
   gh-offload status REQUEST_ID [--offline | --refresh]  (Unix)
   gh-offload wait REQUEST_ID [--timeout SECONDS]  (Unix)
   gh-offload cancel REQUEST_ID [--ack-run-scope]  (Unix)
   gh-offload logs REQUEST_ID  (Unix, delayed public job logs)
-  gh-offload fetch REQUEST_ID --output DIRECTORY  (Linux and macOS)
+  gh-offload fetch REQUEST_ID [--output DIRECTORY]  (Linux and macOS)
 
 Options
   --offline          Skip GitHub and all credential reads
@@ -50,19 +52,25 @@ Options
   --stdio            Serve a Codex GitHub Actions tool for one approved public command
   --github-app-installation  Use a dedicated installation token and trusted launcher grant
   --request-id       Use a caller-supplied ID. An existing ID is only looked up.
-  --output           Publish selected public files to a fresh directory
-  --timeout          Wait locally for 1 to 3600 seconds (default 300)
+  --output           Choose a fresh directory. Required for disposable checks.
+  --timeout          wait accepts 1 to 3600 seconds (default 300). Codex accepts 5 to 300 minutes (default 60).
   --ack-run-scope    Authorize cancellation of the entire GitHub Actions run
+  --model MODEL      Select the Codex model for this task
+  --effort LEVEL     Codex reasoning effort: low, medium, high, xhigh, max, ultra, persistent
   --help             Show this help
   --version          Show the version
 
 Snapshot commands and previews that select a snapshot are offline.
-Codex --stdio keeps control and sign-in local. Direct runner sign-in is unavailable
-for codex, claude-code, and antigravity.
+Codex --stdio keeps control and sign-in local.
+Codex publishes the prompt, reply and patch in the dispatch repository.
+--via overrides GH_OFFLOAD_AGENT_REPO (default TogetherWeOwn/gh-offload).
+The claude-code and antigravity providers only explain refusals.
 All other operations require a future release.";
 
 pub(crate) enum Invocation {
     Inspect(Request),
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Codex(crate::actions::codex::Request),
     #[cfg(unix)]
     Dispatch(public_run::Request),
     #[cfg(unix)]
@@ -88,7 +96,7 @@ pub(crate) enum Invocation {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Fetch {
         request_id: Id,
-        output: PathBuf,
+        output: Option<PathBuf>,
     },
     Snapshot {
         operation: snapshot::Operation,
@@ -142,7 +150,11 @@ struct Options {
     prompt_stdin: bool,
     stdio: bool,
     github_app: bool,
-    timeout: Option<u64>,
+    reference: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+    via: Option<Repository>,
+    timeout: Option<String>,
     ack_run_scope: bool,
     output: Option<PathBuf>,
 }
@@ -207,16 +219,30 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
                 options.output = Some(once(options.output, PathBuf::from(value))?);
             }
             "--timeout" => {
+                options.timeout = Some(once(options.timeout, inline_or_next(inline, &mut args)?)?)
+            }
+            "--ref" => {
+                options.reference =
+                    Some(once(options.reference, inline_or_next(inline, &mut args)?)?)
+            }
+            "--model" => {
+                options.model = Some(once(options.model, inline_or_next(inline, &mut args)?)?)
+            }
+            "--effort" => {
                 let value = inline_or_next(inline, &mut args)?;
-                let seconds = value
-                    .parse::<u64>()
-                    .map_err(|_| Error::InvalidWaitTimeout)?;
-                if !value.bytes().all(|byte| byte.is_ascii_digit())
-                    || !(1..=3600).contains(&seconds)
-                {
-                    return Err(Error::InvalidWaitTimeout);
+                if !matches!(
+                    value.as_str(),
+                    "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent"
+                ) {
+                    return Err(Error::InvalidAgentEffort);
                 }
-                options.timeout = Some(once(options.timeout, seconds)?);
+                options.effort = Some(once(options.effort, value)?);
+            }
+            "--via" => {
+                options.via = Some(once(
+                    options.via,
+                    repository(&inline_or_next(inline, &mut args)?)?,
+                )?)
             }
             "--dry-run" => set_flag(&mut options.dry_run, inline)?,
             "--open-pr" => set_flag(&mut options.open_pr, inline)?,
@@ -286,7 +312,18 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
     if options.output.is_some() && command != Some("fetch") {
         return Err(Error::InvalidOption);
     }
-    if options.timeout.is_some() && command != Some("wait") {
+    if command == Some("agent") && options.snapshot.is_some() {
+        return Err(Error::Unavailable);
+    }
+    if command == Some("agent") && options.provider == Some(Provider::Codex) && !options.stdio {
+        return parse_codex(options, tail);
+    }
+    if options.reference.is_some()
+        || options.model.is_some()
+        || options.effort.is_some()
+        || options.via.is_some()
+        || (options.timeout.is_some() && command != Some("wait"))
+    {
         return Err(Error::InvalidOption);
     }
     if options.ack_run_scope && command != Some("cancel") {
@@ -336,22 +373,28 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
                 }),
                 "logs" => Ok(Invocation::Logs { request_id }),
                 "fetch" => {
-                    let output = options.output.ok_or(Error::OptionValueRequired)?;
+                    let output = options.output;
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                     {
                         Ok(Invocation::Fetch { request_id, output })
                     }
                     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                     {
-                        let _ = output;
+                        output.ok_or(Error::OptionValueRequired)?;
                         Err(Error::Unavailable)
                     }
                 }
-                "wait" => Ok(Invocation::Wait {
-                    request_id,
-                    #[cfg(unix)]
-                    timeout: std::time::Duration::from_secs(options.timeout.unwrap_or(300)),
-                }),
+                "wait" => {
+                    let seconds = timeout(options.timeout.as_deref().unwrap_or("300"), 1..=3600)
+                        .ok_or(Error::InvalidWaitTimeout)?;
+                    #[cfg(not(unix))]
+                    let _ = seconds;
+                    Ok(Invocation::Wait {
+                        request_id,
+                        #[cfg(unix)]
+                        timeout: std::time::Duration::from_secs(seconds),
+                    })
+                }
                 _ => Ok(Invocation::Status {
                     request_id,
                     mode: if options.refresh {
@@ -389,7 +432,6 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
             snapshot: options.snapshot,
             public_outputs: parse_public_outputs(options.public_outputs)?,
         },
-        Some("agent") if options.snapshot.is_some() => return Err(Error::Unavailable),
         Some("agent") if tail.is_none() => Operation::Agent {
             provider: options.provider.ok_or(Error::ProviderRequired)?,
             target: Target {
@@ -434,6 +476,107 @@ fn parse_agent_tool(options: Options, tail: Option<Vec<OsString>>) -> Result<Inv
     {
         let _ = (id, repo, sha, argv);
         Err(Error::JournalUnsupported)
+    }
+}
+
+fn timeout(value: &str, range: std::ops::RangeInclusive<u64>) -> Option<u64> {
+    value
+        .parse()
+        .ok()
+        .filter(|n| range.contains(n) && value.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn parse_codex(options: Options, tail: Option<Vec<OsString>>) -> Result<Invocation, Error> {
+    if options.dry_run
+        || options.github_app
+        || options.disposable
+        || options.dispatch_id.is_some()
+        || options.open_pr
+        || options.approve.is_some()
+        || options.setup_status
+        || options.ack_run_scope
+        || (options.sha.is_some() && options.reference.is_some())
+    {
+        return Err(Error::InvalidOption);
+    }
+    let repo = options.repo.ok_or(Error::SourceDecisionRequired)?;
+    if !options.public {
+        if options.offline {
+            return Ok(Invocation::Inspect(Request {
+                mode: ReadMode::Offline,
+                operation: Operation::Agent {
+                    provider: Provider::Codex,
+                    target: Target {
+                        repo,
+                        sha: options.sha,
+                    },
+                    publication: Publication::Protected,
+                },
+            }));
+        }
+        return Err(Error::AgentPublicRequired);
+    }
+    let minutes = timeout(options.timeout.as_deref().unwrap_or("60"), 5..=300)
+        .ok_or(Error::InvalidAgentTimeout)?;
+    let valid = |text: &str, limit, extra: &str| {
+        text.len() <= limit
+            && text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || extra.contains(c))
+    };
+    let reference = options
+        .sha
+        .map(|sha| sha.as_str().to_owned())
+        .or(options.reference)
+        .unwrap_or_default();
+    let model = options.model.unwrap_or_default();
+    if !valid(&reference, 200, "._/@-") || !valid(&model, 80, "._:-") {
+        return Err(Error::InvalidOption);
+    }
+    let prompt = match (options.prompt_stdin, tail) {
+        (true, None) => None,
+        (false, Some(words)) => {
+            let text = words
+                .into_iter()
+                .map(OsString::into_string)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| Error::AgentPromptRequired)?
+                .join(" ");
+            if text.trim().is_empty() {
+                return Err(Error::AgentPromptRequired);
+            }
+            Some(text)
+        }
+        _ => return Err(Error::AgentPromptRequired),
+    };
+    if options.offline {
+        return Err(Error::AgentOffline);
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let via = match options.via {
+            Some(repo) => repo,
+            None => match std::env::var("GH_OFFLOAD_AGENT_REPO") {
+                Ok(value) => repository(&value)?,
+                Err(std::env::VarError::NotPresent) => repository("TogetherWeOwn/gh-offload")?,
+                Err(_) => return Err(Error::InvalidOption),
+            },
+        };
+        Ok(Invocation::Codex(crate::actions::codex::Request {
+            repo,
+            reference,
+            model,
+            effort: options.effort.unwrap_or_default(),
+            via,
+            minutes,
+            prompt,
+            detach: options.detach,
+        }))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (repo, minutes, prompt);
+        Err(Error::Unavailable)
     }
 }
 

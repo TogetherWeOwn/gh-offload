@@ -32,7 +32,9 @@ pub(crate) struct Timeline {
     pub(crate) run: Progress,
     pub(crate) jobs: Vec<Job>,
     #[serde(skip)]
-    workflow_sha: CommitSha,
+    pub(super) workflow_sha: CommitSha,
+    #[serde(skip)]
+    pub(crate) jobs_loaded: bool,
     #[serde(skip)]
     expects_public_outputs: bool,
 }
@@ -147,6 +149,26 @@ impl PublicOutputCollection {
 }
 
 impl Timeline {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn workflow(state: State, sha: &str) -> Result<Self, ReadIssue> {
+        let workflow_sha = CommitSha::parse(sha).ok_or(ReadIssue::InvalidResponse)?;
+        state.validate()?;
+        if state.status.is_none() {
+            return Err(ReadIssue::InvalidResponse);
+        }
+        Ok(Self {
+            run: Progress {
+                state,
+                started_at: None,
+                completed_at: None,
+            },
+            jobs: Vec::new(),
+            jobs_loaded: false,
+            workflow_sha,
+            expects_public_outputs: false,
+        })
+    }
+
     fn public_job(&self) -> Option<&Job> {
         match self.jobs.as_slice() {
             [job] if job.public_check => Some(job),
@@ -489,6 +511,7 @@ fn read_timeline(
             completed_at: None,
         },
         jobs,
+        jobs_loaded: true,
         workflow_sha,
         expects_public_outputs: record.expects_public_outputs(),
     })
