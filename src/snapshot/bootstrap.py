@@ -7,7 +7,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
 def require(ok):
     if not ok:
@@ -44,9 +44,9 @@ def run(argv, cwd, timeout, output):
                           stdout=output, stderr=subprocess.DEVNULL) as child:
         try:
             require(child.wait(timeout) == 0)
-        except subprocess.TimeoutExpired:
-            os.killpg(child.pid, 9)
-            raise
+        finally:
+            with suppress(ProcessLookupError):
+                os.killpg(child.pid, signal.SIGKILL)
 
 def check(argv):
     with tempfile.TemporaryFile() as output:

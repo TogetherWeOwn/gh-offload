@@ -221,3 +221,19 @@ fn task_signal_matches_a_direct_invocation() {
     let wrapped = run(local.path(), &prepare(local.path(), ""), &task);
     assert_eq!(wrapped.status.signal(), direct.status.signal());
 }
+
+#[test]
+fn setup_leaves_no_background_writer() {
+    let dir = checkout();
+    let argv = prepare(
+        dir.path(),
+        r#"
+[[setup]]
+argv = ["sh","-c","(sleep 0.3 && echo late > late-marker) & exit 0"]
+timeout_seconds = 3
+"#,
+    );
+    let status = run(dir.path(), &argv, &["sleep", "0.5"]);
+    assert_eq!(status.status.code(), Some(0));
+    assert!(!dir.path().join("late-marker").exists());
+}
