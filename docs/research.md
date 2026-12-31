@@ -12,6 +12,8 @@ Three requests sound like "get me a GitHub machine."
 
 The first release needs all three. A job has a result, a machine has a lifetime, and a recipe can be reused by either. Giving each its own identifier lets a caller ask what happened after a disconnect.
 
+GitHub also offers [Copilot cloud sandboxes](https://docs.github.com/en/copilot/concepts/security-governance-and-network-settings/about-cloud-sandboxes). GitHub creates and manages them for Copilot sessions. That model does not give a caller the independent machine lifecycle needed to run their choice of command or coding agent.
+
 ## What to borrow from Boat
 
 The [CLI reference](https://docs.boat.dev/cli-reference) and local help for Boat 1.0.210 establish two useful defaults. A one-shot command owns the lifetime of its sandbox and returns the command's exit status. Explicit machine commands let a caller decide when to stop. A script can parse events without scraping progress text.
