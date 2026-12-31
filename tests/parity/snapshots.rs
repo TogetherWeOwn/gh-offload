@@ -33,7 +33,7 @@ cache_inputs = ["lock"]
     .unwrap();
     let recipe = recipe::resolve(&path).unwrap();
     let digest = Digest::of(&serde_json::to_vec(&recipe).unwrap());
-    bootstrap(&recipe, &digest).unwrap()
+    bootstrap(&recipe, &digest).unwrap().argv
 }
 
 fn run(root: &Path, argv: &[String], task: &[&str]) -> Output {
@@ -294,7 +294,7 @@ fn container_runner_with_fake_docker() {
     .unwrap();
     let recipe = recipe::resolve(&path).unwrap();
     let bytes = serde_json::to_vec(&recipe).unwrap();
-    let argv = bootstrap(&recipe, &Digest::of(&bytes)).unwrap();
+    let argv = bootstrap(&recipe, &Digest::of(&bytes)).unwrap().argv;
     assert_eq!(&argv[..3], ["python3", "-I", "-c"]);
     let result = Command::new("python3")
         .args(["-I", "tests/parity/test_container.py", "--bootstrap"])

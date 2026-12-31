@@ -31,6 +31,7 @@ pub(crate) struct Command {
     pub(crate) sha: CommitSha,
     argv: Vec<String>,
     snapshot_digest: Option<snapshot::Digest>,
+    container: bool,
     public_outputs: Option<PublicOutputs>,
     github_app: bool,
 }
@@ -83,6 +84,7 @@ impl Command {
             sha,
             argv,
             snapshot_digest: None,
+            container: false,
             public_outputs,
             github_app,
         })
@@ -96,7 +98,10 @@ impl Command {
         if !workflow::valid_argv(&self.argv) {
             return Err(Error::InvalidPublicCommand);
         }
-        let mut argv = snapshot::live::resolve(&self.repo, selector, &approval)?;
+        let snapshot::live::Bootstrap {
+            mut argv,
+            container,
+        } = snapshot::live::resolve(&self.repo, selector, &approval)?;
         argv.append(&mut self.argv);
         // Reject oversized arguments locally. encode_request checks the full envelope
         // once the reviewed workflow ref and GitHub identities are known.
@@ -109,6 +114,7 @@ impl Command {
             return Err(Error::InvalidPublicCommand);
         }
         self.argv = argv;
+        self.container = container;
         self.snapshot_digest = Some(approval);
         Ok(())
     }
@@ -192,6 +198,7 @@ pub(super) fn dispatch_with_budget(
             &target.head,
             &command.sha,
             command.public_outputs.is_some(),
+            command.container,
         )?;
         Ok((target, policy))
     });
@@ -383,6 +390,7 @@ pub(super) fn reviewed_policy(
     workflow_commit: &CommitSha,
     source: &CommitSha,
     needs_outputs: bool,
+    needs_container: bool,
 ) -> Result<WorkflowPolicy, ReadIssue> {
     let blob = match client.workflow_file(project, workflow_commit)? {
         WorkflowFile::Blob(blob) => blob,
@@ -403,12 +411,12 @@ pub(super) fn reviewed_policy(
     };
     if workflow_commit == source {
         let policy = render(None)?;
-        if policy.matches_installed(&contents, needs_outputs) {
+        if policy.matches_installed(&contents, needs_outputs, needs_container) {
             return Ok(policy);
         }
     }
     let policy = render(Some(source.as_str()))?;
-    if !policy.matches_installed(&contents, needs_outputs) {
+    if !policy.matches_installed(&contents, needs_outputs, needs_container) {
         return Err(ReadIssue::WorkflowDrift);
     }
     Ok(policy)

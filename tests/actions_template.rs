@@ -382,6 +382,32 @@ sys.exit(int(sys.argv[1]))
     }
 
     #[test]
+    fn cancellation_allows_the_launcher_to_finish_bounded_cleanup() {
+        let runner = Runner::new();
+        let marker = runner.root.path().join("removed");
+        let event = runner.dispatch(&[
+            "python3".into(),
+            "-c".into(),
+            r#"import os, pathlib, signal, sys, time
+def cleanup(sig, frame):
+    time.sleep(2.4)
+    pathlib.Path(sys.argv[1]).touch()
+    sys.exit(143)
+signal.signal(signal.SIGTERM, cleanup)
+os.kill(os.getppid(), signal.SIGTERM)
+time.sleep(10)
+"#
+            .into(),
+            marker.to_str().unwrap().into(),
+        ]);
+        let run = runner.run(&event, &[], &runner.workflow, &runner.source);
+        assert_eq!(run.output.status.code(), Some(143), "{:?}", run.output);
+        assert!(marker.exists());
+        assert!(run.receipt.is_none());
+        assert!(run.archive.is_none());
+    }
+
+    #[test]
     fn public_job_stops_background_work_before_collection() {
         let runner = Runner::new();
         let marker = runner.root.path().join("late-output");

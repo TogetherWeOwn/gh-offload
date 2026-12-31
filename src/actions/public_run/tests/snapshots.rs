@@ -218,6 +218,20 @@ fn check_snapshot_wire(header: &str, digest_index: usize) {
         None,
     )
     .unwrap();
+    assert_eq!(command.container, digest_index == 5);
+    let installed = policy.render();
+    let older = installed
+        .replace(
+            "Allow five seconds for Docker removal plus launcher overhead.",
+            "Let a snapshot bootstrap stop its active setup or check group.",
+        )
+        .replace("child.wait(timeout=6)", "child.wait(timeout=2)");
+    assert!(policy.matches_installed(installed.as_bytes(), true, command.container));
+    assert_eq!(
+        policy.matches_installed(older.as_bytes(), true, command.container),
+        !command.container
+    );
+    assert!(!policy.matches_installed(format!("{older}# drift\n").as_bytes(), true, false));
     let id = ID.parse().unwrap();
     let (claim, wire) = prepare_claim(id, &command, &target, &policy, None)
         .unwrap_or_else(|_| panic!("snapshot must fit the workflow"));

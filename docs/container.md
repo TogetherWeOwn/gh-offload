@@ -4,6 +4,8 @@ Use an existing version 1 snapshot with `runtime = "container"`, `platform = "li
 
 ## Review and select a revision
 
+Use the reviewed public workflow with a six-second cancellation grace period. It gives the launcher time to finish a Docker removal that takes up to five seconds. The previous two-second workflow still accepts ordinary checks and native snapshots. Review the [current template](../templates/actions/gh-offload.yml) with the repository's existing policy before upgrading.
+
 Replace the repository, alias and full commit SHA with your own values. Both commands below work offline and leave the image and setup untouched.
 
 ```sh

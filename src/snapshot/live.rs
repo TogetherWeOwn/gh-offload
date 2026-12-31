@@ -2,11 +2,16 @@ use crate::request::Repository;
 
 use super::{Digest, Error, Resolved, Scope, Selector, Store};
 
+pub(crate) struct Bootstrap {
+    pub(crate) argv: Vec<String>,
+    pub(crate) container: bool,
+}
+
 pub(crate) fn resolve(
     repo: &Repository,
     selector: Selector,
     approval: &Digest,
-) -> Result<Vec<String>, Error> {
+) -> Result<Bootstrap, Error> {
     let (selection, recipe) = Store::locate()?.resolve(selector, Scope::repository(repo))?;
     if &selection.digest != approval {
         return Err(Error::SnapshotApprovalRequired);
@@ -14,7 +19,7 @@ pub(crate) fn resolve(
     bootstrap(&recipe, approval)
 }
 
-fn bootstrap(recipe: &Resolved, digest: &Digest) -> Result<Vec<String>, Error> {
+fn bootstrap(recipe: &Resolved, digest: &Digest) -> Result<Bootstrap, Error> {
     let runtime = recipe.validate_live()?;
     // Send exactly the canonical bytes reviewed locally. No alias, local paths
     // to the store, file bodies or caller environment cross this boundary.
@@ -23,7 +28,8 @@ fn bootstrap(recipe: &Resolved, digest: &Digest) -> Result<Vec<String>, Error> {
         return Err(Error::SnapshotStoreCorrupt);
     }
     let mut argv = vec!["python3".into(), "-I".into(), "-c".into()];
-    if runtime == super::recipe::Runtime::Container {
+    let container = runtime == super::recipe::Runtime::Container;
+    if container {
         // Keep each script in its own bounded workflow argument.
         argv.push(include_str!("container.py").replace("\r\n", "\n"));
     }
@@ -32,7 +38,7 @@ fn bootstrap(recipe: &Resolved, digest: &Digest) -> Result<Vec<String>, Error> {
         digest.to_string(),
         json,
     ]);
-    Ok(argv)
+    Ok(Bootstrap { argv, container })
 }
 
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
