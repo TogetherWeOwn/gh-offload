@@ -10,6 +10,9 @@ use super::{
 };
 use crate::result::deserialize_object;
 
+mod checkpoint;
+pub(crate) use checkpoint::checkpoint;
+
 const RECEIPT: &str = "receipt.json";
 const PATCH: &str = "changes.patch";
 
@@ -89,24 +92,34 @@ pub(crate) fn recover(
 ) -> Result<Recovery, Failure> {
     let receipt = load(RECEIPT, MANIFEST_LIMIT as usize).ok_or(OutputDownloadFailed)?;
     let (files, result) = receipt_files(&receipt, id, sha, exit_code, selected)?;
+    publish(output, &receipt, &files, &mut load)?;
+    Ok(result)
+}
+
+fn publish(
+    output: &Path,
+    receipt: &[u8],
+    files: &[FileSpec],
+    load: &mut impl FnMut(&str, usize) -> Option<Vec<u8>>,
+) -> Result<(), Failure> {
     let destination = destination::Destination::open(output)?;
     let budget = || Ok(Duration::MAX);
     if destination.exists()? {
-        destination.verify(&files, &budget)?;
-        return Ok(result);
+        destination.verify(files, &budget)?;
+        return Ok(());
     }
 
     let stage = destination.stage()?;
-    destination::stage_file(stage.files(), &files[0], receipt.as_slice(), &budget)?;
+    destination::stage_file(stage.files(), &files[0], receipt, &budget)?;
     for file in &files[1..] {
         let bytes = load(&file.entry, file.size_bytes as usize).ok_or(OutputDownloadFailed)?;
         destination::stage_file(stage.files(), file, bytes.as_slice(), &budget)?;
     }
-    stage.verify_layout(&files, &budget)?;
+    stage.verify_layout(files, &budget)?;
     if !destination.publish(&stage)? {
-        destination.verify(&files, &budget)?;
+        destination.verify(files, &budget)?;
     }
-    Ok(result)
+    Ok(())
 }
 
 fn receipt_files(
@@ -140,6 +153,15 @@ fn receipt_files(
     if exit_code != if partial && code == 0 { 74 } else { code } {
         return Err(InvalidOutputArtifact);
     }
+    let files = validate_files(bytes, receipt.files, selected)?;
+    Ok((files, Recovery { process, partial }))
+}
+
+fn validate_files(
+    bytes: &[u8],
+    entries: Vec<Object<Output>>,
+    selected: &[String],
+) -> Result<Vec<FileSpec>, Failure> {
     let mut files = vec![FileSpec {
         path: RECEIPT.to_owned(),
         entry: RECEIPT.to_owned(),
@@ -147,7 +169,7 @@ fn receipt_files(
         sha256: artifacts::sha256_hex(&Sha256::digest(bytes)),
     }];
     let mut remaining = FILE_LIMIT;
-    for Object(file) in receipt.files {
+    for Object(file) in entries {
         let valid_name = if file.name == PATCH {
             file.path == PATCH
         } else {
@@ -178,7 +200,7 @@ fn receipt_files(
     if !files.iter().any(|file| file.entry == PATCH) {
         return Err(InvalidOutputArtifact);
     }
-    Ok((files, Recovery { process, partial }))
+    Ok(files)
 }
 
 fn lower_hex(text: &str, length: usize) -> bool {

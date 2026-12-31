@@ -457,6 +457,61 @@ os.write(2, b'x' * 100000)
         self.assertEqual(self.calls.count("claim"), 1)
         self.assertEqual(self.completed, {"state": "succeeded", "exit_code": 0})
 
+    def test_checkpoints_reuse_unchanged_files_and_publish_the_manifest_last(self):
+        self.task.update(
+            argv=["python3", "-c", """
+from pathlib import Path
+import time
+Path("tracked").write_text("milestone")
+print("updated", flush=True)
+time.sleep(0.5)
+"""],
+            outputs=["tracked", "nested/in"],
+            files=[{"path": "nested/in", "data": encoded(b"input")}],
+        )
+        self.launch(success=True, responses={"delay_on": "events/1"})
+        names = [name for name in self.outputs if name.startswith("save-")]
+        self.assertEqual(len(names), 2)
+        for generation, name in enumerate(names, 1):
+            raw = self.outputs[name]
+            self.assertEqual(name, f"save-{generation:02}-" + hashlib.sha256(raw).hexdigest())
+            manifest = json.loads(raw)
+            self.assertEqual(manifest["generation"], generation)
+            self.assertEqual(manifest["request_id"], ID)
+            self.assertEqual(manifest["sha"], self.sha)
+            for item in manifest["files"]:
+                key = "blob-" + item["sha256"]
+                self.assertEqual(self.calls.count("outputs/" + key), 1)
+                self.assertLess(self.calls.index("outputs/" + key), self.calls.index("outputs/" + name))
+                data = self.outputs[key]
+                self.assertEqual(hashlib.sha256(data).hexdigest(), item["sha256"])
+                if item["name"] == "file-1":
+                    self.assertEqual(data, b"base\n" if generation == 1 else b"milestone")
+
+    def test_restore_binary_patch_on_clean_checkout_before_task(self):
+        self.task["argv"] = ["python3", "-c", "open('tracked', 'wb').write(bytes([0, 255]))"]
+        self.launch(success=True)
+        patch = self.outputs["changes.patch"]
+        self.task.update(restore_patch=encoded(patch),
+                         argv=["python3", "-c", "assert open('tracked','rb').read()==bytes([0,255])"])
+        self.launch(success=True)
+        self.assertEqual(self.outputs["changes.patch"], patch)
+        self.assertEqual((self.repo / "tracked").read_bytes(), b"base\n")
+        for value in (encoded(b"invalid"), "=", 1):
+            self.task["restore_patch"] = value
+            self.launch()
+            self.assertEqual(self.completed["exit_code"], 78)
+            self.assertEqual(self.calls, ["claim", "complete"])
+
+    def test_baseline_failure_prevents_execution(self):
+        marker = self.root / "started"
+        self.task["argv"] = ["touch", str(marker)]
+        key = "outputs/blob-" + hashlib.sha256(b"").hexdigest()
+        self.launch(responses={key: [[503, {}]]})
+        self.assertFalse(marker.exists())
+        self.assertIsNone(self.completed)
+        self.assertFalse(any(name.startswith("save-") for name in self.outputs))
+
     def test_owner_binding_timeout_never_executes(self):
         self.launch(
             responses={"delay_on": "claim", "claim": [[409, {"error": "binding_conflict"}]]}
@@ -478,7 +533,7 @@ open('large', 'wb').truncate(64 * 1024 * 1024)
         )
         self.launch()
         self.assertEqual(self.completed, {"state": "failed", "exit_code": 74})
-        self.assertEqual(set(self.outputs), {"changes.patch", "receipt.json"})
+        self.assertEqual({k for k in self.outputs if not k.startswith(("blob-", "save-"))}, {"changes.patch", "receipt.json"})
         self.assertIn(b"+a private edit", self.outputs["changes.patch"])
 
     def test_exact_checkout_and_task_must_agree(self):
@@ -527,7 +582,10 @@ signal.pause()
         for status in (0, 410, 503, 200):
             with self.subTest(status=status):
                 self.launch(responses={"events/1": [[status, {"error": MARKER}]]})
-                self.assertEqual(self.calls, ["claim", "events/1"])
+                self.assertEqual(self.calls[0], "claim")
+                self.assertTrue(self.calls[1].startswith("outputs/blob-"))
+                self.assertTrue(self.calls[2].startswith("outputs/save-01-"))
+                self.assertEqual(self.calls[3:], ["events/1"])
                 self.assertIsNone(self.completed)
                 with self.assertRaises(ProcessLookupError):
                     os.kill(int(pid.read_text()), 0)
@@ -616,7 +674,7 @@ open('big','wb').truncate(64 * 1024 * 1024 + 1)
         )
         self.launch()
         self.assertEqual(self.completed, {"state": "failed", "exit_code": 74})
-        self.assertEqual(set(self.outputs), {"changes.patch", "receipt.json"})
+        self.assertEqual({k for k in self.outputs if not k.startswith(("blob-", "save-"))}, {"changes.patch", "receipt.json"})
 
 
 if __name__ == "__main__":

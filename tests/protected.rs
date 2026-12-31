@@ -64,3 +64,26 @@ fn preview_reads_the_selected_bytes_and_never_uses_credentials() {
     let denied = invoke(root, &["preview"], &body, 2);
     assert_eq!(denied["error"]["code"], "invalid_local_input");
 }
+
+#[test]
+fn restoration_checks_the_base_and_patch_before_approval() {
+    use sha2::{Digest, Sha256};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("previous")).unwrap();
+    let patch = b"synthetic changes";
+    let name = "changes.patch";
+    std::fs::write(root.join("previous/changes.patch"), patch).unwrap();
+    let manifest = json!({"version":1,"sha":"a".repeat(40),
+        "files":[{"name":name,"path":name,"size":patch.len(),"sha256":Sha256::digest(patch).iter().map(|b|format!("{b:02x}")).collect::<String>()}]});
+    std::fs::write(root.join("previous/receipt.json"), manifest.to_string()).unwrap();
+    let mut task = json!({"version":1,"repo":"Example/Private","sha":"a".repeat(40),
+        "argv":["true"],"timeout_seconds":10,"restore_from":"previous"});
+    let ok = invoke(root, &["preview"], &task, 0);
+    assert_eq!(ok["plan"]["restore_tracked_changes"], true);
+    task["sha"] = json!("b".repeat(40));
+    invoke(root, &["preview"], &task, 2);
+    task["sha"] = json!("a".repeat(40));
+    std::fs::write(root.join("previous/changes.patch"), b"synthetic change!").unwrap();
+    invoke(root, &["preview"], &task, 2);
+}

@@ -21,6 +21,7 @@ Usage
   gh-offload private status REQUEST_ID
   gh-offload private bind REQUEST_ID
   gh-offload private events REQUEST_ID [--after SEQUENCE]
+  gh-offload private checkpoint REQUEST_ID --output DIRECTORY
   gh-offload private recover REQUEST_ID --output DIRECTORY
   gh-offload doctor [--repo OWNER/PROJECT [--sha FULL_COMMIT]]
   gh-offload init --repo OWNER/PROJECT [--dry-run | --open-pr [--approve APPROVAL] | --setup-status]

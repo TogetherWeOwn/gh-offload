@@ -162,7 +162,7 @@ def validate_path(path, existing):
 def validate_task(task, sha):
     require(
         isinstance(task, dict)
-        and task.keys() == {"version", "repo", "sha", "argv", "files", "outputs", "timeout_seconds"}
+        and task.keys() - {"restore_patch"} == {"version", "repo", "sha", "argv", "files", "outputs", "timeout_seconds"}
         and type(task["version"]) is int
         and task["version"] == 1
         and task["repo"] == os.environ["GITHUB_REPOSITORY"]
@@ -249,6 +249,21 @@ def checkout(work, env, sha):
     subprocess.check_call(
         git + ["checkout", "--detach", sha], cwd=work, stdout=subprocess.DEVNULL, **options
     )
+
+
+def restore(task, work, env, sha):
+    encoded = task["restore_patch"]
+    require(isinstance(encoded, str))
+    patch = base64.b64decode(encoded, validate=True)
+    require(base64.b64encode(patch).decode() == encoded)
+    if not patch:
+        return
+    subprocess.run(
+        ["git", "-c", "core.hooksPath=/dev/null", "apply", "--binary", "--index", "-"],
+        input=patch, cwd=work, env=env, check=True, timeout=60,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    require(changes(work, env, sha) == patch)
 
 
 def run_task(job, task, work, env, saves):
@@ -509,6 +524,8 @@ def main():
             sha = os.environ["GITHUB_SHA"]
             overlays = validate_task(task, sha)
             checkout(work, env, sha)
+            if "restore_patch" in task:
+                restore(task, work, env, sha)
             root = os.open(work, DIRECTORY)
             opened.callback(os.close, root)
             for path, data in overlays.items():

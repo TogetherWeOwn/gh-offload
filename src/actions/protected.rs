@@ -30,6 +30,7 @@ pub(crate) enum Command {
     Bind(Id),
     Events(Id, u64),
     Recover(Id, PathBuf),
+    Checkpoint(Id, PathBuf),
 }
 
 fn identifier(value: &str) -> Option<Id> {
@@ -59,6 +60,9 @@ pub(crate) fn parse(args: &[OsString]) -> std::result::Result<Command, Error> {
         ["events", key] => Command::Events(id(key)?, 0),
         ["events", key, "--after", after] => {
             Command::Events(id(key)?, after.parse().map_err(|_| invalid)?)
+        }
+        ["checkpoint", key, "--output", dir] if !dir.is_empty() => {
+            Command::Checkpoint(id(key)?, PathBuf::from(dir))
         }
         ["recover", key, "--output", dir] if !dir.is_empty() => {
             Command::Recover(id(key)?, PathBuf::from(dir))
@@ -122,6 +126,7 @@ fn perform(
         record["plan"] = json!({
             "repo": task.repo, "sha": task.sha, "storage": origin,
             "files": task.files.len(), "outputs": task.outputs.len(),
+            "restore_tracked_changes": task.restore_patch.is_some(),
             "timeout_seconds": task.timeout_seconds, "billing": "unknown",
             "approval": format!("{id}.{}", task.approval(id, &origin)?)
         });
@@ -133,6 +138,7 @@ fn perform(
         | Command::Status(id)
         | Command::Bind(id)
         | Command::Events(id, _)
+        | Command::Checkpoint(id, _)
         | Command::Recover(id, _) => *id,
     };
     record["request_id"] = json!(format!("req_{id}"));
@@ -168,6 +174,29 @@ fn perform(
         Command::Events(_, after) => {
             record["page"] = remote.get(&format!("{}/events?after={after}", saved.worker))?;
             Ok("events_read")
+        }
+        Command::Checkpoint(_, output) => {
+            let names: Vec<String> =
+                serde_json::from_value(status["outputs"].clone()).map_err(|_| BAD_BINDING)?;
+            let point = super::fetch::protected::checkpoint(
+                &saved.worker,
+                &saved.identity.workflow_sha,
+                &saved.selected,
+                &output,
+                &names,
+                |name, limit| {
+                    remote
+                        .file(&format!("{}/outputs/{name}", saved.worker), limit)
+                        .ok()
+                },
+            )
+            .map_err(|_| "no_verified_checkpoint")?;
+            record["checkpoint"] = json!(point);
+            record["outputs"] = json!([output]);
+            record["next_action"] = json!(
+                "Inspect the checkpoint. Later edits may be missing. Use private recover for the final command result."
+            );
+            Ok("checkpoint_saved")
         }
         Command::Recover(_, output) => {
             let code = status["exit_code"]
