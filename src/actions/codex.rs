@@ -147,17 +147,10 @@ fn prepare(
             .as_ref()
             .map(|s| Timing::new(s, Duration::from_secs(300)));
         loop {
-            // Charge the project, enrollment and workflow reads plus one POST.
-            // Re-evaluate the remaining cost after each fresh response.
-            let cost = std::cell::Cell::new(4_u64);
+            http.monitor.begin_preflight();
             let checked = Client::read_with_budget(
                 http,
-                || {
-                    let budget = timing.as_ref().map(Timing::remaining).transpose()?;
-                    http.monitor.check(cost.get())?;
-                    cost.set(cost.get().saturating_sub(1));
-                    Ok(budget)
-                },
+                || timing.as_ref().map(Timing::remaining).transpose(),
                 |mut client| {
                     let project = client.project(&request.repo)?;
                     if project.metadata.visibility != Visibility::Public {
@@ -416,6 +409,11 @@ impl Saved {
                 .before_run_read(self.claim.via_id, binding, timing)
                 .and_then(|_| self.read(http, binding, timing));
             let observed = match observed {
+                // A sibling may have used the last unreserved request since
+                // before_run_read. Re-enter the interruptible notification wait.
+                Err(ReadIssue::RateLimited) if waiting && http.monitor.periodic_reserved() => {
+                    continue;
+                }
                 Err(ReadIssue::RateLimited) if waiting => {
                     match http.resume_after_limit(timing, false) {
                         Ok(true) => continue,

@@ -134,7 +134,7 @@ impl Monitor {
         loop {
             // Use the same refreshed observation for the reserve and cooldown.
             let allowed = self.check(1);
-            if !self.periodic.get() || !self.quota().is_some_and(|q| q.preserve_dispatches(now())) {
+            if !self.periodic_reserved() {
                 return allowed;
             }
             self.wait_for_hint(repo, run, timing)?;

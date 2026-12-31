@@ -505,6 +505,93 @@ fn ordinary_polls_respect_local_and_shared_reserves_without_a_matching_feed() {
 }
 
 #[test]
+fn final_get_rechecks_a_sibling_update_with_the_full_operation_cost() {
+    use std::num::NonZeroU64;
+    for (periodic, left, allowed) in [
+        (true, 0, false),
+        (true, 1, false),
+        (true, 64, false),
+        (true, 65, true),
+        (false, 1, false),
+        (false, 3, false),
+        (false, 4, true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let monitor = Monitor {
+            active: true,
+            shared: Some(fixture(dir.path())),
+            ..Monitor::default()
+        };
+        let sibling = fixture(dir.path());
+        let publish = |remaining| {
+            sibling
+                .record(Quota {
+                    remaining: Some(remaining),
+                    reset_at: Some(now() + 600),
+                    ..Default::default()
+                })
+                .unwrap();
+        };
+        let repo = NonZeroU64::new(22).unwrap();
+        let run = NonZeroU64::new(421).unwrap();
+        let start = Instant::now();
+        let clock = Timer {
+            instant: Cell::new(start),
+            interrupt_after: Some(start + Duration::from_secs(17)),
+        };
+        let timing = Timing::new(&clock, Duration::from_secs(90));
+        if periodic {
+            publish(65);
+            monitor.wait_for_hint(repo, run, &timing).unwrap();
+            monitor.before_run_read(repo, Some(run), &timing).unwrap();
+        } else {
+            publish(100);
+            monitor.check(4).unwrap();
+            monitor.begin_preflight();
+        }
+        publish(left);
+        assert_eq!(
+            monitor.admit_get(),
+            if allowed {
+                Ok(())
+            } else {
+                Err(ReadIssue::RateLimited)
+            }
+        );
+        assert_eq!(monitor.quota().unwrap().remaining, Some(left));
+        if periodic && !allowed {
+            assert!(monitor.periodic_reserved());
+            assert_eq!(
+                monitor.before_run_read(repo, Some(run), &timing),
+                Err(ReadIssue::WaitInterrupted)
+            );
+            monitor.run_observed();
+            assert_eq!(monitor.admit_get().is_ok(), left > 0);
+        }
+    }
+}
+
+#[test]
+fn restarting_preflight_restores_the_entire_budget() {
+    let monitor = Monitor {
+        active: true,
+        ..Default::default()
+    };
+    monitor.begin_preflight();
+    for left in [4, 3, 2] {
+        monitor.quota.set(Some(Quota {
+            remaining: Some(left),
+            reset_at: Some(now() + 600),
+            ..Default::default()
+        }));
+        monitor.admit_get().unwrap();
+    }
+    monitor.begin_preflight();
+    assert_eq!(monitor.admit_get(), Err(ReadIssue::RateLimited));
+    assert_eq!(monitor.admit_get(), Err(ReadIssue::RateLimited));
+}
+
+#[test]
 fn periodic_retry_rechecks_the_reserve_but_verification_can_continue() {
     use std::num::NonZeroU64;
     let repo = NonZeroU64::new(11).unwrap();

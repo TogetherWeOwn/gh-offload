@@ -261,10 +261,6 @@ impl Http {
         media_type: &str,
         budget: Option<Duration>,
     ) -> Result<Response<ureq::Body>, ReadIssue> {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if self.monitor.quota().is_some() {
-            self.monitor.check(1)?;
-        }
         let url = format!("{API}{path}");
         let mut request = self
             .agent
@@ -281,6 +277,8 @@ impl Http {
                 .timeout_global(Some(budget.min(HTTP_TIMEOUT)))
                 .build();
         }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        self.monitor.admit_get()?;
         let response = request.call().map_err(|_| ReadIssue::TransportFailure)?;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let mut response = response;

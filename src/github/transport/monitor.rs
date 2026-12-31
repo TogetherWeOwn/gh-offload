@@ -23,6 +23,7 @@ pub(crate) struct Monitor {
     last_hint: Cell<u64>,
     follow_up: Cell<bool>,
     periodic: Cell<bool>,
+    preflight_cost: Cell<u64>,
     secondary_limits: Cell<u8>,
     storage_delay: Cell<Option<u64>>,
     shared: Option<Shared>,
@@ -153,6 +154,30 @@ impl Monitor {
         }) {
             return Err(ReadIssue::RateLimited);
         }
+        Ok(())
+    }
+
+    pub(crate) fn begin_preflight(&self) {
+        // Project, enrollment and workflow reads, plus one dispatch POST.
+        self.preflight_cost.set(4);
+    }
+
+    pub(crate) fn periodic_reserved(&self) -> bool {
+        self.periodic.get() && self.quota().is_some_and(|q| q.preserve_dispatches(now()))
+    }
+
+    // The final refresh before a GET can observe a lower sibling count.
+    // Apply the full operation cost and polling policy to that observation.
+    pub(super) fn admit_get(&self) -> Result<(), ReadIssue> {
+        if !self.active {
+            return Ok(());
+        }
+        let cost = self.preflight_cost.get();
+        self.check(cost.max(1))?;
+        if self.periodic_reserved() {
+            return Err(ReadIssue::RateLimited);
+        }
+        self.preflight_cost.set(cost.saturating_sub(1));
         Ok(())
     }
 
