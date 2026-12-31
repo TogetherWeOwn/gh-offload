@@ -13,6 +13,7 @@ import stat
 import subprocess
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import ExitStack, closing, contextmanager, suppress
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit
@@ -266,7 +267,7 @@ def restore(task, work, env, sha):
     require(changes(work, env, sha) == patch)
 
 
-def run_task(job, task, work, env, saves, final_events):
+def run_task(job, task, work, env, saves, final_events, uploads):
     try:
         child = subprocess.Popen(
             task["argv"],
@@ -282,20 +283,30 @@ def run_task(job, task, work, env, saves, final_events):
         return "start_failed", 127
 
     interrupted = 0
-    drain_until = None
+    stopping = False
 
     def stop():
         with suppress(ProcessLookupError):
             os.killpg(child.pid, signal.SIGKILL)
 
     def interrupt(number, frame):
-        nonlocal interrupted, drain_until
-        if drain_until is None:
-            drain_until = time.monotonic() + 2
+        nonlocal interrupted, stopping
+        stopping = True
         # Delivery may still be in progress after the command has exited.
         if child.poll() is None and not interrupted:
             interrupted = 124 if number == signal.SIGALRM else 128 + number
         stop()
+
+    def put(route, body):
+        # Serialize writes, but keep the caller free to freeze the command's
+        # result on a signal. At most one write can still be in flight.
+        pending = uploads.submit(job.put, route, body)
+        while not pending.done():
+            if stopping:
+                return False
+            wait([pending], timeout=0.05)
+        pending.result()
+        return True
 
     with child, selectors.DefaultSelector() as streams:
         handlers = {
@@ -313,10 +324,10 @@ def run_task(job, task, work, env, saves, final_events):
                 nonlocal seq
                 seq += 1
                 entry = (f"events/{seq}", {"stream": stream, "data": data})
-                if final_events:
+                if stopping:
                     final_events.append(entry)
                 else:
-                    job.put(*entry)
+                    put(*entry)
 
             def emit(key, block):
                 name, decoder = key.data
@@ -325,20 +336,15 @@ def run_task(job, task, work, env, saves, final_events):
                     event(name, text)
 
             while streams.get_map() or child.poll() is None:
-                if drain_until is None and child.poll() is None:
+                if not stopping and child.poll() is None:
                     try:
-                        saves.tick()
+                        saves.tick(put)
                     except (ValueError, OverflowError, OSError, http.client.HTTPException, subprocess.SubprocessError):
+                        stopping = True
                         stop()
-                        child.wait()
-                        # Take one bounded read from each pipe. Do not let a
-                        # slow failure report extend the lifetime of the task.
-                        drain_until = time.monotonic()
-                        seq += 1
-                        final_events.append((f"events/{seq}", {
-                            "stream": "system", "data": "checkpoint_failed",
-                        }))
-                if drain_until is not None and time.monotonic() >= drain_until:
+                        event("system", "checkpoint_failed")
+                if stopping:
+                    child.wait()
                     # Freeze both pipes before any more network I/O. A detached
                     # writer could otherwise refill them during every upload.
                     pending = []
@@ -360,6 +366,8 @@ def run_task(job, task, work, env, saves, final_events):
                         event("system", "output_incomplete")
                     break
                 for key, _ in streams.select(timeout=0.5):
+                    if stopping:
+                        break
                     block = os.read(key.fd, 32 * 1024)
                     emit(key, block)
                     if not block:
@@ -438,7 +446,9 @@ class Checkpoints:
             remaining -= len(data)
         return files
 
-    def tick(self):
+    def tick(self, put=None):
+        if put is None:
+            put = self.job.put
         if time.monotonic() < self.next_save:
             return
         self.generation += 1
@@ -462,7 +472,8 @@ class Checkpoints:
             digest = hashlib.sha256(data).hexdigest()
             if digest not in self.sent:
                 require(len(data) <= self.remaining)
-                self.job.put("outputs/blob-" + digest, data)
+                if put("outputs/blob-" + digest, data) is False:
+                    return
                 self.remaining -= len(data)
                 self.sent.add(digest)
             manifest["files"].append(
@@ -471,11 +482,37 @@ class Checkpoints:
         body = encode(manifest)
         require(len(body) <= 16 * 1024)
         checksum = hashlib.sha256(body).hexdigest()
-        self.job.put(f"outputs/save-{self.generation:02}-{checksum}", body)
+        put(f"outputs/save-{self.generation:02}-{checksum}", body)
 
 
-def collect(job, task, result, root, work, env, final_events):
+def freeze(task, root, work, env):
+    # Freeze all final bytes before any event or file upload. A detached
+    # writer can keep modifying the checkout after the process group stops.
+    selected = []
+    incomplete = False
+    try:
+        require(os.path.samestat(os.fstat(root), os.stat(work, follow_symlinks=False)))
+        patch = changes(work, env, task["sha"])
+    except (ValueError, OverflowError, OSError):
+        patch = None
+    if patch is not None:
+        remaining = MAX_RECOVERY - len(patch)
+        for index, path in enumerate(task["outputs"], 1):
+            try:
+                data = selected_bytes(root, path, remaining)
+            except (ValueError, OverflowError, OSError):
+                incomplete = True
+                continue
+            selected.append((f"file-{index}", path, data))
+            remaining -= len(data)
+    return patch, selected, incomplete
+
+
+def collect(job, task, result, frozen, final_events):
     kind, code = result
+    patch, selected, incomplete = frozen
+    if incomplete:
+        code = code or 74
     files = []
 
     def upload(name, path, data):
@@ -489,24 +526,6 @@ def collect(job, task, result, root, work, env, final_events):
             }
         )
 
-    # Freeze all final bytes before any event or file upload. A detached
-    # writer can keep modifying the checkout after the process group stops.
-    selected = []
-    try:
-        require(os.path.samestat(os.fstat(root), os.stat(work, follow_symlinks=False)))
-        patch = changes(work, env, task["sha"])
-    except (ValueError, OverflowError, OSError):
-        patch = None
-    if patch is not None:
-        remaining = MAX_RECOVERY - len(patch)
-        for index, path in enumerate(task["outputs"], 1):
-            try:
-                data = selected_bytes(root, path, remaining)
-            except (ValueError, OverflowError, OSError):
-                code = code or 74
-                continue
-            selected.append((f"file-{index}", path, data))
-            remaining -= len(data)
     for route, body in final_events:
         try:
             job.put(route, body)
@@ -570,8 +589,11 @@ def main():
         saves = Checkpoints(job, task, root, work, env)
         saves.tick()
         final_events = []
-        result = run_task(job, task, work, env, saves, final_events)
-        return collect(job, task, result, root, work, env, final_events)
+        with ThreadPoolExecutor(max_workers=1) as uploads:
+            result = run_task(job, task, work, env, saves, final_events, uploads)
+            frozen = freeze(task, root, work, env)
+        # Any outstanding upload has finished. Final delivery owns the job again.
+        return collect(job, task, result, frozen, final_events)
 
 
 if __name__ == "__main__":

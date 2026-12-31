@@ -53,6 +53,8 @@ class OfflineConnection:
             assert json.loads(body)["data"] == "checkpoint_failed"
             Path(responses["slow_failure"]).touch()
             time.sleep(4)
+        if route == responses.get("inflight"):
+            time.sleep(4)
         if route == responses.get("slow_ack"):
             # Confirm the direct process already exited before delaying the upload.
             result = os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOWAIT)
@@ -605,6 +607,44 @@ time.sleep(10)
         self.assertNotIn(b"post-stop", self.outputs["changes.patch"])
         self.assertEqual([event["data"] for event in self.events],
                          ["updated\n", "checkpoint_failed", "output_incomplete"])
+
+    def test_timeout_freezes_results_during_an_inflight_write(self):
+        writer = """
+import os, sys, time
+from pathlib import Path
+for _ in range(600):
+    if os.getppid() != int(sys.argv[1]):
+        time.sleep(2.4)
+        Path("tracked").write_text("post-stop")
+        print("late", flush=True)
+        break
+    time.sleep(0.01)
+"""
+        self.task.update(
+            timeout_seconds=1,
+            argv=["python3", "-c", """
+import os, subprocess, sys, time
+from pathlib import Path
+Path("tracked").write_text("state")
+subprocess.Popen(["python3", "-c", sys.argv[1], str(os.getpid())], start_new_session=True)
+print("ready", flush=True)
+time.sleep(8)
+""", writer],
+            outputs=["tracked"],
+        )
+        blob = "outputs/blob-" + hashlib.sha256(b"state").hexdigest()
+        for route, status in [(blob, 503), (blob, 200), ("events/1", 200)]:
+            with self.subTest(route=route, status=status):
+                self.launch(responses={
+                    "delay_on": "events/1", "inflight": route, route: [[status, {"stored": True}]],
+                })
+                self.assertIn(route, self.calls)
+                self.assertEqual(self.completed["exit_code"], 124)
+                self.assertEqual(self.outputs["file-1"], b"state")
+                self.assertIn(b"+state", self.outputs["changes.patch"])
+                self.assertNotIn(b"post-stop", self.outputs["changes.patch"])
+                self.assertNotIn("late", [event["data"].strip() for event in self.events])
+                self.assertEqual(self.events[-1]["data"], "output_incomplete")
 
     def test_baseline_failure_prevents_execution(self):
         marker = self.root / "started"
