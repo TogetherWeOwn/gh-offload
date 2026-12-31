@@ -27,6 +27,8 @@ Usage
   gh-offload snapshot show NAME|sha256:DIGEST [--repo OWNER/PROJECT]
   gh-offload snapshot remove NAME [--repo OWNER/PROJECT]
   gh-offload agent --provider PROVIDER --repo OWNER/PROJECT [--sha FULL_COMMIT]
+  gh-offload claude-smoke --dry-run
+  gh-offload claude-smoke --render-workflow
   gh-offload status REQUEST_ID [--offline | --refresh]  (Unix)
   gh-offload wait REQUEST_ID [--timeout SECONDS]  (Unix)
   gh-offload cancel REQUEST_ID [--ack-run-scope]  (Unix)
@@ -58,6 +60,8 @@ All other operations require a future release.";
 
 pub(crate) enum Invocation {
     Inspect(Request),
+    PreviewClaudeSmoke,
+    RenderClaudeSmoke,
     #[cfg(unix)]
     Dispatch(public_run::Request),
     Init(init::Request),
@@ -107,7 +111,8 @@ pub(crate) fn parse(mut args: Vec<OsString>) -> (Format, Result<Invocation, Erro
         return (format, Err(Error::OutputFormatConflict));
     }
     args.retain(|arg| arg != "--json" && arg != "--jsonl");
-    (format, parse_request(args, tail))
+    let invocation = parse_request(args, tail, &format);
+    (format, invocation)
 }
 
 #[derive(Default)]
@@ -133,13 +138,28 @@ struct Options {
     output: Option<PathBuf>,
 }
 
-fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Invocation, Error> {
+fn parse_request(
+    args: Vec<OsString>,
+    tail: Option<Vec<OsString>>,
+    format: &Format,
+) -> Result<Invocation, Error> {
     if args.iter().any(|arg| arg == "--help" || arg == "-h") || (args.is_empty() && tail.is_none())
     {
         return Ok(Invocation::Help);
     }
     if args.iter().any(|arg| arg == "--version" || arg == "-V") {
         return Ok(Invocation::Version);
+    }
+    if args.first().is_some_and(|arg| arg == "claude-smoke") {
+        return match (args.as_slice(), tail) {
+            ([_, option], None) if option == "--dry-run" => Ok(Invocation::PreviewClaudeSmoke),
+            ([_, option], None)
+                if option == "--render-workflow" && matches!(format, Format::Terminal) =>
+            {
+                Ok(Invocation::RenderClaudeSmoke)
+            }
+            _ => Err(Error::InvalidOption),
+        };
     }
     if let Some(index) = args.iter().position(|arg| arg != "--offline")
         && args[index] == "snapshot"

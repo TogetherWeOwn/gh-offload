@@ -1,4 +1,5 @@
 pub mod actions;
+mod agents;
 mod cli;
 mod github;
 pub mod journal;
@@ -25,6 +26,11 @@ fn run_with_progress(
 ) -> io::Result<u8> {
     let (format, invocation) = cli::parse(args.into_iter().collect());
     let record = match invocation {
+        Ok(cli::Invocation::RenderClaudeSmoke) => {
+            stdout.write_all(agents::render_claude_smoke().as_bytes())?;
+            return Ok(0);
+        }
+        Ok(cli::Invocation::PreviewClaudeSmoke) => output::Record::claude_smoke(),
         Ok(cli::Invocation::Inspect(request)) => match policy::prepare(request) {
             Ok(prepared) => output::Record::prepared(prepared),
             Err(error) => output::Record::error(error),

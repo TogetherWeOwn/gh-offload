@@ -59,6 +59,7 @@ pub(crate) enum Error {
     RequestIdUnavailable,
     MetadataUnresolved,
     AgentUnavailable,
+    ClaudeSmokeBlocked,
     InvalidRequestId,
     InvalidWaitTimeout,
     #[cfg(unix)]
@@ -149,6 +150,9 @@ impl Error {
             Self::RequestIdUnavailable => "Could not generate a request ID.",
             Self::MetadataUnresolved => "The requested GitHub metadata could not be verified.",
             Self::AgentUnavailable => "Subscription-backed agent jobs are blocked in this preview.",
+            Self::ClaudeSmokeBlocked => {
+                "The Claude Code smoke workflow is inactive. Protected environment setup and live authorization and privacy checks are required."
+            }
             Self::InvalidRequestId => {
                 "Supply one request ID with 32 hexadecimal digits. The req_ prefix is optional."
             }
@@ -206,6 +210,9 @@ impl Error {
             }
             Self::AgentUnavailable => {
                 "Run the official client locally, or use run --dry-run to preview an ordinary command."
+            }
+            Self::ClaudeSmokeBlocked => {
+                "Review the inactive template with gh-offload claude-smoke --render-workflow."
             }
             Self::MetadataUnresolved => {
                 "Check GitHub access and the exact repository and commit, then repeat the preview."
@@ -829,6 +836,10 @@ impl Record {
         let mut record = Self::new("local", Outcome::Help);
         record.message = Some(HELP);
         record
+    }
+
+    pub(crate) fn claude_smoke() -> Self {
+        Self::new("preview", Outcome::Refused).with_error(Some(Error::ClaudeSmokeBlocked), None)
     }
 
     pub(crate) fn version() -> Self {

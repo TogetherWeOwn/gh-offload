@@ -1,0 +1,77 @@
+name: Claude Code smoke
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    # Keep the job disabled pending owner approval and live privacy proof.
+    if: >-
+      ${{ false &&
+          github.event_name == 'workflow_dispatch' &&
+          github.repository == 'TogetherWeOwn/gh-offload' &&
+          github.repository_id == '1518808682' &&
+          github.event.repository.private == false &&
+          github.event.repository.fork == false &&
+          github.ref == 'refs/heads/main' &&
+          github.event.repository.default_branch == 'main' &&
+          github.workflow_ref == 'TogetherWeOwn/gh-offload/.github/workflows/claude-smoke.yml@refs/heads/main' &&
+          github.workflow_sha == github.sha &&
+          github.run_attempt == '1' }}
+    runs-on: ubuntu-latest
+    environment: claude-smoke
+    timeout-minutes: 10
+    env:
+      ANTHROPIC_API_KEY: ''
+      ANTHROPIC_AUTH_TOKEN: ''
+      CLAUDE_CODE_ENABLE_TELEMETRY: '0'
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1'
+    steps:
+      - name: Reject debug mode
+        shell: bash
+        run: |
+          [[ "${RUNNER_DEBUG:-}" != 1 &&
+             "${ACTIONS_STEP_DEBUG:-}" != true &&
+             "${ACTIONS_RUNNER_DEBUG:-}" != true ]]
+
+      - name: Check out the selected smoke source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: TogetherWeOwn/gh-offload
+          ref: bf3641a04f9edfdff59315c044093613ee960af8
+          persist-credentials: false
+
+      - name: Run Claude Code
+        id: claude
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
+        with:
+          github_token: ${{ github.token }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          show_full_output: 'false'
+          display_report: 'false'
+          prompt: |
+            Read README.md in the checkout and identify the purpose of gh-offload in one sentence.
+            Read only that file. Do not edit files or post your answer to GitHub.
+          claude_args: >-
+            --max-turns 2 --tools Read --allowedTools 'Read(./README.md)'
+            --disallowedTools 'mcp__*' --permission-mode dontAsk
+            --setting-sources user --strict-mcp-config --no-session-persistence
+
+      - name: Discard task files and report status
+        if: ${{ always() }}
+        shell: bash
+        env:
+          SMOKE_STATUS: ${{ steps.claude.outcome == 'success' && steps.claude.outputs.conclusion == 'success' && 'succeeded' || 'failed' }}
+        run: |
+          if [[ -n "${RUNNER_TEMP:-}" ]] &&
+            /usr/bin/rm -f -- "$RUNNER_TEMP/claude-execution-output.json" \
+            "$RUNNER_TEMP/claude-prompts/claude-prompt.txt" >/dev/null 2>&1 &&
+            [[ "$SMOKE_STATUS" == succeeded ]]; then
+            printf '%s\n' succeeded
+          else
+            printf '%s\n' failed
+            exit 1
+          fi
