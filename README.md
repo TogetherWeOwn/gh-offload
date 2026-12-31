@@ -24,6 +24,12 @@ On Unix, use `run --public --disposable --detach` to submit an approved public c
 
 Local Codex sessions can submit and verify one approved public check through `agent --provider codex --stdio`. [Use the agent's GitHub Actions tool with Harness Switch or T3 Code](docs/agent-actions.md).
 
+## Use the gh-offload skill
+
+The [gh-offload skill](.agents/skills/gh-offload/SKILL.md) helps agents recognize requests to run work on GitHub machines. It links to separate guides for [public checks](.agents/skills/gh-offload/references/checks.md), [local snapshots](.agents/skills/gh-offload/references/snapshots.md), and [Codex jobs](.agents/skills/gh-offload/references/codex.md).
+
+To use it across repositories, copy the entire `.agents/skills/gh-offload` directory into `~/.agents/skills/`, including `references/`. Replace any older `gh-offload-codex` skill. Install the CLI separately.
+
 ## Run Codex on a GitHub machine
 
 On Linux or macOS, set `GH_OFFLOAD_GITHUB_TOKEN` to an approved token with Actions write access to the dispatch repository. Use a public target. **The prompt, reply, and patch are public** in the dispatch repository's Actions run.
@@ -35,7 +41,7 @@ gh-offload agent --provider codex --repo OWNER/NAME --model gpt-6.2-sol --effort
 
 The CLI waits for Codex, prints the reply, and saves the patch under `gh-offload-results/REQUEST_ID/`. Add `--detach` to get the request ID immediately. [Follow the run and fetch its files](docs/cli.md#run-codex-on-a-github-machine).
 
-The [gh-offload-codex skill](.agents/skills/gh-offload-codex/SKILL.md) shows agents how to dispatch public tasks, reconnect, and review patches. It also covers the [shell helper](scripts/gh-offload-codex). To use the skill in other repositories, copy its folder into `~/.agents/skills/`. Install the CLI or helper separately.
+The [gh-offload-codex shell helper](scripts/gh-offload-codex) remains available as a fallback for Codex jobs.
 
 Codex uses the operator's ChatGPT subscriptions without any sign-in on the runner. The runner joins the operator's NetBird network as a temporary peer that can reach only Switcher's sharing port on the operator's server, and Codex's requests go through that [Switcher](https://github.com/00xmario/Switcher). Tokens and their refreshes stay on the server. Details are in [codex-agent.yml](.github/workflows/codex-agent.yml).
 
