@@ -4,7 +4,7 @@ Use this mode when Codex itself should work remotely. With `agent --provider cod
 
 ## Before dispatch
 
-- Use a trusted public repository and revision. The workflow gives Codex full access to the disposable runner.
+- Use a trusted public repository and revision. Codex can edit the checkout and use the sandbox's system tools. Git metadata is read-only. Only model requests can leave the sandbox. Run checks requiring network access, extra tools or runner caches separately in the same project.
 - Use only the target project's own Actions workflow. Verify the matching `codex-agent.yml` on its default branch, protected `codex-live` environment and `GH_OFFLOAD_CODEX_REPO_ID` repository variable. Stop if setup is missing. Do not select another host.
 - New clients default to `--repo`. Remove conflicting `GH_OFFLOAD_AGENT_REPO`, `--via` or helper `GH_OFFLOAD_REPO` values. If unsure of the client version, explicitly match `--via` or the helper variable to `--repo`. Existing jobs stay on the original workflow host. Reconnect by ID.
 - The prompt, reply, patch, transcript, and diagnostics are public. Keep unpublished findings out of the job.
@@ -23,7 +23,7 @@ Replace `OWNER/NAME` with the public target. For an attached job, use `--json` f
 ```sh
 gh-offload agent --provider codex --public --repo OWNER/NAME --via OWNER/NAME --json \
   --model gpt-6.2-sol --effort high -- \
-  "Fix the failing test in src/lib.rs. Run cargo test --locked and report the result."
+  "Review src/lib.rs and add a regression test for the empty input case. Report any checks you could not run."
 ```
 
 For a detached job, put only the approved public prompt in `prompt.txt`. Run the command directly so errors stay visible.

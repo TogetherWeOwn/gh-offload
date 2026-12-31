@@ -40,6 +40,8 @@ GitHub checks out the target's default branch unless you select `--sha FULL_SHA`
 
 The runner timeout defaults to 60 minutes and accepts 5 to 300 whole minutes. The attached client allows five extra minutes for queueing and collection. If the client times out, reconnect with the same request ID.
 
+Codex runs as an unprivileged user in an isolated checkout with a fresh home, read-only Git metadata and system tools. The runner keeps the Switcher pairing, NetBird state and Actions command files outside the sandbox. A local proxy accepts only model requests to the Responses and compaction endpoints. The agent has no general internet access, runner caches or Docker socket. Leave changes uncommitted. Use a separate project check for downloads or builds that require additional tools.
+
 [Prepare the target project](#prepare-a-repository-for-codex) before its first job. [GitHub's Actions terms](https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features#actions) tie hosted work to the software project associated with the workflow repository. The run URL, logs and artifacts belong to the target project. The job checks out that project under `work/`. For a review, pin the commit with `--sha` and verify `repo` and `base_sha` in the returned `result.json`.
 
 Omit `--via` and unset `GH_OFFLOAD_AGENT_REPO`. For compatibility, `--via` takes precedence over that variable. If set, the effective value must match `--repo`. A conflicting value stops dispatch. Existing request IDs still resolve on their original host. Never submit the prompt again to move an existing job.
@@ -63,7 +65,7 @@ Attached runs and `fetch` return `codex_exit` from `result.json`. Structured res
 ### Prepare a repository for Codex
 
 1. Open a reviewed pull request adding [codex-agent.yml](../.github/workflows/codex-agent.yml) unchanged under `.github/workflows/` on the target's default branch. Keep branch protections and existing review requests. If a workflow with that name already exists, stop and reconcile it with its owner.
-2. Protect the target's `codex-live` environment. Allow only the reviewed default branch and retain required reviewers. Review who can write workflows and dispatch jobs. The selected checkout and the prompt must be trusted. The agent has full access to the disposable runner.
+2. Protect the target's `codex-live` environment. Allow only the reviewed default branch and retain required reviewers. Review who can write workflows and dispatch jobs. Use only trusted checkouts and prompts. Jobs can consume the operator's model quota and publish results.
 3. Set the environment secrets `NETBIRD_MANAGEMENT_URL`, `NETBIRD_SETUP_KEY` and `SWITCHER_CLIENT_JSON` through the operator's approved secret manager. Use a CI-only network key and a revocable pairing. Verify `SWITCHER_HOST` if the server address differs. Never put credentials in the workflow, prompt or dispatch inputs.
 4. After the merge and environment checks, set the repository Actions variable `GH_OFFLOAD_CODEX_REPO_ID` to the target's numeric GitHub repository ID. The workflow compares it with the running repository. Leave it unset until ready. Both clients require the workflow bytes shipped with their version. Review updates before upgrading.
 5. Submit one approved public development check against a known commit in that project. Verify the run URL, receipt, base SHA and result. Fetch twice with the same ID. If anything is missing, hold new jobs and reconnect. Removing the variable disables new submissions without affecting saved requests.
