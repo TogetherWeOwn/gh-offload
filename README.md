@@ -6,6 +6,8 @@ Preview a development task against an exact commit on GitHub.com. The standalone
 
 ## Install and preview
 
+Build from source until the first release. The [installation guide](docs/usage/install.md) also covers checksums, upgrades and removal.
+
 ```sh
 cargo install --locked --path .
 gh-offload doctor --offline
