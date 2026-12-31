@@ -1,5 +1,5 @@
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::{Arc, Barrier, Mutex};
 use std::thread;
@@ -514,22 +514,16 @@ fn separate_state_directories_race_on_the_create_only_ref() {
 fn synthetic_http_full_setup_and_recovery() {
     let server = Arc::new(Mutex::new(GitHub::new()));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
+    let address = listener.local_addr().unwrap();
+    let url = format!("http://{address}");
     let (stop, done) = std::sync::mpsc::channel();
     let remote = Arc::clone(&server);
     let worker = thread::spawn(move || {
         loop {
-            let (mut socket, _) = match listener.accept() {
-                Ok(pair) => pair,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    match done.recv_timeout(std::time::Duration::from_millis(5)) {
-                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-                        _ => break,
-                    }
-                }
-                Err(error) => panic!("{error}"),
-            };
+            let (mut socket, _) = listener.accept().unwrap();
+            if done.try_recv().is_ok() {
+                break;
+            }
             socket
                 .set_read_timeout(Some(std::time::Duration::from_secs(3)))
                 .unwrap();
@@ -636,5 +630,6 @@ fn synthetic_http_full_setup_and_recovery() {
     assert_eq!(recovered["attempt"]["review_url"], REVIEW_URL);
     assert_eq!(server.lock().unwrap().posts, POSTS);
     stop.send(()).unwrap();
+    TcpStream::connect(address).unwrap();
     worker.join().unwrap();
 }
