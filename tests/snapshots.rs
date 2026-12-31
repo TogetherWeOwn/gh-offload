@@ -516,7 +516,10 @@ fn open_snapshot_reader_keeps_the_old_revision_during_an_update() {
     let initial = user.write("initial.toml", ROOT);
     let updated = user.write("updated.toml", format!("{ROOT}{}", tool("1.92.0")));
     let old = user.save("stable", &initial, None, 0)["snapshot_digest"].clone();
-    let alias = user.home.path().join("snapshots-v1/shared/alias-stable.ref");
+    let alias = user
+        .home
+        .path()
+        .join("snapshots-v1/shared/alias-stable.ref");
     let reader = fs::File::open(alias).unwrap();
 
     let new = user.save("stable", &updated, None, 0)["snapshot_digest"].clone();
