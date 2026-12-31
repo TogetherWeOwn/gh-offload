@@ -12,37 +12,42 @@ The first release includes both execution paths. Parallel work can branch from m
 | --- | --- | --- |
 | P0 | Current main, after plan approval | Compare GitHub's actual capabilities against the proposed contract |
 | P1 | P0 | Run the extension locally and preview a request |
-| P2 | P1 | Save and inspect local setup revisions |
+| P2 | P1 | Compose minimal task templates and save local setup revisions |
 | P3 | P1 | Submit and recover an Actions command |
 | P4 | P1 | Start, inspect, stop and resume a codespace |
 | P5 | P3 | Follow jobs and collect verified results |
 | P6 | P4 | Execute, detach, reconnect and transfer files |
 | P7 | P2, P5, P6 | Use one snapshot on either host |
 | P8 | P5, P6 | Preserve source identity and transfer selected local work |
-| P9 | P7, P8 | Run coding agents and retrieve their work |
-| P10 | P9 | Verify and package the first release |
+| P8a | P5, P6 | Use Git, GitHub CLI and the API directly inside an authorized task |
+| P9 | P7, P8, P8a | Run coding agents and retrieve their work |
+| P9a | P9, if selected for launch | Dispatch a child task from an equipped agent |
+| P10 | P9, plus P9a if selected | Verify and package the first release |
 
-P2, P3 and P4 can proceed independently. P5 and P6 can proceed independently. P7 and P8 can proceed independently. P0 reports evidence before the design is fixed. P1 through P10 change what users see and require owner review before merge. Publishing a release requires a separate go-ahead.
+P2, P3 and P4 can proceed independently. P5 and P6 can proceed independently. P7, P8 and P8a can proceed independently once their dependencies land. P0 reports evidence before the design is fixed. P1 through P10 change what users see and require owner review before merge. Publishing a release requires a separate go-ahead.
 
 ## Decisions for review
 
 **Confirmed.** Use `TogetherWeOwn/gh-offload`, the command `gh offload`, public planning documents, Rust, both public and private repositories, and both one-shot jobs and persistent machines at launch. Support arbitrary repository development commands and the three named coding agents. This round covers planning and project setup only.
+
+**Confirmed task behavior.** Each repository can use multiple minimal templates. A build should avoid installing agents. An agent should get its essential tools and the components chosen for its task. Authorized tasks must be able to use Git, GitHub CLI and the API from the remote machine, including branching, committing, pushing and opening PRs. The tool should impose no fixed list of allowed GitHub commands. GitHub permissions and repository rules still apply.
 
 **Proposed defaults.** The following positions are open for review. They grant no authority to spend money, run code, publish user work, change another repository, or supply credentials.
 
 | Decision | Recommendation | Consequence |
 | --- | --- | --- |
 | D1. Host choice | `run` selects Actions. `new` and `exec` select Codespaces. | No surprise fallback, secret transfer or new charge when a backend fails. |
-| D2. Installation | Generate one reviewed workflow per project. Offer Codespaces without an Actions install. | A repository that cannot accept a workflow still has a development path if Codespaces is available. |
-| D3. Local edits | Default to pushed commits. Use explicit file transfer into a codespace for unpublished work. | No temporary public branch, automatic stash or accidental source publication. Direct dirty-tree Actions dispatch needs a separate transport decision. |
-| D4. Snapshot | Save a versioned tools and services recipe locally. Keep a separate source and run record. | Supports successive commits. A full disk clone and live-memory restoration are outside this promise. |
+| D2. Installation | Offer a one-time PR adding a reviewed dispatch workflow per project. Offer Codespaces without an Actions install. | Ordinary changes to task templates need no new workflow PR. |
+| D3. Local edits | When local work differs, ask which files to send or which pushed commit to use. Require automation to specify the source. | Prefer an explicit transfer to a trusted codespace for unpublished work. Direct transfer into Actions is an open transport decision. |
+| D4. Snapshot | Resolve each task template into an immutable local revision. Use prepared images for slow setup where measured. | Reuse tools across commits. Keep source, command and credentials separate. |
 | D5. Persistence | Keep named files and workspace state, support a shell and detached commands while active. | Restart can recover files. An interrupted process needs explicit recovery or application checkpoints. |
 | D6. Spending | Require scoped opt-in for potentially metered work and explicit public disclosure for public Actions. | Agents can use approved policies. Unknown cost or a changed disclosure boundary fails closed. |
 | D7. Identity | Accept user or installation credentials for supported Actions operations. Use a user-authorized identity for Codespaces. | No automatic switch to a more privileged login. No browser prompt from a noninteractive run. |
-| D8. Agents | Ship Codex, Claude Code and Antigravity presets, plus direct commands and interactive SSH. | Default to a report or patch. Any PR publication needs an explicit, separate decision. Keep private prompts off public Actions. |
+| D8. Agents | Ship Codex, Claude Code and Antigravity presets, plus direct commands and interactive SSH. | Default to a report or patch. A task authorized to write can push and open a PR directly. Keep private prompts off public Actions. |
 | D9. Progress | Show step status, links and available logs on Actions. Offer live SSH on a machine. | No custom relay or promise of continuous Actions stdout. |
 | D10. Distribution | GitHub.com and standard Linux x64 execution first. Test Linux x64 and macOS arm64 clients first. | Broaden the client and host matrix on demonstrated demand. Do not change any existing routing tool. |
 | D11. Speed | Prioritize a repeat Rust check and measure service and agent setup separately. | Choose the default using time to useful results. No speedup is assumed. |
+| D12. Child jobs | Offer the extension as an optional component of selected agent templates. Confirm launch timing and delegation limits. | A parent can request a separate build without installing build tools itself. Each child needs independent authorization. |
 
 Where a decision changes a user-visible contract, amend this table and [the design](design.md) together before implementation. Decide licensing with the owner before distributing binaries.
 
@@ -76,8 +81,8 @@ The thresholds below are **proposed review budgets**, not measured results. Comp
 ### P2. Save a local snapshot
 
 - [ ] After P1, own `src/snapshot/`, `schema/snapshot-v1.json`, and `examples/snapshots/`.
-- [ ] Implement local create, list, show and remove. Expose the normalized inputs and digest. Validate native tools, pinned images and declared services. Do not execute setup during creation or inspection.
-- [ ] **Local.** Equivalent data in different directories has the same digest. Changing a declared tool, file, image or architecture changes it. Missing files, escaping paths and inherited secrets fail. A concurrent name update cannot change an active revision.
+- [ ] Implement local create, list, show and remove. Compose reusable components into repository-specific templates. Show the resolved installation list and digest. Do not execute setup during creation or inspection.
+- [ ] **Local.** Test two repositories with different definitions of the same name. Equivalent resolved inputs have the same digest. Changing a declared dependency changes it. Reject conflicting versions, cycles, escaping paths and inherited secrets. Updating a name cannot change an active revision.
 - [ ] **Live.** Create the example in two clean user directories with different environment values. Compare revisions. Remove the name and verify a retained request still identifies its exact revision.
 - [ ] **Performance.** Compare with reading the same fixture on the base. For a 100 KiB manifest, investigate over 200 ms median local overhead or any unrequested network, Docker or registry call.
 
@@ -118,7 +123,7 @@ The thresholds below are **proposed review budgets**, not measured results. Comp
 - [ ] After P2, P5 and P6, own `src/runtime/`, `src/worker/setup/`, `tests/parity/` and the setup portion of the workflow template.
 - [ ] Resolve a revision on each host. Run capability checks, native setup or a digest-pinned container. Support optional services, readiness deadlines, cache restoration and per-run cleanup. Report missing capabilities before launching the workload.
 - [ ] **Local.** Test cache-key changes, missing images, incompatible platforms, service timeout, unauthorized mounts and conflicting resource names.
-- [ ] **Live.** Run the same Rust integration test and database migration on a fresh runner and a resumed codespace. Compare versions, file ownership, database isolation and results. Delete the cache and repeat. Change a lockfile and confirm stale outputs stay out.
+- [ ] **Live.** Verify a Rust build installs no agent, a Codex review starts no database and only the database test starts Postgres. Run that migration on a fresh runner and a resumed codespace. Compare versions, file ownership, database isolation and results. Repeat with an empty cache and a changed lockfile.
 - [ ] **Performance.** Compare native, warm cache and pinned image on the same commit, then on a follow-up commit. Report cold pull time and warm end-to-end delay. Prefer the simpler path unless the alternative improves median warm time by at least 15% beyond observed noise with equal results. Investigate cold regressions over 20%.
 
 ### P8. Preserve source and local edits
@@ -129,17 +134,33 @@ The thresholds below are **proposed review budgets**, not measured results. Comp
 - [ ] **Live.** Send a selected change to a private fixture workspace. Verify the remote digest, intended deletion and absence of an excluded sentinel. Produce a patch, then verify it in a fresh checkout. Preserve existing dirty files.
 - [ ] **Performance.** Compare with copying the selected files directly. For a small edit in a large checkout, allow zero unrelated file bodies in the transfer. Investigate more than 20% median transport overhead above the same manifest transfer.
 
+### P8a. Use GitHub directly from the machine
+
+- [ ] After P5 and P6, own `src/github/access.rs`, `src/worker/identity.rs`, the reviewed workflow permission policies and `tests/github-access/`.
+- [ ] Separate installed tools from granted authority. Support Git, `gh` and API access for arbitrary trusted commands. Surface the effective identity, access gaps and CI implications. Preserve existing approval gates.
+- [ ] **Local.** Test missing, expired and insufficient credentials. Confirm that installing the CLI alone grants no permission, that no credentials enter saved templates or results, and that recovery checks existing writes first.
+- [ ] **Live.** On each approved backend, run a read-only task and a trusted writer. Have the writer create a branch, commit a fixture edit, push, open a PR and read it back through the API. Verify branch, actor, SHA, CI state and required approvals. Simulate a lost response and verify a single PR. Do not merge.
+- [ ] **Performance.** Compare with the same direct Git and GitHub CLI sequence. Reject duplicate pushes or PRs. Investigate more than two additional authorization round trips per task.
+
 ### P9. Run a bounded coding task
 
-- [ ] After P7 and P8, own `src/agents/`, `templates/agents/`, `tests/agents/` and agent recipes. Keep provider-specific code out of generic dispatch.
-- [ ] Add reviewed presets and provider-specific status handling. Separate prompt transport, permission policy, secret references and output routing. Keep generic executable support. If PR publication is approved, isolate it behind an explicit caller-side write step with a fresh base check.
+- [ ] After P7, P8 and P8a, own `src/agents/`, `templates/agents/`, `tests/agents/` and agent recipes. Keep provider-specific code out of generic dispatch.
+- [ ] Add reviewed presets and provider-specific status handling. Separate prompt transport, permission policy, secret references and output routing. Support reports, patches and direct authorized repository operations through P8a.
 - [ ] **Local.** Test synthetic provider events for malformed output, no credentials, access denied, required approval, model failure, timeouts, cancellation and credential redaction. Include a repository instruction asking for an unauthorized action. The policy must hold regardless of model output.
 - [ ] **Live.** For each authorized provider, run a small read-only report and a one-file patch task in disposable fixtures. Check expected changes, unchanged unrelated files, no unsolicited writes, reported costs where available and no private text in public logs. Verify both backends or mark a missing combination unsupported pending owner review.
 - [ ] **Performance.** Compare with direct invocation of the same provider version and prompt. Separate inference time. Investigate more than two seconds of added median orchestration after setup or any duplicate model submission. Never perform extra paid trials outside the approved budget.
 
+### P9a. Delegate a task from a remote agent
+
+- [ ] If selected for launch, follow P9. Own `src/delegation/`, the optional extension component and `tests/delegation/`.
+- [ ] Resolve a child setup independently. Track parent and child IDs, remaining allowance, deadline, depth, cancellation policy and outstanding work. Distinguish CLI policy from limits enforced by GitHub.
+- [ ] **Local.** Test unavailable templates, denied delegation, exhausted limits, competing requests for the last slot and lost acknowledgements. Never forward the parent credential as payload.
+- [ ] **Live.** An authorized agent pushes a feature commit and dispatches a plain Rust build against that exact SHA. Verify the child has no agent credentials, the parent can retrieve the result, and a disconnected parent can find the original child. Test a queue with a single available runner.
+- [ ] **Performance.** Compare with direct dispatch. Reject duplicate child jobs and indefinite waiting for capacity. Record both parent and child compute use.
+
 ### P10. Validate the release as a user
 
-- [ ] After P9, own `docs/usage/`, `README.md`, `tests/acceptance/`, release packaging and `.github/workflows/release.yml`. Obtain the distribution and licensing decision before publishing.
+- [ ] After P9 and any selected P9a work, own `docs/usage/`, `README.md`, `tests/acceptance/`, release packaging and `.github/workflows/release.yml`. Obtain the distribution and licensing decision before publishing.
 - [ ] Build [precompiled extension assets](https://docs.github.com/en/github-cli/github-cli/creating-github-cli-extensions) with GitHub CLI platform suffixes, checksums and provenance. Document installation, upgrade, removal, invalidation of old policies, and compatibility with an older installed project workflow.
 - [ ] **Local.** Run formatting, Clippy, tests, schema compatibility and package checks. A version mismatch must refuse unsafe work and explain the upgrade path.
 - [ ] **Live.** Use an isolated GitHub CLI configuration and approved test distribution. Install, run a lint, collect a failed build, reuse a machine, exercise each supported agent and remove the extension. Test both repository visibilities. Verify no residual machines, services or credentials outside the retention policy.

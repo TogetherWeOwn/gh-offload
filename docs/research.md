@@ -44,6 +44,16 @@ The [Python SDK](https://docs.boat.dev/sdks/python) offers synchronous and async
 
 Account budgets, storage, registry access, and model inference have different owners. [GitHub budgets](https://docs.github.com/en/billing/how-tos/set-up-budgets) can send alerts without blocking use. Confirm the effective settings before relying on them. A local timeout cannot guarantee a currency ceiling.
 
+## What each repository needs
+
+The [manual dispatch rule](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow) applies to the workflow file on the default branch. The job can check out a different commit. A project can keep a small entry workflow and call [shared logic pinned to a commit](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows). The [calling repository](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations) supplies the hosted runner context and receives the bill. Its Actions policy must allow that dependency. Keep the workflow in the target repository even if many projects use the same implementation.
+
+### GitHub access from a running task
+
+An agent can create local commits with Git. Pushing them needs repository write authority. Opening a PR needs pull request permission and a permitted identity. The repository's [Actions settings](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository) can disallow PR creation with the built-in token.
+
+The [built-in Actions token](https://docs.github.com/en/actions/concepts/security/github_token) behaves differently from a developer login. Pushes with that token generally do not trigger push workflows. Opening or updating a PR with it can leave CI waiting for approval. Explicit workflow dispatch is an exception to the usual event suppression. [Dispatch requires Actions write access](https://docs.github.com/en/rest/actions/workflows?apiVersion=2026-03-10). Test the selected identity against the project's real review and CI rules. Show pending approvals instead of reporting that checks passed.
+
 ## Dispatch and recovery evidence
 
 1. Compared GitHub's [published REST schema](https://github.com/github/rest-api-description/blob/f6e4f83cce295bae027f1e53bb6d36c97c945f5e/descriptions/api.github.com/api.github.com.2026-03-10.json) with the unversioned schema. [Version 2026-03-10](https://docs.github.com/en/rest/about-the-rest-api/breaking-changes) removes `return_run_details`. A successful [workflow dispatch](https://docs.github.com/en/rest/actions/workflows?apiVersion=2026-03-10) returns HTTP 200 with a run ID and URLs. Pin that version. Requests without a [version header](https://docs.github.com/en/rest/about-the-rest-api/api-versions) have a different default.

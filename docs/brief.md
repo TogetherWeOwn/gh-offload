@@ -36,7 +36,9 @@ Use the versioned API schemas, actual run and attempt records, raw process statu
 
 ## Revised request for implementation after approval
 
-> Build `gh offload` in Rust for people and agents using GitHub.com public and private software repositories. Give one-shot jobs an exact run identity and persistent workspaces an explicit lifecycle. Let callers run their own programs, including unattended Codex, Claude Code, and Antigravity. Reuse a named local setup independently of source and credentials.
+> Build `gh offload` in Rust for people and agents using GitHub.com public and private software repositories. Give one-shot jobs an exact run identity and persistent workspaces an explicit lifecycle. Let callers run their own programs, including unattended Codex, Claude Code, and Antigravity. Save minimal task templates per repository and reuse them independently of source and credentials.
+>
+> Let authorized work use Git, GitHub CLI and the API directly, including creating branches, pushing commits and opening pull requests. Design an optional way for a remote agent to dispatch another job with its own setup and permissions. Distinguish the files sent at startup from what the running task may publish.
 >
 > Before remote work, show what is sent, who can see it, which account can be charged, and how to stop it. Return a verifiable command result or explain why the result remains unknown. Preserve existing work on reconnect and prevent silent replays.
 >

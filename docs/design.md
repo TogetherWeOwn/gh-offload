@@ -65,7 +65,21 @@ Example of a lost reply, with unrelated fields omitted.
 
 ## One reusable setup
 
-A local name points to an immutable recipe revision. The following illustrates a native setup. A container variant can pin the workload and service images by digest and declare a database readiness check.
+Write a **template** once to describe what a task needs. Save it as a **snapshot** to lock the resolved setup under a name. The same repository can have several names. A shared Rust toolchain definition can be reused across projects. A repository-specific name takes precedence over a shared one. Preview the source and exact revision before execution.
+
+| Example template | What it requests | What it avoids adding |
+| --- | --- | --- |
+| `rust-build` | Git, the project's Rust toolchain and required system libraries | Agent CLIs and database services |
+| `rust-db` | The Rust build tools plus a healthy Postgres instance | Agent CLIs |
+| `codex-review` | Agent essentials plus Codex | Other agents, Rust and Postgres unless the task needs them |
+| `claude-fix` | Agent essentials, Claude Code and the Rust build tools | A database unless the selected tests require one |
+| `antigravity-lead` | Agent essentials, Antigravity and a pinned `gh offload` extension | Toolchains used only by delegated jobs |
+
+Proposed agent essentials are a shell, Git, GitHub CLI, search and file tools, CA certificates, and the selected agent's runtime. Use available compatible host tools first. The host can already contain other programs. A minimal template avoids installing or starting extras. Use a minimal pinned workload image when the exact installed toolset matters.
+
+Build a template from reusable tool and service definitions. Reject conflicting pins or dependency cycles. Record the resolved versions, image digests, service readiness checks and setup inputs. Changing a shared definition creates a new revision on the next save. Existing snapshots remain unchanged. Keep a tool that takes a long time to install in a prepared image when measurements justify it. Reuse prepared layers locally or in a reachable registry. A fresh runner must still obtain its tools or pull the image. Saving a template alone eliminates repeated configuration.
+
+For example, the following native tool check can belong to a `rust-build` template.
 
 ```toml
 version = 1
@@ -93,6 +107,10 @@ The example checks for specific versions. It cannot install them by itself. A ca
 A recipe pins only declared inputs. A native host can change underneath it. An image leaves the host kernel, external services and network responses outside the guarantee. Save the observed versions and actual source separately in the result. A rerun requires a new request ID.
 
 ## Source and trust
+
+Suppose a developer pushed commit A on `fix-parser`, edited `src/main.rs`, added a test, and then requested a build. A fresh checkout of A misses both edits. A local commit B also stays on the developer's machine until pushed or explicitly transferred. Show which version would run. Offer the exact pushed commit or an approved transfer of selected changes. Leave local files and Git history untouched. A transfer to a private workspace can still expose the files to the program and any service it calls.
+
+A separate decision governs whether the remote task may publish its own changes. A task starting at A can create a new branch, commit a fix and open a PR without ever receiving the developer's local changes. If unpublished work was transferred, disclose whether the task can include it in a push before granting write access.
 
 A trusted developer or authorized automation selects the repository. Resolve the host, immutable repository ID, current visibility, default branch, requested commit and actual execution identity. Confirm the commit is available to that repository. Do not silently use the remote branch tip when the local tree differs. Check visibility and policy again at execution. Treat any previous disclosure as irreversible.
 
@@ -123,8 +141,10 @@ Store each request separately with private permissions. Exclude secrets and raw 
 
 ### Actions
 
+The proposed setup is one small file, `.github/workflows/gh-offload.yml`, per participating repository. Let `init` preview the change and optionally open a setup PR on request. The workflow becomes dispatchable after it lands on the default branch. The file receives requests and enforces the project's runner and permission policy. Keep tool selections in task templates. Adding a normal template within the existing policy needs no workflow edit. Granting new privileges or upgrading pinned workflow logic may need another review. Without the file, show the setup path and any available Codespaces option.
+
 1. Generate a small reviewed `workflow_dispatch` workflow on the project's default branch. Pin actions and the helper by immutable revision. The dispatcher selects a trusted workflow ref and passes the exact source SHA separately. Reject unexpected workflow revisions or origins. Limit the runner to the approved hosted labels, enforce actor and source policy in the workflow, and refuse expired requests and automatic reruns.
-2. Send a size-checked data envelope via stdin to the versioned API. Use a request marker in the run title. Never interpolate caller text into workflow shell source. Parse arguments as data and launch the selected executable directly. Explicit shell invocation is still supported. Do not grant the generic executor publishing rights or provider secrets. Use read-only checkout with credential persistence disabled.
+2. Send a size-checked data envelope via stdin to the versioned API. Use a request marker in the run title. Never interpolate caller text into workflow shell source. Parse arguments as data and launch the selected executable directly. Explicit shell invocation is still supported. Default to read-only checkout with credential persistence disabled. Resolve any additional GitHub access separately under the reviewed policy.
 3. Persist the returned run ID and attempt. If the reply is lost, search the expected workflow's paginated runs for the request marker, time window, repository, actor and workflow revision. Match the precise request before adopting it. A missing, conflicting or multiple match stays unresolved. Never retry a submission because a lookup is empty.
 4. Record setup, command exit and collection separately. Upload a small result receipt and requested files even on ordinary command failure. Bound output size and retention. Keep the workflow conclusion consistent with failure. Verify run, attempt, request, commit, setup and artifact digests before extraction. Refuse path traversal, links, duplicate paths and oversized archives. A digest checks transfer integrity. It cannot prove a hostile job told the truth.
 5. Respect [rate-limit headers](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api), back off with jitter and reuse state when unchanged. [Cancel](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-cancellation) is a request. Wait for the observed outcome. A missing receipt after termination stays unknown unless independent evidence proves the command never started.
@@ -135,6 +155,22 @@ Store each request separately with private permissions. Exclude secrets and raw 
 2. Use a fixed remote launcher with a data channel for arguments. Check the actual checkout and working directory before starting. Serialize stateful edits per workspace by default. Isolated runs use separate directories. Do not treat file or environment access inside one machine as tenant isolation.
 3. For detached execution, claim a request directory under `/workspaces`, record process identity and start time, and persist output offsets and completion atomically. Test that the process survives SSH disconnect. Verify identity before signalling anything. Never cancel by PID alone. A restart without a matching receipt yields an interrupted or unknown task. Do not restart the command implicitly.
 4. A stop warns about active commands and keeps saved files. Resume rechecks trust, credentials and service readiness. A delete reports outstanding changes, active work and expiry, then requires explicit confirmation. Unknown remote state blocks destructive cleanup. An idle timer belongs to GitHub. No artificial activity extends it.
+
+## GitHub access inside a task
+
+Expose Git, `gh`, and the GitHub API to authorized programs on either backend. A task may use any operation its effective identity and repository rules allow. Avoid a fixed catalog of supported GitHub operations. For example, a user can authorize an agent to create a branch, commit its edits, push and open a PR in one assignment. The user need not retrieve a patch first.
+
+Propose read-only GitHub access for routine checks. For work that needs writes, preflight the authenticated identity, repository, requested permissions, credential lifetime and workflow policy. Report when a codespace already has broader access than requested. If the required scope cannot be enforced, do not claim isolation. Use approved, short-lived repository credentials where available. Never bake them into templates. A credential accessible to a task can also be used by programs it starts.
+
+Return the actual branch, commit and PR URL when available. After an interrupted push or PR creation, inspect the remote branch and open PRs before retrying. Surface required checks and approvals. The [research](research.md#github-access-from-a-running-task) explains why the chosen identity matters.
+
+### Optional dispatch from an agent
+
+An agent with the extension installed can push a feature commit and ask another runner to build that SHA using `rust-build`. Supply the child recipe by immutable revision or by an explicitly exported bundle of approved recipes. A remote agent cannot see arbitrary names stored only on the developer's laptop. Sending a child's recipe does not install its tools in the parent.
+
+Resolve the child request independently. Give it its own identity, source, permissions, timeout and result. Link the parent and child request IDs. Never forward the parent's credentials or assume unpushed edits are present. On disconnect, locate the recorded child before submitting anything else. Report unfinished children when a parent stops.
+
+Propose explicit delegation permission, a depth limit, a total job budget and a deadline. Test a parent waiting for a child when the last available runner slot is occupied. Prefer detached submission when waiting could block the child. These controls can govern calls through the extension. An unrestricted credential that can call GitHub directly can also dispatch outside the CLI. Enforce hard limits at a trusted service or provider boundary where required.
 
 ## Coding agents
 
@@ -152,4 +188,4 @@ Offer a provider preset as a convenience over the same execution contract. Read 
 
 For trusted Actions agents, use a separate reviewed path with an approved executable, fixed secret bindings, protected refs and any required environment review. No user-supplied setup hooks share that privileged execution path. For Codespaces, disclose existing ambient credentials. A tool allowlist or read-only prompt alone cannot contain repository code. A caller requiring stronger isolation must receive a refusal if the host cannot enforce it.
 
-Report missing credentials, a blocked tool, an unavailable model, timeout, cancellation, provider failure and an invalid result distinctly. Never change providers on failure. Collect a report or patch against a recorded base. Check size, changed paths and binary changes. Applying a patch or publishing a proposed branch is a separate authorized operation. Never merge, push to a protected branch, or replace required CI.
+Report missing credentials, a blocked tool, an unavailable model, timeout, cancellation, provider failure and an invalid result distinctly. Never change providers on failure. A task can return a report, patch or authorized GitHub changes. Check patch size, changed paths and binary changes against the recorded base. Honor repository rules, branch protections and required CI.
