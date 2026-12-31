@@ -42,14 +42,12 @@ On Linux or macOS, set `GH_OFFLOAD_GITHUB_TOKEN` to an approved token with Actio
 
 ```sh
 gh-offload agent --provider codex --repo OWNER/NAME --model gpt-6.2-sol --effort high --public -- \
-  "Review src/lib.rs and add a regression test for the empty input case"
+  "Fix the failing test in src/lib.rs and run cargo test"
 ```
 
 The CLI waits for Codex, prints the reply, and saves the patch under `gh-offload-results/REQUEST_ID/`. Add `--detach` to get the request ID immediately. [Follow the run and fetch its files](docs/cli.md#run-codex-on-a-github-machine).
 
 The [gh-offload-codex shell helper](scripts/gh-offload-codex) remains available as a fallback for Codex jobs.
-
-Codex can edit the checkout and use system tools in an isolated environment. Its network connection only carries model requests. Run checks that download dependencies in a separate project workflow.
 
 Codex uses the operator's ChatGPT subscriptions without any sign-in on the runner. The runner joins the operator's NetBird network as a temporary peer that can reach only Switcher's sharing port on the operator's server, and Codex's requests go through that [Switcher](https://github.com/00xmario/Switcher). Tokens and their refreshes stay on the server. Details are in [codex-agent.yml](.github/workflows/codex-agent.yml).
 
