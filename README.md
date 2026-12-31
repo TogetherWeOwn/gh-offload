@@ -40,4 +40,6 @@ Codex uses the operator's ChatGPT subscriptions without any sign-in on the runne
 
 The [design](docs/design.md) describes how a reviewed workflow would run tasks on GitHub Actions. Standard GitHub-hosted compute is free for public repositories. Private jobs draw on included usage and may incur charges. Public runs reveal workflow metadata. The privacy design routes confidential inputs and outputs through a separately verified private destination. [Read the platform research](docs/research.md).
 
+The [private storage prototype](services/storage/README.md) supports synthetic tests. The CLI and live workflows do not use it yet.
+
 Private checkpoints will preserve approved work so it can be restored on a fresh runner. Run Harness Switch or Switcher and the selected unmodified client on the GitHub machine. Trust the approved job, keep credentials out of public output and use only the official client for provider requests. [Subscription support](docs/evidence/agent-access.md) varies by provider. Never fall back to paid APIs. [Read the release plan](docs/plan.md) and [project brief](docs/brief.md).
