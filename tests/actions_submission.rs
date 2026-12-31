@@ -174,11 +174,14 @@ fn pinned_acknowledgement_is_saved_and_intent_conflicts_never_post() {
         ..Endpoint::default()
     };
     assert_eq!(
-        start(&Journal::open(dir.path()).unwrap(), &mut endpoint),
+        start(
+            &Journal::open(&dir.path().join("journal")).unwrap(),
+            &mut endpoint
+        ),
         binding(421)
     );
 
-    let journal = Journal::open(dir.path()).unwrap();
+    let journal = Journal::open(&dir.path().join("journal")).unwrap();
     assert_eq!(
         submit_at(&journal, INTENT, 33, EXPIRES + 1, &mut endpoint).unwrap(),
         binding(421)
@@ -196,7 +199,7 @@ fn pinned_acknowledgement_is_saved_and_intent_conflicts_never_post() {
     assert_eq!(endpoint.posts, 1);
     assert!(endpoint.reads.is_empty());
 
-    for entry in fs::read_dir(dir.path()).unwrap() {
+    for entry in fs::read_dir(dir.path().join("journal")).unwrap() {
         let path = entry.unwrap().path();
         assert_eq!(
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
@@ -237,7 +240,7 @@ fn lost_or_unusable_acknowledgements_leave_the_claim_uncertain() {
         }),
     ] {
         let dir = tempfile::tempdir().unwrap();
-        let journal = Journal::open(dir.path()).unwrap();
+        let journal = Journal::open(&dir.path().join("journal")).unwrap();
         let mut endpoint = Endpoint {
             ack,
             ..Endpoint::default()
@@ -252,7 +255,7 @@ fn lost_or_unusable_acknowledgements_leave_the_claim_uncertain() {
 #[test]
 fn recovery_scans_page_two_and_persists_the_same_first_attempt() {
     let dir = tempfile::tempdir().unwrap();
-    let journal = Journal::open(dir.path()).unwrap();
+    let journal = Journal::open(&dir.path().join("journal")).unwrap();
     let mut endpoint = Endpoint::default();
     assert_eq!(start(&journal, &mut endpoint), Submission::Uncertain);
     endpoint.pages = [
@@ -277,7 +280,7 @@ fn recovery_scans_page_two_and_persists_the_same_first_attempt() {
             format!("{LIST_PATH}2")
         ]
     );
-    let reopened = Journal::open(dir.path()).unwrap();
+    let reopened = Journal::open(&dir.path().join("journal")).unwrap();
     assert_eq!(
         recover(&reopened, id(), &mut endpoint).unwrap(),
         binding(421)
@@ -289,7 +292,7 @@ fn recovery_scans_page_two_and_persists_the_same_first_attempt() {
 #[test]
 fn a_marker_requires_every_identity_and_the_creation_window() {
     let dir = tempfile::tempdir().unwrap();
-    let journal = Journal::open(dir.path()).unwrap();
+    let journal = Journal::open(&dir.path().join("journal")).unwrap();
     let mut endpoint = Endpoint::default();
     assert_eq!(start(&journal, &mut endpoint), Submission::Uncertain);
 
@@ -330,7 +333,7 @@ fn a_marker_requires_every_identity_and_the_creation_window() {
 #[test]
 fn no_binding_is_saved_from_ambiguous_or_incomplete_scans() {
     let dir = tempfile::tempdir().unwrap();
-    let journal = Journal::open(dir.path()).unwrap();
+    let journal = Journal::open(&dir.path().join("journal")).unwrap();
     let mut endpoint = Endpoint::default();
     assert_eq!(start(&journal, &mut endpoint), Submission::Uncertain);
 
@@ -372,13 +375,13 @@ fn no_binding_is_saved_from_ambiguous_or_incomplete_scans() {
         );
     }
     assert_eq!(endpoint.posts, 1);
-    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(dir.path().join("journal")).unwrap().count(), 1);
 }
 
 #[test]
 fn missing_legacy_and_invalid_local_records_cannot_send_or_bind() {
     let dir = tempfile::tempdir().unwrap();
-    let journal = Journal::open(dir.path()).unwrap();
+    let journal = Journal::open(&dir.path().join("journal")).unwrap();
     let mut endpoint = Endpoint::default();
     assert!(matches!(
         recover(&journal, id(), &mut endpoint),
@@ -402,10 +405,10 @@ fn missing_legacy_and_invalid_local_records_cannot_send_or_bind() {
     assert!(endpoint.reads.is_empty());
 
     let dir = tempfile::tempdir().unwrap();
-    let journal = Journal::open(dir.path()).unwrap();
+    let journal = Journal::open(&dir.path().join("journal")).unwrap();
     endpoint.ack = Some(response(200, acknowledgement()));
     assert_eq!(start(&journal, &mut endpoint), binding(421));
-    let path = dir.path().join(format!("{REQUEST}.run"));
+    let path = dir.path().join("journal").join(format!("{REQUEST}.run"));
     let original = fs::read(&path).unwrap();
     for (field, forged) in [
         ("request_id", json!(INTENT)),
@@ -429,7 +432,7 @@ fn missing_legacy_and_invalid_local_records_cannot_send_or_bind() {
         Err(SubmissionError::Journal(ClaimError::UnreadableClaim))
     ));
 
-    let path = dir.path().join(format!("{REQUEST}.claim"));
+    let path = dir.path().join("journal").join(format!("{REQUEST}.claim"));
     let mut original: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     original["request_id"] = json!(INTENT);
     fs::write(path, serde_json::to_vec(&original).unwrap()).unwrap();
@@ -439,6 +442,26 @@ fn missing_legacy_and_invalid_local_records_cannot_send_or_bind() {
     ));
     assert_eq!(endpoint.posts, 1);
     assert!(endpoint.reads.is_empty());
+}
+
+#[test]
+fn an_orphaned_binding_cannot_authorize_a_new_post() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("journal");
+    let journal = Journal::open(&root).unwrap();
+    let mut endpoint = Endpoint {
+        ack: Some(response(200, acknowledgement())),
+        ..Endpoint::default()
+    };
+    assert_eq!(start(&journal, &mut endpoint), binding(421));
+    let claim_path = root.join(format!("{REQUEST}.claim"));
+    fs::remove_file(&claim_path).unwrap();
+    assert!(matches!(
+        submit_at(&journal, INTENT, 33, CLAIMED, &mut endpoint),
+        Err(SubmissionError::Journal(ClaimError::UnreadableClaim))
+    ));
+    assert_eq!(endpoint.posts, 1);
+    assert!(!claim_path.exists());
 }
 
 fn child(root: &Path, mode: &str) -> Command {

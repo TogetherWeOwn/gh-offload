@@ -95,12 +95,11 @@ pub fn submit(
     if reconcile::timestamp(record.intent.expires_at).is_none() {
         return Err(SubmissionError::Request(WorkflowError::Deadline));
     }
-    if journal.publish(&name, &encode_record(&record))? == ClaimStatus::Existing {
+    if journal.read(&record.binding_name())?.is_some()
+        || journal.publish(&name, &encode_record(&record))? == ClaimStatus::Existing
+    {
         let winner = Record::read(journal, request_id)?.ok_or(ClaimError::UnreadableClaim)?;
         return winner.resume(journal, &record.intent);
-    }
-    if journal.read(&record.binding_name())?.is_some() {
-        return Err(ClaimError::UnreadableClaim.into());
     }
 
     let path = format!("{}/dispatches", record.workflow_endpoint());
