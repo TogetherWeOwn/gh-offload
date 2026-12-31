@@ -808,3 +808,138 @@ fn historical_claim_still_reconnects_on_the_original_host_without_enrollment() {
         },
     );
 }
+
+fn enable_monitor(endpoint: &Endpoint) -> crate::journal::Journal {
+    let dir = endpoint.journal.with_file_name("codex-monitor");
+    let journal = crate::journal::Journal::open(&dir).unwrap();
+    journal
+        .publish(
+            "config.json",
+            &serde_json::to_vec(&json!({
+                "origin":"https://monitor.invalid",
+                "read_token":"a".repeat(64),
+                "repository_ids":[11]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    journal
+}
+
+#[test]
+fn shared_codex_quota_prevents_a_second_submission_without_an_api_call() {
+    for (status, remaining) in [(200, 3), (403, 0), (429, 200)] {
+        loopback_with_post(
+            POST,
+            || true,
+            |_, path, count, _| {
+                assert_eq!(count, 1, "second dispatch should not contact GitHub");
+                if path == POST || status != 200 {
+                    assert_eq!(
+                        path,
+                        if status == 200 {
+                            POST
+                        } else {
+                            "/repos/example/checks"
+                        }
+                    );
+                    let retry = if status == 429 {
+                        "Retry-After: 120\r\n"
+                    } else {
+                        ""
+                    };
+                    ApiReply::Http(
+                        status,
+                        format!(
+                            "{retry}X-RateLimit-Limit: 5000\r\nX-RateLimit-Remaining: {remaining}\r\nX-RateLimit-Reset: 4102444800\r\nX-RateLimit-Resource: core\r\n"
+                        ),
+                        vec![],
+                    )
+                } else {
+                    ready(path)
+                }
+            },
+            |endpoint| {
+                enable_monitor(endpoint);
+                let (_, first) = stdin_dispatch(endpoint, PROMPT.as_bytes());
+                assert_eq!(first["github_quota"]["remaining"], remaining);
+                let (code, second) = stdin_dispatch(endpoint, PROMPT.as_bytes());
+                assert_eq!(code, 2);
+                assert_eq!(second["github_quota"]["resource"], "core");
+                assert_eq!(second["error"]["reason"], "rate_limited");
+                assert!(second["error"]["retry_after_seconds"].as_u64().unwrap() > 0);
+                assert!(!second.to_string().contains(&"a".repeat(64)));
+            },
+        );
+    }
+}
+
+#[test]
+fn codex_wait_recovers_a_throttled_read_but_verifies_each_completion_hint() {
+    let job = Mutex::new(String::new());
+    loopback_with_post(
+        POST,
+        || true,
+        |_, path, count, body| match path {
+            POST => {
+                assert_eq!(count, 1);
+                *job.lock().unwrap() = body["inputs"]["job_id"].as_str().unwrap().to_owned();
+                crate::actions::public_run::tests::ack(421)
+            }
+            RUN_URL => match count {
+                1 => ApiReply::Http(429, "Retry-After: 0\r\n".into(), vec![]),
+                2 => ApiReply::json(workflow_run(&job.lock().unwrap(), 421, "in_progress")),
+                3 => ApiReply::json(workflow_run("wrong job", 421, "completed")),
+                _ => panic!("unexpected retry"),
+            },
+            _ => ready(path),
+        },
+        |endpoint| {
+            let journal = enable_monitor(endpoint);
+            let time = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            journal.publish("feed.json",&serde_json::to_vec(&json!({
+                "events":[{"id":1,"repo":11,"run":421}], "refresh_at":time+50,"unavailable":false
+            })).unwrap()).unwrap();
+            let (code, result) = stdin_dispatch(endpoint, PROMPT.as_bytes());
+            assert_eq!(code, 0);
+            let id = result["request_id"].as_str().unwrap();
+            let output = cli(
+                endpoint,
+                None,
+                &["wait", id, "--timeout", "11", "--json"],
+                3,
+            );
+            let record: Value = serde_json::from_str(&output).unwrap();
+            assert_eq!(record["remote"]["run_id"], "421");
+            assert_eq!(record["error"]["reason"], "identity_mismatch");
+        },
+    );
+}
+
+#[test]
+fn attached_codex_rechecks_preflight_but_never_retries_a_throttled_post() {
+    loopback_with_post(
+        POST,
+        || true,
+        |_, path, count, _| match (path, count) {
+            ("/repos/example/checks", 1) => {
+                ApiReply::Http(429, "Retry-After: 0\r\n".into(), vec![])
+            }
+            (POST, 1) => ApiReply::Http(429, "Retry-After: 120\r\n".into(), vec![]),
+            (POST, _) => panic!("a throttled submission must not be repeated"),
+            _ => ready(path),
+        },
+        |endpoint| {
+            let args = [BASE, &["--json", "--", "test"]].concat();
+            let output = cli(endpoint, None, &args, 2);
+            let record: Value = serde_json::from_str(&output).unwrap();
+            assert_eq!(record["phase"], "dispatch");
+            assert_eq!(record["error"]["reason"], "rate_limited");
+            assert!(record["error"]["retry_after_seconds"].as_u64().unwrap() >= 119);
+            assert!(endpoint.journal.exists());
+        },
+    );
+}

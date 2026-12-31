@@ -85,6 +85,14 @@ Upgrade clients first. Each row of [the compatibility list](../scripts/codex-wor
 4. After the merge and environment checks, set the repository Actions variable `GH_OFFLOAD_CODEX_REPO_ID` to the target's numeric GitHub repository ID. The workflow compares it with the running repository. Leave it unset until ready. Both clients check exact workflow bytes. See [Fast mode](#codex-fast-mode) for rolling upgrades. Review updates before upgrading.
 5. Submit one approved public development check against a known commit in that project. Verify the run URL, receipt, base SHA and result. Fetch twice with the same ID. If anything is missing, hold new jobs and reconnect. Removing the variable disables new submissions without affecting saved requests.
 
+### GitHub API capacity for Codex
+
+The Rust CLI reports GitHub's last known quota in `github_quota` when headers are available. `limit` and `remaining` count requests. `resource` names the budget. `reset_at` and `retry_at` are Unix seconds. Missing values are null. On a throttle, check `error.retry_after_seconds` before reconnecting. These fields describe GitHub API calls, separate from the model provider's usage.
+
+An attached submission can wait up to five minutes to restart the read-only preflight. Detached submissions return a refusal immediately if the known budget is too low. The client never automatically retries a dispatch POST. Keep the original request ID if submission is uncertain. Attached jobs and `wait` resume throttled GitHub reads when the delay fits the remaining local wait time. A longer delay, Ctrl-C or a timeout leaves the remote job alone. Reconnect with the original ID.
+
+For multiple T3 Code threads on one machine, configure the [optional Rust completion monitor](../services/monitor/README.md). Use one private data directory for processes sharing a GitHub installation budget. With the monitor, prefer `wait` over loops of `status` calls. An event triggers another GitHub check. It cannot certify a result. The shell helper does its own polling.
+
 ### When Codex hits a limit
 
 The runner starts Codex once. If Codex exits, the workflow attempts to upload the result, diagnostics, and any partial patch. A cancelled job or hard timeout can leave no result. A local wait timeout only detaches the client.

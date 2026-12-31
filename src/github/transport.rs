@@ -18,6 +18,8 @@ mod actions;
 pub(crate) mod artifacts;
 #[cfg(unix)]
 pub(crate) mod logs;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod monitor;
 #[cfg(unix)]
 pub(crate) mod observe;
 mod storage;
@@ -54,6 +56,8 @@ impl Credential {
 }
 
 pub(crate) struct Http {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) monitor: monitor::Monitor,
     exhausted: std::cell::Cell<bool>,
     agent: Agent,
     credential: Option<Credential>,
@@ -62,6 +66,8 @@ pub(crate) struct Http {
 impl Http {
     pub(super) fn new(credential: Option<Credential>) -> Self {
         Self {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            monitor: monitor::Monitor::default(),
             exhausted: std::cell::Cell::new(false),
             agent: Self::config(TlsConfig::default()).into(),
             credential,
@@ -72,7 +78,31 @@ impl Http {
         self.exhausted.get()
     }
 
-    fn note_quota(&self, headers: &HeaderMap) {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn for_codex() -> Result<Self, ReadIssue> {
+        let mut http = Self::authenticated()?;
+        http.monitor = monitor::Monitor::open();
+        Ok(http)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn resume_after_limit(
+        &self,
+        timing: &crate::wait::Timing<'_, impl crate::wait::Clock>,
+        dispatch: bool,
+    ) -> Result<bool, ReadIssue> {
+        let resume = self.monitor.retry(timing, dispatch)?;
+        if resume {
+            self.exhausted.set(false);
+        }
+        Ok(resume)
+    }
+
+    fn note_quota(&self, status: StatusCode, headers: &HeaderMap) {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        self.monitor.observe(status, headers);
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let _ = status;
         if exhausted(headers) {
             self.exhausted.set(true);
         }
@@ -168,7 +198,7 @@ impl Http {
             .header("Authorization", credential.0.clone())
             .send(body.as_slice())
             .map_err(|_| ReadIssue::TransportFailure)?;
-        self.note_quota(response.headers());
+        self.note_quota(response.status(), response.headers());
         Ok(super::PostResponse {
             issue: check_status(response.status(), response.headers()).err(),
             status: response.status().as_u16(),
@@ -220,6 +250,10 @@ impl Http {
         media_type: &str,
         budget: Option<Duration>,
     ) -> Result<Response<ureq::Body>, ReadIssue> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if self.monitor.quota().is_some() {
+            self.monitor.check(false)?;
+        }
         let url = format!("{API}{path}");
         let mut request = self
             .agent
@@ -237,7 +271,7 @@ impl Http {
                 .build();
         }
         let response = request.call().map_err(|_| ReadIssue::TransportFailure)?;
-        self.note_quota(response.headers());
+        self.note_quota(response.status(), response.headers());
         Ok(response)
     }
 }

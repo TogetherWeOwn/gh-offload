@@ -77,6 +77,8 @@ pub(crate) fn http() -> Option<Http> {
         .token
         .map(|token| Credential::parse(token).ok().unwrap());
     Some(Http {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        monitor: Default::default(),
         exhausted: Default::default(),
         agent: Agent::with_parts(Http::config(tls), DefaultConnector::default(), endpoint),
         credential,

@@ -79,9 +79,21 @@ pub(crate) fn submit(
     };
     let detach = request.detach;
     let timeout = Duration::from_secs((request.minutes + 5) * 60);
-    let (saved, http, body) = match prepare(id, request, input) {
+    let http = match Http::for_codex() {
+        Ok(http) => http,
+        Err(reason) => {
+            return finish(Record::dispatch_refusal(
+                id,
+                Error::AgentPreflight,
+                Some(reason),
+            ));
+        }
+    };
+    let (saved, body) = match prepare(id, request, input, &http) {
         Ok(prepared) => prepared,
-        Err((error, reason)) => return finish(Record::dispatch_refusal(id, error, reason)),
+        Err((error, reason)) => {
+            return finish(Record::dispatch_refusal(id, error, reason).with_quota(&http.monitor));
+        }
     };
     writeln!(progress, "Submission request req_{id}")?;
     progress.flush()?;
@@ -89,11 +101,10 @@ pub(crate) fn submit(
     let path = format!("/repos/{via}/{WORKFLOW}/dispatches");
     if let Ok(reply) = http.post_json(&path, &body) {
         if (400..500).contains(&reply.status) {
-            return finish(Record::dispatch_refusal(
-                id,
-                Error::AgentPreflight,
-                reply.issue,
-            ));
+            return finish(
+                Record::dispatch_refusal(id, Error::AgentPreflight, reply.issue)
+                    .with_quota(&http.monitor),
+            );
         }
         let binding = super::dispatch::parse_acknowledgement(via, reply.status, &reply.body);
         if let Some(binding) = binding
@@ -106,7 +117,11 @@ pub(crate) fn submit(
             );
         }
         if detach && matches!(reply.status, 200 | 204) {
-            return finish(saved.submitted(binding.map(|b| b.run_id)));
+            return finish(
+                saved
+                    .submitted(binding.map(|b| b.run_id))
+                    .with_quota(&http.monitor),
+            );
         }
     }
     let action = if detach {
@@ -114,25 +129,45 @@ pub(crate) fn submit(
     } else {
         Action::Attached(timeout)
     };
-    saved.run(action, format, stdout, progress)
+    saved.run_with_http(action, format, stdout, progress, Ok(http))
 }
 
 fn prepare(
     id: Id,
     request: Request,
     input: impl Read,
-) -> Result<(Saved, Http, serde_json::Value), (Error, Option<ReadIssue>)> {
+    http: &Http,
+) -> Result<(Saved, serde_json::Value), (Error, Option<ReadIssue>)> {
     let preflight = |reason| (Error::AgentPreflight, Some(reason));
-    let http = Http::authenticated().map_err(preflight)?;
-    let target = Client::read_with(&http, |mut client| {
-        let project = client.project(&request.repo)?;
-        if project.metadata.visibility != Visibility::Public {
-            return Err(ReadIssue::AgentTargetNotPublic);
+    // Only read-only preflight can restart. Never retry a dispatch POST, even if
+    // GitHub returns a throttle or the acknowledgement is lost.
+    let target = {
+        let signal = (!request.detach).then(Interrupt::install).flatten();
+        let timing = signal
+            .as_ref()
+            .map(|s| Timing::new(s, Duration::from_secs(300)));
+        loop {
+            let checked = http.monitor.check(true).and_then(|_| {
+                Client::read_with(http, |mut client| {
+                    let project = client.project(&request.repo)?;
+                    if project.metadata.visibility != Visibility::Public {
+                        return Err(ReadIssue::AgentTargetNotPublic);
+                    }
+                    client.verify_codex_workflow(&project, request.fast)?;
+                    Ok(project.metadata)
+                })
+            });
+            if let Some(timing) = &timing {
+                timing.remaining().map_err(preflight)?;
+                if matches!(checked, Err(ReadIssue::RateLimited))
+                    && http.resume_after_limit(timing, true).map_err(preflight)?
+                {
+                    continue;
+                }
+            }
+            break checked.map_err(preflight)?;
         }
-        client.verify_codex_workflow(&project, request.fast)?;
-        Ok(project.metadata)
-    })
-    .map_err(preflight)?;
+    };
 
     let invalid = (Error::AgentPromptRequired, None);
     let too_large = (Error::AgentInputsTooLarge, None);
@@ -176,6 +211,7 @@ fn prepare(
     if body["inputs"].to_string().len() > MAX_INPUT_BYTES {
         return Err(too_large);
     }
+    http.monitor.check(false).map_err(preflight)?;
     let local = |error| (status::journal_error(error), None);
     let journal = open_journal(&journal::request_path().map_err(local)?).map_err(local)?;
     let bytes = serde_json::to_vec(&claim).expect("serializable Codex claim");
@@ -191,7 +227,7 @@ fn prepare(
     {
         return Err((Error::SubmissionConflict, None));
     }
-    Ok((Saved { id, journal, claim }, http, body))
+    Ok((Saved { id, journal, claim }, body))
 }
 
 pub(crate) fn load(id: Id) -> Option<Saved> {
@@ -295,6 +331,17 @@ impl Saved {
         stdout: &mut impl Write,
         progress: &mut impl Write,
     ) -> io::Result<u8> {
+        self.run_with_http(action, format, stdout, progress, Http::for_codex())
+    }
+
+    fn run_with_http(
+        self,
+        action: Action<'_>,
+        format: Format,
+        stdout: &mut impl Write,
+        progress: &mut impl Write,
+        http: Result<Http, ReadIssue>,
+    ) -> io::Result<u8> {
         let timeout = match action {
             Action::Wait(timeout) | Action::Attached(timeout) => timeout,
             _ => Duration::from_secs(90),
@@ -304,7 +351,9 @@ impl Saved {
                 return Ok(self.error(Error::WaitSignalUnavailable, None));
             };
             let timing = Timing::new(&signal, timeout);
-            let record = self.follow(&action, &timing, update)?.codex_reconnect();
+            let record = self
+                .follow(&action, &timing, update, http)?
+                .codex_reconnect();
             Ok(match action {
                 Action::Wait(_) => record.into_wait(),
                 Action::Attached(_) | Action::Fetch(_) => record.into_fetch(),
@@ -319,14 +368,14 @@ impl Saved {
         action: &Action<'_>,
         timing: &Timing<'_, impl Clock>,
         update: &mut dyn FnMut(&Record) -> io::Result<()>,
+        http: Result<Http, ReadIssue>,
     ) -> io::Result<Record> {
-        let waiting = matches!(action, Action::Wait(_) | Action::Attached(_));
-        let mut binding = match self.binding() {
+        let binding = match self.binding() {
             Ok(binding) => binding,
             Err(error) => return Ok(self.error(status::journal_error(error), None)),
         };
-        let mut record = binding.map(|id| self.bound(id));
-        let http = match Http::authenticated() {
+        let record = binding.map(|id| self.bound(id));
+        let http = match http {
             Ok(http) => http,
             Err(reason) => {
                 return Ok(match record {
@@ -335,10 +384,37 @@ impl Saved {
                 });
             }
         };
+        let result = self.observe(action, timing, update, binding, record, &http)?;
+        Ok(result.with_quota(&http.monitor))
+    }
+
+    fn observe(
+        &self,
+        action: &Action<'_>,
+        timing: &Timing<'_, impl Clock>,
+        update: &mut dyn FnMut(&Record) -> io::Result<()>,
+        mut binding: Option<NonZeroU64>,
+        mut record: Option<Record>,
+        http: &Http,
+    ) -> io::Result<Record> {
+        let waiting = matches!(action, Action::Wait(_) | Action::Attached(_));
         let mut lookups = 1;
         let mut first_read = true;
         loop {
-            let observed = self.read(&http, binding, timing);
+            let observed = http
+                .monitor
+                .check(false)
+                .and_then(|_| self.read(http, binding, timing));
+            let observed = match observed {
+                Err(ReadIssue::RateLimited) if waiting => {
+                    match http.resume_after_limit(timing, false) {
+                        Ok(true) => continue,
+                        Ok(false) => Err(ReadIssue::RateLimited),
+                        Err(reason) => Err(reason),
+                    }
+                }
+                result => result,
+            };
             let (run, timeline) = match timing.remaining().and(observed) {
                 Ok(observed) => observed,
                 Err(reason)
@@ -406,7 +482,17 @@ impl Saved {
                 update(&current)?;
             }
             if let Ok(Some(terminal)) = terminal {
-                let result = self.collect(&http, run, &sha, action, timing);
+                let result = self.collect(http, run, &sha, action, timing);
+                if matches!(result, Err(Failure::OutputRateLimited)) && waiting {
+                    match http.resume_after_limit(timing, false) {
+                        Ok(true) => {
+                            record = Some(current);
+                            continue;
+                        }
+                        Ok(false) => {}
+                        Err(reason) => return Ok(current.finish_wait(WaitEnd::Read(reason))),
+                    }
+                }
                 return Ok(match result {
                     Ok(Some(report)) => current.codex_finished(report),
                     Ok(None) => current.codex_available(),
@@ -420,7 +506,7 @@ impl Saved {
                     current
                 });
             }
-            if let Err(reason) = timing.pause() {
+            if let Err(reason) = http.monitor.wait_for_hint(self.claim.via_id, run, timing) {
                 return Ok(current.finish_wait(WaitEnd::Read(reason)));
             }
             record = Some(current);

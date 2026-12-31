@@ -49,6 +49,8 @@ Add `--fast` before `--` to request [Fast mode](docs/cli.md#codex-fast-mode) for
 
 The CLI waits for Codex, prints the reply, and saves the patch under `gh-offload-results/REQUEST_ID/`. Add `--detach` to get the request ID immediately. [Follow the run and fetch its files](docs/cli.md#run-codex-on-a-github-machine).
 
+When several threads wait on Codex jobs, [share completion notifications](services/monitor/README.md) to reduce GitHub API calls. The Rust CLI reports GitHub quota and reset times when available.
+
 The [gh-offload-codex shell helper](scripts/gh-offload-codex) remains available as a fallback for Codex jobs.
 
 Codex uses the operator's ChatGPT subscriptions without any sign-in on the runner. The runner joins the operator's NetBird network as a temporary peer that can reach only Switcher's sharing port on the operator's server, and Codex's requests go through that [Switcher](https://github.com/00xmario/Switcher). Tokens and their refreshes stay on the server. Details are in [codex-agent.yml](.github/workflows/codex-agent.yml).

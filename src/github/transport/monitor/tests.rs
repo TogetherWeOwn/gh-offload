@@ -1,0 +1,216 @@
+use super::*;
+use serde_json::json;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
+
+fn config(origin: &str, token: &str) -> Option<feed::Config> {
+    feed::Config::parse(
+        &serde_json::to_vec(&json!({
+            "origin":origin, "repository_ids":[11], "read_token":token
+        }))
+        .unwrap(),
+    )
+}
+
+fn fixture(dir: &std::path::Path) -> Shared {
+    Shared {
+        dir: dir.to_owned(),
+        feed: config("https://monitor.invalid", &"a".repeat(64)).unwrap(),
+    }
+}
+
+#[test]
+fn config_requires_dedicated_https_origin_and_token() {
+    for invalid in [
+        "http://monitor.invalid",
+        "https://monitor.invalid/path",
+        "https://user@monitor.invalid",
+        "https://monitor.invalid?x",
+        "https://monitor.invalid:443",
+    ] {
+        assert!(config(invalid, &"f".repeat(64)).is_none());
+    }
+    for invalid in ["", "ghs_example", &"g".repeat(64), &"F".repeat(64)] {
+        assert!(config("https://monitor.invalid", invalid).is_none());
+    }
+}
+
+#[test]
+fn quota_never_moves_backwards_or_leaks_header_text() {
+    let later = Quota {
+        remaining: Some(21),
+        reset_at: Some(200),
+        ..Default::default()
+    };
+    let older = Quota {
+        remaining: Some(65),
+        reset_at: Some(200),
+        ..Default::default()
+    };
+    assert_eq!(older.merge(Some(later), 100).remaining, Some(21));
+    assert!(later.preserve_dispatches(199));
+    assert!(!later.preserve_dispatches(200));
+    assert!(!older.preserve_dispatches(100));
+    let mut headers = HeaderMap::new();
+    headers.insert("x-ratelimit-remaining", "0".parse().unwrap());
+    headers.insert("x-ratelimit-reset", "170".parse().unwrap());
+    headers.insert("retry-after", "120".parse().unwrap());
+    headers.insert("x-ratelimit-resource", "untrusted".parse().unwrap());
+    let q = Quota::sample(StatusCode::FORBIDDEN, &headers, 100).unwrap();
+    assert_eq!(q.delay(100, false), 121);
+    assert_eq!(later.merge(Some(q), 100).delay(150, false), 71);
+    assert!(!serde_json::to_string(&q).unwrap().contains("untrusted"));
+    assert_eq!(later.merge(Some(q), 221).delay(221, true), 0);
+    let next = Quota {
+        reset_at: Some(300),
+        remaining: Some(5000),
+        ..Default::default()
+    };
+    assert_eq!(next.merge(Some(later), 201).remaining, Some(5000));
+}
+
+struct Timer {
+    instant: Cell<Instant>,
+    interrupt_after: Option<Instant>,
+}
+impl Clock for Timer {
+    fn now(&self) -> Instant {
+        self.instant.get()
+    }
+    fn interrupted(&self) -> bool {
+        self.interrupt_after.is_some_and(|t| self.now() >= t)
+    }
+    fn sleep(&self, duration: Duration) {
+        self.instant.set(self.now() + duration)
+    }
+}
+
+#[test]
+fn interrupted_cooldown_and_wait_deadline_stop_recovery() {
+    let monitor = Monitor::default();
+    monitor.quota.set(Some(Quota {
+        retry_at: Some(now() + 180),
+        ..Default::default()
+    }));
+    let start = Instant::now();
+    let clock = Timer {
+        instant: Cell::new(start),
+        interrupt_after: Some(start + Duration::from_secs(5)),
+    };
+    assert_eq!(
+        monitor.retry(&Timing::new(&clock, Duration::from_secs(120)), false),
+        Ok(false)
+    );
+    assert_eq!(clock.now(), start);
+    assert_eq!(
+        monitor.retry(&Timing::new(&clock, Duration::from_secs(300)), false),
+        Err(ReadIssue::WaitInterrupted)
+    );
+}
+
+#[test]
+fn one_hundred_waiters_share_a_single_refresh_then_recover_from_a_dropped_reader() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = fixture(dir.path());
+    let calls = AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..100 {
+            s.spawn(|| {
+                shared
+                    .refresh(100, |after| {
+                        assert_eq!(after, 0);
+                        calls.fetch_add(1, Ordering::Relaxed);
+                        serde_json::from_str(r#"{"events":[{"id":10,"repo":11,"run":421}]}"#).ok()
+                    })
+                    .unwrap();
+            });
+        }
+    });
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    let stalled = shared.lock("feed.lock").unwrap();
+    stalled.lock().unwrap();
+    shared
+        .refresh(106, |_| panic!("reader already running"))
+        .unwrap();
+    drop(stalled);
+    shared
+        .refresh(106, |after| {
+            assert_eq!(after, 10);
+            None
+        })
+        .unwrap();
+    shared
+        .refresh(135, |_| panic!("back off after failed refresh"))
+        .unwrap();
+    shared
+        .refresh(136, |after| {
+            assert_eq!(after, 10);
+            serde_json::from_str(r#"{"events":[{"id":9,"repo":11,"run":420}]}"#).ok()
+        })
+        .unwrap();
+    shared
+        .refresh(167, |after| {
+            assert_eq!(after, 10);
+            serde_json::from_str(r#"{"events":[{"id":12,"repo":11,"run":422}]}"#).ok()
+        })
+        .unwrap();
+    shared
+        .refresh(173, |after| {
+            assert_eq!(after, 12);
+            None
+        })
+        .unwrap();
+}
+
+#[test]
+fn missing_and_unmatched_events_fall_back_unless_dispatch_budget_is_low() {
+    use std::num::NonZeroU64;
+    let dir = tempfile::tempdir().unwrap();
+    let shared = fixture(dir.path());
+    let monitor = Monitor {
+        active: true,
+        shared: Some(shared),
+        ..Monitor::default()
+    };
+    let shared = monitor.shared.as_ref().unwrap();
+    monitor.last_hint.set(1);
+    for (down, reserve, elapsed) in [(true, false, 120), (false, false, 240), (false, true, 330)] {
+        shared
+            .save(
+                "feed.json",
+                &json!({
+                    "events":[{"id":1,"repo":11,"run":421},{"id":2,"repo":22,"run":421},{"id":3,"repo":11,"run":422}],
+                    "refresh_at":now()+60,"unavailable":down
+                }),
+            )
+            .unwrap();
+        if reserve {
+            shared
+                .record(Quota {
+                    remaining: Some(64),
+                    reset_at: Some(now() + 600),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        let start = Instant::now();
+        let clock = Timer {
+            instant: Cell::new(start),
+            interrupt_after: None,
+        };
+        let outcome = monitor.wait_for_hint(
+            NonZeroU64::new(11).unwrap(),
+            NonZeroU64::new(421).unwrap(),
+            &Timing::new(&clock, Duration::from_secs(330)),
+        );
+        assert_eq!(
+            outcome,
+            if reserve {
+                Err(ReadIssue::WaitTimedOut)
+            } else {
+                Ok(())
+            }
+        );
+        assert_eq!(clock.now() - start, Duration::from_secs(elapsed));
+    }
+}

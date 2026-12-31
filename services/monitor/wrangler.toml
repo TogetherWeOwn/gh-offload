@@ -1,0 +1,24 @@
+name = "gh-offload-monitor"
+main = "build/index.js"
+compatibility_date = "2025-09-01"
+preview_urls = false
+
+[build]
+command = "worker-build --release --no-opt . --locked"
+
+[observability]
+enabled = false
+
+[secrets]
+required = ["WEBHOOK_SECRET", "READ_TOKEN"]
+
+[vars]
+ALLOWED_REPOSITORY_IDS = ""
+
+[[d1_databases]]
+binding = "DB"
+database_name = "gh-offload-monitor"
+database_id = "00000000-0000-0000-0000-000000000000"
+
+[triggers]
+crons = ["0 * * * *"]

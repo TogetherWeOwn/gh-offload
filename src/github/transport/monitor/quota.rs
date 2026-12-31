@@ -1,0 +1,84 @@
+use super::super::{artifacts, backoff_requested};
+use super::{Shared, now};
+use serde::{Deserialize, Serialize};
+use ureq::http::{HeaderMap, StatusCode};
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+pub(crate) struct Quota {
+    pub(crate) limit: Option<u64>,
+    pub(crate) remaining: Option<u64>,
+    pub(crate) reset_at: Option<u64>,
+    pub(crate) resource: Option<Resource>,
+    pub(crate) retry_at: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Resource {
+    Core,
+    Other,
+}
+
+impl Quota {
+    pub(super) fn sample(status: StatusCode, headers: &HeaderMap, now: u64) -> Option<Self> {
+        let number = |name: &str| headers.get(name)?.to_str().ok()?.parse::<u64>().ok();
+        let remaining = number("x-ratelimit-remaining");
+        let retry_at = backoff_requested(status, headers).then(|| {
+            now.saturating_add(artifacts::retry_seconds_at(headers, now))
+                .saturating_add(1)
+        });
+        if remaining.is_none() && retry_at.is_none() {
+            return None;
+        }
+        let resource = headers
+            .get("x-ratelimit-resource")
+            .map(|value| match value.as_bytes() {
+                b"core" => Resource::Core,
+                _ => Resource::Other,
+            });
+        Some(Self {
+            resource,
+            limit: number("x-ratelimit-limit"),
+            remaining,
+            reset_at: number("x-ratelimit-reset"),
+            retry_at,
+        })
+    }
+
+    pub(super) fn merge(self, prior: Option<Self>, now: u64) -> Self {
+        let Some(prior) = prior else {
+            return self;
+        };
+        let mut merged = self;
+        // Parallel responses can arrive out of order within the same window.
+        if prior.reset_at > Some(now)
+            && (prior.reset_at > self.reset_at
+                || (prior.reset_at == self.reset_at && prior.remaining < self.remaining))
+        {
+            merged = prior;
+        }
+        merged.retry_at = prior.retry_at.max(self.retry_at).filter(|at| *at > now);
+        merged
+    }
+
+    pub(crate) fn delay(self, now: u64, dispatch: bool) -> u64 {
+        let mut until = self.retry_at.unwrap_or(0);
+        if dispatch && self.remaining.is_some_and(|left| left < 4) {
+            until = until.max(self.reset_at.unwrap_or(0));
+        }
+        until.saturating_sub(now)
+    }
+
+    pub(super) fn preserve_dispatches(self, now: u64) -> bool {
+        self.reset_at > Some(now) && self.remaining.is_some_and(|left| left <= 64)
+    }
+}
+
+impl Shared {
+    pub(super) fn record(&self, sample: Quota) -> std::io::Result<()> {
+        let lock = self.lock("quota.lock")?;
+        lock.lock()?;
+        let merged = sample.merge(self.load("quota.json").unwrap_or_default(), now());
+        self.save("quota.json", &merged)
+    }
+}
