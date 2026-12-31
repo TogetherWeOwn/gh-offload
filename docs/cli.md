@@ -40,7 +40,9 @@ GitHub checks out the target's default branch unless you select `--sha FULL_SHA`
 
 The runner timeout defaults to 60 minutes and accepts 5 to 300 whole minutes. The attached client allows five extra minutes for queueing and collection. If the client times out, reconnect with the same request ID.
 
-[Prepare the target project](#prepare-a-repository-for-codex) before its first job. [GitHub's Actions terms](https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features#actions) tie hosted work to the software project associated with the workflow repository. The run URL, logs and artifacts belong to the target project. The job checks out that project under `work/`. For a review, pin the commit with `--sha` and verify `repo` and `base_sha` in the returned `result.json`.
+[Prepare the target project](#prepare-a-repository-for-codex) before its first job. [GitHub's Actions terms](https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features#actions) tie hosted work to the software project associated with the workflow repository. The run URL, logs and artifacts belong to the target project. The job checks out one commit under `work/`.
+
+For a [pull request review](../.agents/skills/gh-offload/references/codex.md#review-a-pull-request), pin the head with `--sha`. Include the exact comparison SHAs in the prompt and state whether Codex may fetch them from the same public repository. Verify `repo` and `base_sha` in `result.json`. Here `base_sha` is the checked-out PR head. Check `stderr.txt` and `transcript.txt` for command output. Treat any unverified comparison as incomplete, even with exit 0.
 
 Omit `--via` and unset `GH_OFFLOAD_AGENT_REPO`. For compatibility, `--via` takes precedence over that variable. If set, the effective value must match `--repo`. A conflicting value stops dispatch. Existing request IDs still resolve on their original host. Never submit the prompt again to move an existing job.
 
