@@ -253,6 +253,67 @@ fn assert_unverified(result: &Value, conclusion: &str, code: &str) {
     }
 }
 
+fn artifact_listing(job: &str, kind: Archive) -> ApiReply {
+    let zip = archive(job, kind);
+    ApiReply::json(json!({"total_count":1,"artifacts":[{
+        "id":732,"name":format!("codex-result-{job}"),"expired":false,
+        "expires_at":"2099-01-01T00:00:00Z","size_in_bytes":zip.len(),
+        "digest":format!("sha256:{}", crate::actions::artifacts::sha256_hex(&Sha256::digest(&zip))),
+        "workflow_run":{"id":421,"repository_id":11,"head_repository_id":11,"head_sha":SHA}
+    }]}))
+}
+
+#[test]
+fn storage_limit_stops_collection_and_reports_the_longer_cooldown() {
+    for (remaining, seconds) in [(100, 2), (0, 2), (0, 600)] {
+        let job = Mutex::new(String::new());
+        loopback_with_post(
+            POST,
+            || true,
+            |_, path, count, body| match path {
+                POST => {
+                    assert_eq!(count, 1);
+                    *job.lock().unwrap() = body["inputs"]["job_id"].as_str().unwrap().to_owned();
+                    crate::actions::public_run::tests::ack(421)
+                }
+                RUN_URL => ApiReply::json(workflow_run(&job.lock().unwrap(), 421, "completed")),
+                ARTIFACTS => artifact_listing(&job.lock().unwrap(), Archive::Valid),
+                "/repos/example/checks/actions/artifacts/732/zip" => {
+                    let reset = time::OffsetDateTime::now_utc().unix_timestamp() + seconds;
+                    ApiReply::Http(
+                        302,
+                        format!(
+                            "Location: https://{}{STORAGE}\r\nX-RateLimit-Remaining: {remaining}\r\nX-RateLimit-Reset: {reset}\r\n",
+                            fixture::STORAGE_HOST
+                        ),
+                        vec![],
+                    )
+                }
+                _ => ready(path),
+            },
+            |endpoint| {
+                serve_download(
+                    || Reply::new(STORAGE, 429, "Retry-After: 120\r\n", vec![]),
+                    |storage| {
+                        let args = [BASE, &["--json", "--", "test"]].concat();
+                        let result: Value =
+                            serde_json::from_str(&cli(endpoint, Some(storage), &args, 3)).unwrap();
+                        assert_eq!(result["outcome"], "unknown");
+                        assert_eq!(result["request_id"], *job.lock().unwrap());
+                        let delay = result["error"]["retry_after_seconds"].as_u64().unwrap();
+                        if seconds > 120 {
+                            assert!(delay > 590 && delay <= 601);
+                        } else {
+                            assert_eq!(delay, 120);
+                        }
+                        assert!(result["next_action"].as_str().unwrap().contains("fetch"));
+                    },
+                )
+            },
+        );
+    }
+}
+
 #[test]
 fn attached_and_detached_runs_verify_the_archive_before_returning_codex_exit() {
     for (attached, kind, conclusion) in [
@@ -289,16 +350,7 @@ fn attached_and_detached_runs_verify_the_archive_before_returning_codex_exit() {
                 }
                 LIST => listing(vec![completed()]),
                 RUN_URL => ApiReply::json(completed()),
-                ARTIFACTS => {
-                    let job = job.lock().unwrap();
-                    let zip = archive(&job, kind);
-                    ApiReply::json(json!({"total_count":1,"artifacts":[{
-                        "id":732,"name":format!("codex-result-{job}"),"expired":false,
-                        "expires_at":"2099-01-01T00:00:00Z","size_in_bytes":zip.len(),
-                        "digest":format!("sha256:{}", crate::actions::artifacts::sha256_hex(&Sha256::digest(&zip))),
-                        "workflow_run":{"id":421,"repository_id":11,"head_repository_id":11,"head_sha":SHA}
-                    }]}))
-                }
+                ARTIFACTS => artifact_listing(&job.lock().unwrap(), kind),
                 "/repos/example/checks/actions/artifacts/732/zip" => ApiReply::Http(
                     302,
                     format!("Location: https://{}{STORAGE}\r\n", fixture::STORAGE_HOST),
@@ -807,4 +859,265 @@ fn historical_claim_still_reconnects_on_the_original_host_without_enrollment() {
             }
         },
     );
+}
+
+fn enable_monitor(endpoint: &Endpoint) -> crate::journal::Journal {
+    let dir = endpoint.journal.with_file_name("codex-monitor");
+    let journal = crate::journal::Journal::open(&dir).unwrap();
+    journal
+        .publish(
+            "config.json",
+            &serde_json::to_vec(&json!({
+                "origin":"https://monitor.invalid",
+                "read_token":"a".repeat(64),
+                "repository_ids":[11]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    journal
+}
+
+#[test]
+fn shared_codex_quota_prevents_a_second_submission_without_an_api_call() {
+    for (status, remaining) in [(200, 3), (403, 0), (429, 200)] {
+        loopback_with_post(
+            POST,
+            || true,
+            |_, path, count, _| {
+                assert_eq!(count, 1, "second dispatch should not contact GitHub");
+                if path == POST || status != 200 {
+                    assert_eq!(
+                        path,
+                        if status == 200 {
+                            POST
+                        } else {
+                            "/repos/example/checks"
+                        }
+                    );
+                    let retry = if status == 429 {
+                        "Retry-After: 120\r\n"
+                    } else {
+                        ""
+                    };
+                    ApiReply::Http(
+                        status,
+                        format!(
+                            "{retry}X-RateLimit-Limit: 5000\r\nX-RateLimit-Remaining: {remaining}\r\nX-RateLimit-Reset: 4102444800\r\nX-RateLimit-Resource: core\r\n"
+                        ),
+                        vec![],
+                    )
+                } else {
+                    ready(path)
+                }
+            },
+            |endpoint| {
+                enable_monitor(endpoint);
+                let (_, first) = stdin_dispatch(endpoint, PROMPT.as_bytes());
+                assert_eq!(first["github_quota"]["remaining"], remaining);
+                let (code, second) = stdin_dispatch(endpoint, PROMPT.as_bytes());
+                assert_eq!(code, 2);
+                assert_eq!(second["github_quota"]["resource"], "core");
+                assert_eq!(second["error"]["reason"], "rate_limited");
+                assert!(second["error"]["retry_after_seconds"].as_u64().unwrap() > 0);
+                assert!(!second.to_string().contains(&"a".repeat(64)));
+            },
+        );
+    }
+}
+
+#[test]
+fn codex_wait_recovers_a_throttled_read_but_verifies_each_completion_hint() {
+    let job = Mutex::new(String::new());
+    loopback_with_post(
+        POST,
+        || true,
+        |_, path, count, body| match path {
+            POST => {
+                assert_eq!(count, 1);
+                *job.lock().unwrap() = body["inputs"]["job_id"].as_str().unwrap().to_owned();
+                crate::actions::public_run::tests::ack(421)
+            }
+            RUN_URL => match count {
+                1 => ApiReply::Http(429, "Retry-After: 0\r\n".into(), vec![]),
+                2 => ApiReply::json(workflow_run(&job.lock().unwrap(), 421, "in_progress")),
+                3 => ApiReply::json(workflow_run("wrong job", 421, "completed")),
+                _ => panic!("unexpected retry"),
+            },
+            _ => ready(path),
+        },
+        |endpoint| {
+            let journal = enable_monitor(endpoint);
+            let time = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            journal.publish("feed.json",&serde_json::to_vec(&json!({
+                "events":[{"id":1,"repo":11,"run":421}], "refresh_at":time+50,"unavailable":false
+            })).unwrap()).unwrap();
+            let (code, result) = stdin_dispatch(endpoint, PROMPT.as_bytes());
+            assert_eq!(code, 0);
+            let id = result["request_id"].as_str().unwrap();
+            let output = cli(
+                endpoint,
+                None,
+                &["wait", id, "--timeout", "11", "--json"],
+                3,
+            );
+            let record: Value = serde_json::from_str(&output).unwrap();
+            assert_eq!(record["remote"]["run_id"], "421");
+            assert_eq!(record["error"]["reason"], "identity_mismatch");
+        },
+    );
+}
+
+#[test]
+fn attached_codex_rechecks_preflight_but_never_retries_a_throttled_post() {
+    loopback_with_post(
+        POST,
+        || true,
+        |_, path, count, _| match (path, count) {
+            ("/repos/example/checks", 1) => {
+                ApiReply::Http(429, "Retry-After: 0\r\n".into(), vec![])
+            }
+            (POST, 1) => ApiReply::Http(429, "Retry-After: 120\r\n".into(), vec![]),
+            (POST, _) => panic!("a throttled submission must not be repeated"),
+            _ => ready(path),
+        },
+        |endpoint| {
+            let args = [BASE, &["--json", "--", "test"]].concat();
+            let output = cli(endpoint, None, &args, 2);
+            let record: Value = serde_json::from_str(&output).unwrap();
+            assert_eq!(record["phase"], "dispatch");
+            assert_eq!(record["error"]["reason"], "rate_limited");
+            assert!(record["error"]["retry_after_seconds"].as_u64().unwrap() >= 119);
+            assert!(endpoint.journal.exists());
+        },
+    );
+}
+
+#[test]
+fn codex_distinguishes_permission_failures_from_headerless_secondary_throttling() {
+    for (message, expected) in [
+        (
+            "You have exceeded a secondary rate limit. Please wait a few minutes before you try again.",
+            "rate_limited",
+        ),
+        ("Resource not accessible by integration", "forbidden"),
+        (
+            &format!(
+                "You have exceeded a secondary rate limit. {}",
+                "x".repeat(8192)
+            ),
+            "forbidden",
+        ),
+    ] {
+        for on_submit in [false, true] {
+            loopback_with_post(
+                POST,
+                || true,
+                |_, path, count, _| {
+                    assert_eq!(count, 1);
+                    if on_submit && path != POST {
+                        return ready(path);
+                    }
+                    ApiReply::Http(
+                        403,
+                        "X-RateLimit-Remaining: 150\r\n".into(),
+                        serde_json::to_vec(&json!({"message":message})).unwrap(),
+                    )
+                },
+                |endpoint| {
+                    let (code, record) = stdin_dispatch(endpoint, PROMPT.as_bytes());
+                    assert_eq!(code, 2);
+                    assert_eq!(record["error"]["reason"], expected);
+                    assert_eq!(record["github_quota"]["remaining"], 150);
+                    assert_eq!(
+                        record["error"]["retry_after_seconds"].is_number(),
+                        expected == "rate_limited"
+                    );
+                    assert!(!record.to_string().contains(message));
+                },
+            );
+        }
+    }
+}
+
+#[test]
+fn codex_checks_the_remaining_cost_after_each_preflight_response() {
+    for budget in [2, 3] {
+        loopback_with_post(
+            POST,
+            || true,
+            |_, path, count, _| {
+                assert_eq!(count, 1);
+                let remaining = match path {
+                    "/repos/example/checks" => budget,
+                    ENROLLMENT if budget == 3 => 2,
+                    FILE if budget == 3 => 1,
+                    POST if budget == 3 => return crate::actions::public_run::tests::ack(421),
+                    _ => panic!("cannot afford {path}"),
+                };
+                let ApiReply::Http(status, _, body) = ready(path) else {
+                    panic!()
+                };
+                ApiReply::Http(
+                    status,
+                    format!(
+                        "X-RateLimit-Remaining: {remaining}\r\nX-RateLimit-Reset: 4102444800\r\n"
+                    ),
+                    body,
+                )
+            },
+            |endpoint| {
+                enable_monitor(endpoint);
+                let (code, record) = stdin_dispatch(endpoint, PROMPT.as_bytes());
+                if budget == 2 {
+                    assert_eq!(code, 2);
+                    assert_eq!(record["error"]["reason"], "rate_limited");
+                    assert!(!endpoint.journal.exists());
+                } else {
+                    assert_eq!(code, 0);
+                    assert_eq!(record["remote"]["run_id"], "421");
+                }
+            },
+        );
+    }
+}
+
+#[test]
+fn codex_incomplete_quota_headers_cannot_hide_a_low_preflight_budget() {
+    for cached in [Some(100), None] {
+        for reset in ["", "X-RateLimit-Reset: 4102444800\r\n"] {
+            loopback_with_post(
+                POST,
+                || true,
+                |_, path, count, _| {
+                    assert_eq!(count, 1);
+                    assert_eq!(path, "/repos/example/checks");
+                    ApiReply::Http(
+                        200,
+                        format!("X-RateLimit-Remaining: 2\r\n{reset}"),
+                        repo().to_string().into_bytes(),
+                    )
+                },
+                |endpoint| {
+                    enable_monitor(endpoint)
+                        .publish(
+                            "quota.json",
+                            &serde_json::to_vec(&json!({
+                                "remaining":cached,"reset_at":4102444800_u64,"retry_at":42
+                            }))
+                            .unwrap(),
+                        )
+                        .unwrap();
+                    let (code, record) = stdin_dispatch(endpoint, PROMPT.as_bytes());
+                    assert_eq!(code, 2);
+                    assert_eq!(record["github_quota"]["remaining"], 2);
+                    assert_eq!(record["error"]["reason"], "rate_limited");
+                    assert!(!endpoint.journal.exists());
+                },
+            );
+        }
+    }
 }

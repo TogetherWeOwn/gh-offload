@@ -96,7 +96,12 @@ impl<'a> ArtifactTransport<'a> {
         let mut response = request
             .call()
             .map_err(|_| ArtifactError::TransportFailure)?;
-        check_status(&response, StatusCode::OK)?;
+        let status = check_status(&response, StatusCode::OK);
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Err(ArtifactError::RateLimited { retry_after }) = &status {
+            self.api.monitor.note_storage_limit(*retry_after);
+        }
+        status?;
         if single_header(response.headers(), header::CONTENT_ENCODING)?
             .is_some_and(|encoding| !encoding.eq_ignore_ascii_case("identity"))
         {
@@ -148,7 +153,13 @@ impl<'a> ArtifactTransport<'a> {
     fn api_get(&self, path: &str) -> Result<Response<Body>, ArtifactError> {
         self.api
             .request_get(path, JSON, (self.budget)()?)
-            .map_err(|_| ArtifactError::TransportFailure)
+            .map_err(|issue| match issue {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                super::ReadIssue::RateLimited => ArtifactError::RateLimited {
+                    retry_after: Duration::from_secs(self.api.monitor.delay(false).unwrap_or(1)),
+                },
+                _ => ArtifactError::TransportFailure,
+            })
     }
 }
 
@@ -208,6 +219,12 @@ fn limit_error(headers: &HeaderMap) -> ArtifactError {
 }
 
 fn limit_error_at(headers: &HeaderMap, now: u64) -> ArtifactError {
+    ArtifactError::RateLimited {
+        retry_after: Duration::from_secs(retry_seconds_at(headers, now)),
+    }
+}
+
+pub(super) fn retry_seconds_at(headers: &HeaderMap, now: u64) -> u64 {
     let date = |text| {
         httpdate::parse_http_date(text)
             .ok()?
@@ -241,9 +258,7 @@ fn limit_error_at(headers: &HeaderMap, now: u64) -> ArtifactError {
     } else {
         None
     };
-    ArtifactError::RateLimited {
-        retry_after: Duration::from_secs(delays.chain(reset).max().unwrap_or(60)),
-    }
+    delays.chain(reset).max().unwrap_or(60)
 }
 
 #[cfg(test)]

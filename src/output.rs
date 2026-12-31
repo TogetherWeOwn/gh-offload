@@ -437,6 +437,9 @@ pub(crate) struct Record {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[serde(skip_serializing_if = "Option::is_none")]
     codex_failure: Option<crate::actions::fetch::codex::Guidance>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    github_quota: Option<crate::github::transport::monitor::Quota>,
     error: Option<Diagnostic>,
     next_action: Option<Cow<'static, str>>,
     authentication: Option<Authentication>,
@@ -548,6 +551,8 @@ impl Record {
             reply: None,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             codex_failure: None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            github_quota: None,
             error: None,
             next_action: None,
             authentication: None,
@@ -1013,6 +1018,49 @@ impl Record {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn with_quota(
+        mut self,
+        monitor: &crate::github::transport::monitor::Monitor,
+    ) -> Self {
+        self.github_quota = monitor.quota();
+        if let Some(error) = &mut self.error
+            && self.phase == "dispatch"
+            && matches!(error.code, Error::AgentPreflight)
+            && matches!(
+                error.reason,
+                Some(ReadIssue::WaitTimedOut | ReadIssue::WaitInterrupted)
+            )
+        {
+            error.message = "Codex preflight stopped before submission.";
+            self.next_action = Some("No job was submitted. Start a new request when ready.".into());
+            self.outcome = if error.reason == Some(ReadIssue::WaitInterrupted) {
+                Outcome::Cancelled
+            } else {
+                Outcome::TimedOut
+            };
+        }
+        if let Some(error) = &mut self.error
+            && (error.reason == Some(ReadIssue::RateLimited)
+                || matches!(error.code, Error::Fetch(FetchFailure::OutputRateLimited)))
+        {
+            error.retry_after_seconds = monitor
+                .delay(self.phase == "dispatch")
+                .max(monitor.storage_delay());
+            if monitor.storage_delay().is_some() {
+                error.message = "Artifact storage paused this download.";
+                self.next_action = Some(
+                    "Wait for the reported delay, then fetch with the original request ID.".into(),
+                );
+            } else if self.phase == "dispatch" && matches!(error.code, Error::AgentPreflight) {
+                error.message = "GitHub API capacity is temporarily unavailable.";
+                self.next_action =
+                    Some("Wait for GitHub quota before starting a new dispatch.".into());
+            }
+        }
+        self
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn codex_reconnect(mut self) -> Self {
         if matches!(
             self.error.as_ref().and_then(|error| error.reason),
@@ -1446,6 +1494,19 @@ fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
         {
             writeln!(out, "{}", reason.message())?;
         }
+        if let Some(seconds) = error.retry_after_seconds {
+            writeln!(out, "Retry after {seconds} seconds.")?;
+        }
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(quota) = record.github_quota
+        && let (Some(left), Some(limit), Some(reset)) =
+            (quota.remaining, quota.limit, quota.reset_at)
+    {
+        writeln!(
+            out,
+            "GitHub API quota {left}/{limit} remaining, resets at Unix time {reset}."
+        )?;
     }
     if let Some(next) = &record.next_action {
         writeln!(out, "{next}")?;

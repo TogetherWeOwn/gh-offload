@@ -10,7 +10,7 @@ Use this mode when Codex itself should work remotely. With `agent --provider cod
 - The prompt, reply, patch, transcript, and diagnostics are public. Keep unpublished findings out of the job.
 - The Rust CLI accepts `--sha` for a full commit ID. Both clients accept `--ref` for a branch, tag, or commit. Otherwise the runner uses the default branch.
 - State the goal, relevant files, and checks to run. Ask Codex to leave edits uncommitted and report test results. The supplied workflow returns a patch and has read-only repository access.
-- The hosted session is noninteractive. A command that needs approval can fail even if the rest of the assignment succeeds. Ask the agent to report skipped steps. Leave disposable build directories outside the checkout for runner disposal. Keep approval controls in place.
+- The hosted session is noninteractive. A command that needs approval can fail even if the rest of the assignment succeeds. Ask the agent to report skipped steps. Ask the agent to use a fresh temporary directory for scratch files and keep them out of the workflow's reserved `$RUNNER_TEMP/result` directory. Extra files invalidate the result archive. Keep approval controls in place.
 
 ## Review a pull request
 
@@ -86,6 +86,8 @@ An attached run or `fetch` returns the Codex exit code when it verifies the resu
 In `gh-offload-results/REQUEST_ID/`, verify `repo` and `base_sha` in `result.json` against the intended project and commit. If either differs, stop. For a PR review, check that the head is still current. Read `reply.md` if present. Failed jobs can omit it, so check `stderr.txt` and `transcript.txt` for details. Inspect `changes.patch` before applying it. Run the relevant checks in an approved environment before proposing the changes.
 
 ## Handle throttling and failures
+
+Prefer the Rust CLI and one `wait` per job over loops of `status`. On configured hosts, waiters share webhook notifications automatically. Check `github_quota.remaining` and `github_quota.reset_at` (Unix seconds) when present. Honor `error.retry_after_seconds`. A waiting client can resume throttled GitHub reads within its timeout. Never rotate credentials to work around limits.
 
 Save the final JSON even on a nonzero exit. Fetch a completed job with the original request ID. A local timeout or a GitHub read limit leaves the outcome unknown. Respect GitHub's retry delay and reconnect. Never rerun the workflow to discover the result.
 
