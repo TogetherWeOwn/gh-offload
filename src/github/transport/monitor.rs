@@ -162,7 +162,7 @@ impl Monitor {
         self.preflight_cost.set(4);
     }
 
-    pub(crate) fn periodic_reserved(&self) -> bool {
+    fn periodic_reserved(&self) -> bool {
         self.periodic.get() && self.quota().is_some_and(|q| q.preserve_dispatches(now()))
     }
 
@@ -208,7 +208,9 @@ impl Monitor {
             return Ok(false);
         }
         let Some(seconds) = self.delay(dispatch) else {
-            return Ok(false);
+            // Only a local reserve refusal can resume without a cooldown.
+            // before_run_read will wait for a hint or an available budget.
+            return Ok(!dispatch && self.periodic_reserved());
         };
         let mut jitter = [0; 1];
         let _ = getrandom::fill(&mut jitter);

@@ -263,6 +263,35 @@ fn secondary_limits_escalate_then_stop_and_never_shorten_a_server_delay() {
 }
 
 #[test]
+fn periodic_server_throttles_stop_after_three_retries_even_at_the_reserve() {
+    for left in ["64", "65"] {
+        let monitor = Monitor {
+            active: true,
+            periodic: Cell::new(true),
+            ..Monitor::default()
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert("x-ratelimit-remaining", left.parse().unwrap());
+        headers.insert(
+            "x-ratelimit-reset",
+            (now() + 1200).to_string().parse().unwrap(),
+        );
+        let clock = Timer {
+            instant: Cell::new(Instant::now()),
+            interrupt_after: None,
+        };
+        let timing = Timing::new(&clock, Duration::from_secs(3600));
+        for expected in [true, true, true, false] {
+            let before = clock.now();
+            monitor.observe(StatusCode::TOO_MANY_REQUESTS, &headers, false);
+            assert_eq!(monitor.periodic_reserved(), left == "64");
+            assert_eq!(monitor.retry(&timing, false), Ok(expected));
+            assert_eq!(clock.now() > before, expected);
+        }
+    }
+}
+
+#[test]
 fn eventually_consistent_completion_gets_one_extra_read_at_low_budget() {
     use std::num::NonZeroU64;
     let dir = tempfile::tempdir().unwrap();
@@ -561,6 +590,11 @@ fn final_get_rechecks_a_sibling_update_with_the_full_operation_cost() {
         assert_eq!(monitor.quota().unwrap().remaining, Some(left));
         if periodic && !allowed {
             assert!(monitor.periodic_reserved());
+            if left > 0 {
+                let before = clock.now();
+                assert_eq!(monitor.retry(&timing, false), Ok(true));
+                assert_eq!(clock.now(), before);
+            }
             assert_eq!(
                 monitor.before_run_read(repo, Some(run), &timing),
                 Err(ReadIssue::WaitInterrupted)

@@ -409,11 +409,6 @@ impl Saved {
                 .before_run_read(self.claim.via_id, binding, timing)
                 .and_then(|_| self.read(http, binding, timing));
             let observed = match observed {
-                // A sibling may have used the last unreserved request since
-                // before_run_read. Re-enter the interruptible notification wait.
-                Err(ReadIssue::RateLimited) if waiting && http.monitor.periodic_reserved() => {
-                    continue;
-                }
                 Err(ReadIssue::RateLimited) if waiting => {
                     match http.resume_after_limit(timing, false) {
                         Ok(true) => continue,
