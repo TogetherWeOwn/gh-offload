@@ -15,6 +15,7 @@ use crate::github::transport::Http;
 use crate::github::{API_VERSION, ReadIssue};
 use crate::journal::{ClaimError, ClaimStatus, Id, Journal, claim_name};
 use crate::request::{CommitSha, Repository};
+use crate::snapshot::Digest;
 
 const RECORD_VERSION: u8 = 2;
 
@@ -139,6 +140,8 @@ pub(super) struct Intent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     command_fingerprint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) snapshot_digest: Option<Digest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     public_output_fingerprint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     installation: Option<Identity>,
@@ -172,6 +175,7 @@ impl Intent {
         let mut intent = Self {
             intent_id: intent_id.to_string(),
             command_fingerprint: None,
+            snapshot_digest: None,
             public_output_fingerprint: None,
             installation: None,
             repository: policy.repository.as_str().to_owned(),
@@ -280,6 +284,7 @@ impl Record {
                 .intent_id
                 .parse::<Id>()
                 .is_ok_and(|id| id.to_string() == intent.intent_id)
+            || (intent.snapshot_digest.is_some() && !intent.is_detached_command())
             || intent
                 .public_output_fingerprint
                 .as_ref()
@@ -328,6 +333,10 @@ impl Record {
             .as_ref()
             .try_into()
             .expect("SHA-256 contains 32 bytes")
+    }
+
+    pub(crate) fn snapshot_digest(&self) -> Option<&Digest> {
+        self.intent.snapshot_digest.as_ref()
     }
 
     pub(crate) fn repository(&self) -> (&str, NonZeroU64) {

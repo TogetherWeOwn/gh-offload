@@ -13,6 +13,12 @@ pub(super) struct Store {
 
 impl Store {
     pub(super) fn locate() -> Result<Self, Error> {
+        #[cfg(all(test, unix))]
+        if let Some(base) = crate::github::transport::fixture::setup_home() {
+            return Ok(Self {
+                root: base.join("snapshots-v1"),
+            });
+        }
         let base = match std::env::var_os("GH_OFFLOAD_DATA_DIR") {
             Some(path) => PathBuf::from(path),
             None => directories::BaseDirs::new()

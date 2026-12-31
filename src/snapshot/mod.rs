@@ -1,3 +1,5 @@
+#[cfg(unix)]
+pub(crate) mod live;
 mod recipe;
 mod store;
 
@@ -17,6 +19,9 @@ use store::Store;
 pub(crate) enum Error {
     InvalidSnapshotName,
     InvalidSnapshotDigest,
+    SnapshotApprovalRequired,
+    #[cfg(unix)]
+    UnsupportedLiveSnapshot,
     SnapshotNotFound,
     InvalidRecipe,
     UnsupportedRecipeVersion,
@@ -39,6 +44,13 @@ impl Error {
             }
             Self::InvalidSnapshotDigest => {
                 "Select an exact snapshot with sha256: followed by 64 lowercase hexadecimal digits."
+            }
+            Self::SnapshotApprovalRequired => {
+                "Review snapshot show --json and approve publication and execution of that exact recipe with --approve-snapshot sha256:DIGEST."
+            }
+            #[cfg(unix)]
+            Self::UnsupportedLiveSnapshot => {
+                "Public runs require a native linux/amd64 snapshot without images, services or agents."
             }
             Self::SnapshotNotFound => {
                 "No snapshot matches that name or revision in the local store."
@@ -74,11 +86,19 @@ impl Error {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(transparent)]
+#[serde(try_from = "String")]
 pub(crate) struct Digest(String);
 
+impl TryFrom<String> for Digest {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        Self::parse(&text).ok_or("invalid snapshot digest")
+    }
+}
+
 impl Digest {
-    fn parse(text: &str) -> Option<Self> {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
         let hex = text.strip_prefix("sha256:")?;
         (hex.len() == 64 && hex.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')))
             .then(|| Self(text.to_owned()))
