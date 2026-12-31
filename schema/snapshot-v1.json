@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "gh-offload snapshot recipe v1",
+  "description": "Schema for the data parsed from one TOML recipe. The resolved graph must declare a runtime and platform. See docs/snapshots.md for composition and filesystem rules.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version"],
+  "properties": {
+    "version": { "const": 1 },
+    "runtime": { "enum": ["native", "container"] },
+    "platform": {
+      "enum": ["linux/amd64", "linux/arm64", "macos/amd64", "macos/arm64", "windows/amd64", "windows/arm64"]
+    },
+    "image": { "$ref": "#/$defs/image" },
+    "agent": { "enum": ["codex", "claude-code", "antigravity"] },
+    "components": { "type": "array", "items": { "$ref": "#/$defs/component" } },
+    "tools": { "type": "array", "items": { "$ref": "#/$defs/tool" } },
+    "checks": { "type": "array", "items": { "$ref": "#/$defs/check" } },
+    "setup": { "type": "array", "items": { "$ref": "#/$defs/setup" } },
+    "services": { "type": "array", "items": { "$ref": "#/$defs/service" } },
+    "files": { "$ref": "#/$defs/paths" },
+    "cache_inputs": { "$ref": "#/$defs/paths" }
+  },
+  "$defs": {
+    "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" },
+    "digest": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
+    "image": {
+      "type": "string",
+      "pattern": "^([a-z0-9][a-z0-9._:-]*/)*[a-z0-9][a-z0-9._-]*@sha256:[a-f0-9]{64}$",
+      "maxLength": 327
+    },
+    "path": {
+      "type": "string",
+      "pattern": "^([A-Za-z0-9._-]*[A-Za-z0-9_-]/)*[A-Za-z0-9._-]*[A-Za-z0-9_-]$",
+      "maxLength": 240
+    },
+    "paths": { "type": "array", "items": { "$ref": "#/$defs/path" } },
+    "literal": { "type": "string", "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$" },
+    "argv": {
+      "type": "array",
+      "minItems": 1,
+      "prefixItems": [{ "type": "string", "pattern": "^(\\./)?([A-Za-z0-9._-]*[A-Za-z0-9_-]/)*[A-Za-z0-9._-]*[A-Za-z0-9_-]$" }],
+      "items": { "$ref": "#/$defs/literal" }
+    },
+    "timeout": { "type": "integer", "minimum": 1, "maximum": 900 },
+    "component": {
+      "type": "object",
+      "required": ["path", "digest"],
+      "additionalProperties": false,
+      "properties": {
+        "path": { "$ref": "#/$defs/path" },
+        "digest": { "$ref": "#/$defs/digest" }
+      }
+    },
+    "tool": {
+      "type": "object",
+      "required": ["name", "version"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "$ref": "#/$defs/name" },
+        "version": { "type": "string", "pattern": "^v?[0-9]+(\\.[0-9]+)*([+-][A-Za-z0-9.+-]+)?$", "maxLength": 64 }
+      }
+    },
+    "check": {
+      "type": "object",
+      "required": ["argv", "expect_prefix"],
+      "additionalProperties": false,
+      "properties": {
+        "argv": { "$ref": "#/$defs/argv" },
+        "expect_prefix": { "allOf": [{ "$ref": "#/$defs/literal" }, { "minLength": 1 }] }
+      }
+    },
+    "setup": {
+      "type": "object",
+      "required": ["argv", "timeout_seconds"],
+      "additionalProperties": false,
+      "properties": {
+        "argv": { "$ref": "#/$defs/argv" },
+        "timeout_seconds": { "$ref": "#/$defs/timeout" },
+        "cwd": { "anyOf": [{ "const": "." }, { "$ref": "#/$defs/path" }], "default": "." }
+      }
+    },
+    "service": {
+      "type": "object",
+      "required": ["name", "image", "readiness"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "$ref": "#/$defs/name" },
+        "image": { "$ref": "#/$defs/image" },
+        "readiness": { "$ref": "#/$defs/bounded_command" }
+      }
+    },
+    "bounded_command": {
+      "type": "object",
+      "required": ["argv", "timeout_seconds"],
+      "additionalProperties": false,
+      "properties": {
+        "argv": { "$ref": "#/$defs/argv" },
+        "timeout_seconds": { "$ref": "#/$defs/timeout" }
+      }
+    }
+  }
+}

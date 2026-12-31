@@ -9,6 +9,7 @@ use crate::github::{
 };
 use crate::policy::{Plan, Preparation, Task};
 use crate::request::{CommitSha, Publication, ReadMode, Repository};
+use crate::snapshot;
 
 pub(crate) enum Format {
     Terminal,
@@ -33,6 +34,14 @@ pub(crate) enum Error {
     RequestIdUnavailable,
     MetadataUnresolved,
     AgentUnavailable,
+    #[serde(untagged)]
+    Snapshot(snapshot::Error),
+}
+
+impl From<snapshot::Error> for Error {
+    fn from(error: snapshot::Error) -> Self {
+        Self::Snapshot(error)
+    }
 }
 
 impl Error {
@@ -64,6 +73,7 @@ impl Error {
             Self::RequestIdUnavailable => "Could not generate a preview request ID.",
             Self::MetadataUnresolved => "The requested GitHub metadata could not be verified.",
             Self::AgentUnavailable => "Subscription-backed agent jobs are blocked in this preview.",
+            Self::Snapshot(error) => error.message(),
         }
     }
 
@@ -79,6 +89,9 @@ impl Error {
                 "Check GitHub access and the exact repository and commit, then repeat the preview."
             }
             Self::RequestIdUnavailable => "Check that the operating system can supply randomness.",
+            Self::Snapshot(snapshot::Error::SnapshotNotFound) => {
+                "Use snapshot list with the intended repository, or select a retained revision by digest."
+            }
             _ => "Run gh-offload --help to see the preview syntax.",
         }
     }
@@ -89,6 +102,7 @@ impl Error {
 enum Outcome {
     Diagnosed,
     Previewed,
+    Snapshot,
     Refused,
     Unknown,
     InfrastructureFailure,
@@ -118,7 +132,7 @@ pub(crate) struct Record {
     backend: &'static str,
     repo_id: Option<String>,
     source: Option<SourceReport>,
-    snapshot_digest: Option<()>,
+    snapshot_digest: Option<snapshot::Digest>,
     remote: Option<()>,
     phase: &'static str,
     outcome: Outcome,
@@ -131,6 +145,8 @@ pub(crate) struct Record {
     workflow: Option<Observation<Workflow>>,
     plan: Option<Plan>,
     message: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    snapshot: Option<snapshot::Report>,
 }
 
 impl Record {
@@ -154,6 +170,7 @@ impl Record {
             workflow: None,
             plan: None,
             message: None,
+            snapshot: None,
         }
     }
 
@@ -198,15 +215,36 @@ impl Record {
             }
             _ => None,
         };
+        if let Some(report) = prepared.snapshot {
+            result = result.with_snapshot(report);
+        }
         result.with_error(error, reason)
     }
 
     pub(crate) fn error(error: Error) -> Self {
         let outcome = match error {
             Error::RequestIdUnavailable => Outcome::InfrastructureFailure,
+            Error::Snapshot(error) if error.infrastructure() => Outcome::InfrastructureFailure,
             _ => Outcome::Refused,
         };
-        Self::new("preparation", outcome).with_error(Some(error), None)
+        let mut record = Self::new("preparation", outcome);
+        if matches!(error, Error::Snapshot(_)) {
+            record.backend = "local";
+            record.phase = "snapshot";
+        }
+        record.with_error(Some(error), None)
+    }
+
+    pub(crate) fn snapshot(report: snapshot::Report) -> Self {
+        let mut record = Self::new("snapshot", Outcome::Snapshot).with_snapshot(report);
+        record.backend = "local";
+        record
+    }
+
+    fn with_snapshot(mut self, report: snapshot::Report) -> Self {
+        self.snapshot_digest = report.digest().cloned();
+        self.snapshot = Some(report);
+        self
     }
 
     fn with_error(mut self, error: Option<Error>, reason: Option<ReadIssue>) -> Self {
@@ -380,6 +418,9 @@ fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
         for prerequisite in &plan.prerequisites {
             writeln!(out, "  - {}", prerequisite.message())?;
         }
+    }
+    if let Some(snapshot) = &record.snapshot {
+        snapshot.terminal(out)?;
     }
     if let Some(error) = &record.error {
         writeln!(out, "{}", error.message)?;

@@ -1,0 +1,8 @@
+version = 1
+runtime = "native"
+platform = "linux/amd64"
+cache_inputs = ["inputs/cargo-lock-fixture.toml"]
+
+[[components]]
+path = "components/rust-tools.toml"
+digest = "sha256:cde0cac33298a9fdb7c0ff5d34159ca7caccc33f4fed2ee0f6b0a5a549a1e934"

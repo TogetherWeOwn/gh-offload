@@ -6,6 +6,7 @@ use crate::output::Error;
 use crate::request::{
     CommandSummary, Operation, Provider, Publication, ReadMode, Request, Target, Visibility,
 };
+use crate::snapshot;
 
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -157,46 +158,60 @@ pub(crate) struct Preparation {
     pub(crate) target: Option<Target>,
     pub(crate) metadata: Metadata,
     pub(crate) plan: Plan,
+    pub(crate) snapshot: Option<snapshot::Report>,
 }
 
 pub(crate) fn prepare(request: Request) -> Result<Preparation, Error> {
-    let (target, plan_task, publication) = match request.operation {
-        Operation::Doctor(target) => (target, TaskIntent::Doctor, Publication::Protected),
+    let (target, plan_task, publication, snapshot) = match request.operation {
+        Operation::Doctor(target) => (target, TaskIntent::Doctor, Publication::Protected, None),
         Operation::Run {
             repo,
             sha,
             argv,
             publication,
-        } => (
-            Some(Target {
-                repo,
-                sha: Some(sha),
-            }),
-            TaskIntent::Command(argv.summary()),
-            publication,
-        ),
+            snapshot: selector,
+        } => {
+            let snapshot = selector
+                .map(|selector| snapshot::preview(selector, &repo))
+                .transpose()?;
+            (
+                Some(Target {
+                    repo,
+                    sha: Some(sha),
+                }),
+                TaskIntent::Command(argv.summary()),
+                publication,
+                snapshot,
+            )
+        }
         Operation::Agent {
             target,
             provider,
             publication,
-        } => (Some(target), TaskIntent::Agent(provider), publication),
+        } => (Some(target), TaskIntent::Agent(provider), publication, None),
     };
     let id = match plan_task {
         TaskIntent::Doctor => None,
         _ => Some(Id::generate().map_err(|_| Error::RequestIdUnavailable)?),
     };
+    let mode = if snapshot.is_some() {
+        ReadMode::Offline
+    } else {
+        request.mode
+    };
     let metadata = Metadata::inspect(
-        request.mode,
+        mode,
         target.as_ref(),
         !matches!(plan_task, TaskIntent::Agent(_)),
     )
     .map_err(|_| Error::InvalidCredential)?;
-    let plan = plan_task.plan(request.mode, &metadata, publication);
+    let plan = plan_task.plan(mode, &metadata, publication);
     Ok(Preparation {
         id,
         target,
         metadata,
         plan,
+        snapshot,
     })
 }
 
@@ -346,6 +361,7 @@ impl Preparation {
             target: Some(target),
             metadata,
             plan,
+            snapshot: None,
         }
     }
 }

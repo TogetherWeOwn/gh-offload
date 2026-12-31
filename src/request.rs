@@ -168,6 +168,7 @@ pub(crate) enum Operation {
         sha: CommitSha,
         argv: Argv,
         publication: Publication,
+        snapshot: Option<crate::snapshot::Selector>,
     },
     Agent {
         target: Target,
