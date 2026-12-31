@@ -5,10 +5,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
+use ring::digest::{SHA256, digest};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use ureq::tls::{Certificate, RootCerts};
 use ureq::unversioned::resolver::{ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
@@ -49,10 +49,7 @@ fn https_reads_exact_paginated_result_without_forwarding_credentials() {
     assert_eq!(result.identity.name, NAME);
     assert_eq!(result.identity.id.get(), 42);
     assert_eq!(result.identity.archive_size, zip.len());
-    assert_eq!(
-        result.identity.digest,
-        format!("sha256:{:x}", Sha256::digest(&zip))
-    );
+    assert_eq!(result.identity.digest, fixture_digest(&zip));
     assert_eq!(result.result_json, RESULT);
     assert_eq!(log::STATIC_MAX_LEVEL, log::LevelFilter::Off);
 }
@@ -373,6 +370,15 @@ fn archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
     writer.finish().unwrap().into_inner()
 }
 
+fn fixture_digest(zip: &[u8]) -> String {
+    let hex: String = digest(&SHA256, zip)
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("sha256:{hex}")
+}
+
 fn metadata(zip: &[u8]) -> Value {
     json!({
         "id": 42,
@@ -381,7 +387,7 @@ fn metadata(zip: &[u8]) -> Value {
         "archive_download_url": "https://example.invalid/ignored",
         "expired": false,
         "expires_at": "2099-01-01T00:00:00Z",
-        "digest": format!("sha256:{:x}", Sha256::digest(zip)),
+        "digest": fixture_digest(zip),
         "workflow_run": { "id": 17, "repository_id": 3, "head_repository_id": 3, "head_sha": SHA }
     })
 }

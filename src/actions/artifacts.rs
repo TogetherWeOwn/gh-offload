@@ -1,6 +1,7 @@
 //! Read a bounded result artifact for an already-approved public Actions run.
 
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::io::{Cursor, Read};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::time::Duration;
@@ -178,7 +179,11 @@ pub(crate) fn read_with(
     if expiry <= OffsetDateTime::now_utc() {
         return Err(ArtifactError::Expired);
     }
-    if !hex.eq_ignore_ascii_case(&format!("{:x}", Sha256::digest(&zip))) {
+    let mut actual_hex = String::with_capacity(64);
+    for byte in Sha256::digest(&zip).iter() {
+        write!(actual_hex, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    if !hex.eq_ignore_ascii_case(&actual_hex) {
         return Err(ArtifactError::DigestMismatch);
     }
     let result_json = read_zip(&zip)?;
@@ -230,11 +235,12 @@ fn read_zip(bytes: &[u8]) -> Result<Vec<u8>, ArtifactError> {
     let file = archive
         .by_index(0)
         .map_err(|_| ArtifactError::InvalidArchive)?;
+    let attributes = file.external_attributes();
+    let unix_file_type = (attributes >> 16) & 0o170000;
     if file.name_raw() != b"result.json"
         || !file.is_file()
-        || file
-            .unix_mode()
-            .is_some_and(|mode| !matches!(mode & 0o170000, 0 | 0o100000))
+        || !matches!(unix_file_type, 0 | 0o100000)
+        || attributes & 0x18 != 0
         || file.encrypted()
         || !matches!(
             file.compression(),

@@ -119,7 +119,9 @@ fn link_page(query: &str) -> Option<u32> {
     } else {
         (right, left)
     };
-    (size.strip_prefix("per_page=")? == PAGE_SIZE.to_string()).then_some(())?;
+    if size.strip_prefix("per_page=")? != PAGE_SIZE.to_string() {
+        return None;
+    }
     canonical_number(page.strip_prefix("page=")?).filter(|page| *page > 0)
 }
 
@@ -140,7 +142,7 @@ fn storage_uri(raw: &str) -> Option<Uri> {
     if uri.scheme_str() != Some("https")
         || !valid_authority
         || uri.path() == "/"
-        || !uri.query().is_some_and(|query| !query.is_empty())
+        || uri.query().is_none_or(str::is_empty)
     {
         return None;
     }
