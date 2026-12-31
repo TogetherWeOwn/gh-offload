@@ -3,12 +3,15 @@ use ureq::http::HeaderMap;
 use super::{API, Credential, Http, JSON, ReadIssue, read_body};
 use crate::actions::{PAGE_BYTES, PAGE_SIZE, Response, RunPage, RunQuery};
 
-#[derive(Default)]
 pub(crate) struct RunReader {
     http: Option<Http>,
 }
 
 impl RunReader {
+    pub(crate) fn new(http: Option<Http>) -> Self {
+        Self { http }
+    }
+
     pub(crate) fn list(&mut self, query: &RunQuery, page: u32) -> Result<RunPage, ReadIssue> {
         if self.http.is_none() {
             #[cfg(test)]
@@ -22,7 +25,7 @@ impl RunReader {
             }
         }
         let http = self.http.as_ref().expect("HTTP client was initialized");
-        let mut response = http.get_response(&query.path(page), JSON)?;
+        let mut response = http.get_response_with_budget(&query.path(page), JSON, None)?;
         let next_page = next_page(response.headers(), page, |target| link_page(target, query))?;
         Ok(RunPage {
             response: Response {

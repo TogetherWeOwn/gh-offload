@@ -84,6 +84,21 @@ impl Http {
     }
 
     #[cfg(unix)]
+    pub(super) fn matches_installation_token(&self, expected_sha256: &str) -> bool {
+        use sha2::{Digest, Sha256};
+        use std::fmt::Write;
+
+        self.credential.as_ref().is_some_and(|credential| {
+            let token = &credential.0.as_bytes()[b"Bearer ".len()..];
+            let mut hex = String::with_capacity(64);
+            for byte in Sha256::digest(token) {
+                write!(hex, "{byte:02x}").expect("write to string");
+            }
+            token.starts_with(b"ghs_") && hex == expected_sha256
+        })
+    }
+
+    #[cfg(unix)]
     pub(crate) fn authenticated() -> Result<Self, ReadIssue> {
         #[cfg(test)]
         if let Some(http) = fixture::http() {
@@ -153,16 +168,17 @@ impl Http {
     }
 
     pub(super) fn get_path(&self, path: &str, media_type: &str) -> Result<Vec<u8>, ReadIssue> {
-        let mut response = self.get_response(path, media_type)?;
-        read_body(&mut response, 256 * 1024)
+        self.get_path_with_budget(path, media_type, None)
     }
 
-    fn get_response(
+    pub(crate) fn get_path_with_budget(
         &self,
         path: &str,
         media_type: &str,
-    ) -> Result<Response<ureq::Body>, ReadIssue> {
-        self.get_response_with_budget(path, media_type, None)
+        budget: Option<Duration>,
+    ) -> Result<Vec<u8>, ReadIssue> {
+        let mut response = self.get_response_with_budget(path, media_type, budget)?;
+        read_body(&mut response, 256 * 1024)
     }
 
     fn get_response_with_budget(

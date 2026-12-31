@@ -22,6 +22,8 @@ Use `snapshot create` to save a local setup. Select an alias or exact digest wit
 
 On Unix, use `run --public --disposable --detach` to submit an approved public check and `status REQUEST_ID` to look it up. Once you have a saved binding, use `wait REQUEST_ID` to follow that GitHub Actions attempt. The task result stays unknown. [Wait for a saved run attempt](docs/cli.md#wait-for-a-saved-run-attempt).
 
+Local Codex sessions can submit and verify one approved public check through `agent --provider codex --stdio`. [Use the agent's GitHub Actions tool with Harness Switch or T3 Code](docs/agent-actions.md).
+
 ## Run Codex on a GitHub machine today
 
 `scripts/gh-offload-codex` is an interim tool until the Rust CLI covers it. It starts unmodified Codex on a GitHub-hosted runner against a public repository and waits for the result:

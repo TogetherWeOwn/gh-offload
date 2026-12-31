@@ -133,11 +133,15 @@ pub(super) struct Run {
 struct Repository {
     id: NonZeroU64,
     full_name: String,
+    private: Option<bool>,
+    visibility: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct Actor {
     id: NonZeroU64,
+    #[serde(rename = "type")]
+    kind: Option<String>,
 }
 
 impl Run {
@@ -160,9 +164,19 @@ impl Run {
         end: OffsetDateTime,
     ) -> bool {
         let expected = &record.intent;
+        let installation = record.installation().is_some();
         let repository_matches = |repo: &Repository| {
             repo.id == expected.repository_id
                 && repo.full_name.eq_ignore_ascii_case(&expected.repository)
+                && (!installation
+                    || (repo.private == Some(false)
+                        && repo
+                            .visibility
+                            .as_deref()
+                            .is_none_or(|value| value == "public")))
+        };
+        let actor_matches = |actor: &Actor| {
+            actor.id == expected.actor_id && (!installation || actor.kind.as_deref() == Some("Bot"))
         };
         let workflow_path_matches = match self.path.split_once('@') {
             None => self.path == WORKFLOW_PATH,
@@ -183,8 +197,8 @@ impl Run {
                 .head_repository
                 .as_ref()
                 .is_some_and(repository_matches)
-            && self.actor.as_ref().map(|actor| actor.id) == Some(expected.actor_id)
-            && self.triggering_actor.as_ref().map(|actor| actor.id) == Some(expected.actor_id)
+            && self.actor.as_ref().is_some_and(actor_matches)
+            && self.triggering_actor.as_ref().is_some_and(actor_matches)
             && OffsetDateTime::parse(&self.created_at, &Rfc3339)
                 .is_ok_and(|created| start <= created && created < end)
     }

@@ -59,6 +59,10 @@ pub(crate) enum Error {
     RequestIdUnavailable,
     MetadataUnresolved,
     AgentUnavailable,
+    AgentToolProvider,
+    AgentToolOptInRequired,
+    #[cfg(unix)]
+    AgentToolReadUnavailable,
     InvalidRequestId,
     InvalidWaitTimeout,
     #[cfg(unix)]
@@ -106,7 +110,9 @@ impl Error {
             Self::InvalidOption => "Use a supported command and its options.",
             Self::OptionValueRequired => "Supply a value for the selected option.",
             Self::DuplicateOption => "Specify each option or argument once.",
-            Self::OutputFormatConflict => "Select one output format using --json or --jsonl.",
+            Self::OutputFormatConflict => {
+                "Choose one output mode from --stdio, --json, and --jsonl."
+            }
             Self::UnsupportedHost => "This preview supports GitHub.com using --repo OWNER/PROJECT.",
             Self::SourceDecisionRequired => {
                 "Select a GitHub.com repository explicitly with --repo OWNER/PROJECT."
@@ -148,7 +154,15 @@ impl Error {
             Self::InvalidSetupApproval => "Copy the approval value from the reviewed init preview.",
             Self::RequestIdUnavailable => "Could not generate a request ID.",
             Self::MetadataUnresolved => "The requested GitHub metadata could not be verified.",
-            Self::AgentUnavailable => "Subscription-backed agent jobs are blocked in this preview.",
+            Self::AgentUnavailable => "Direct agent sign-in on an Actions runner is unavailable.",
+            Self::AgentToolProvider => "The GitHub Actions stdio tool requires --provider codex.",
+            Self::AgentToolOptInRequired => {
+                "The GitHub Actions tool requires --public and --disposable."
+            }
+            #[cfg(unix)]
+            Self::AgentToolReadUnavailable => {
+                "Could not verify access to the saved public repository."
+            }
             Self::InvalidRequestId => {
                 "Supply one request ID with 32 hexadecimal digits. The req_ prefix is optional."
             }
@@ -157,7 +171,7 @@ impl Error {
             Self::InvalidWaitTimeout => "Supply a whole number of seconds from 1 to 3600.",
             #[cfg(unix)]
             Self::CancelUnsupportedRequest => {
-                "Cancellation requires a saved detached public command and its first attempt."
+                "Cancellation requires a saved user-submitted detached public command and its first attempt."
             }
             #[cfg(unix)]
             Self::CancelPreflight => {
@@ -205,7 +219,11 @@ impl Error {
                 "Configure an approved GitHub read token or unset GH_OFFLOAD_GITHUB_TOKEN for public reads."
             }
             Self::AgentUnavailable => {
-                "Run the official client locally, or use run --dry-run to preview an ordinary command."
+                "Run the official client locally. For Codex public checks, see agent --stdio in --help."
+            }
+            #[cfg(unix)]
+            Self::AgentToolReadUnavailable => {
+                "Check the saved repository's public visibility and your local GitHub access. Keep the original request ID."
             }
             Self::MetadataUnresolved => {
                 "Check GitHub access and the exact repository and commit, then repeat the preview."
