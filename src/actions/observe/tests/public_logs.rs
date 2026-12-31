@@ -135,13 +135,14 @@ fn public_logs_use_only_the_original_job_and_quote_untrusted_text_in_all_formats
 
 #[test]
 fn public_logs_repeat_as_reads_and_wait_and_status_stay_log_free() {
-    let mut replies = Vec::new();
-    for _ in 0..2 {
-        replies.extend(finished().into_iter().chain([redirect()]).map(|mut reply| {
+    let mut replies = vec![Reply::new(LOGS, 404, "", REDACT), redirect(), redirect()]
+        .into_iter()
+        .flat_map(|download| finished().into_iter().chain([download]))
+        .map(|mut reply| {
             reply.anonymous = true;
             reply
-        }));
-    }
+        })
+        .collect::<Vec<_>>();
     let cancelled = || {
         let mut job = log_job();
         job["conclusion"] = json!("cancelled");
@@ -153,6 +154,7 @@ fn public_logs_repeat_as_reads_and_wait_and_status_stay_log_free() {
     replies.extend(cancelled());
     replies.extend(cancelled());
     checked_api(true, replies, || {
+        failure("public_log_unavailable");
         for _ in 0..2 {
             with_storage(storage(200, "", "synthetic repeat log\n"), || {
                 assert!(logs("--json", 0).contains("synthetic repeat log"));

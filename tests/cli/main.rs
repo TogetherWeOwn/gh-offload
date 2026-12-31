@@ -269,7 +269,7 @@ fn logs_requires_one_request_id_and_accepts_only_output_options() {
         (&["logs", id, "--", "echo"], "invalid_option"),
         (&["logs", id, "--jsonl"], "output_format_conflict"),
     ] {
-        let value = record(&invoke(&[args, &["--json"]].concat()), 2);
+        let value = record(&invoke(&[&["--json"], args].concat()), 2);
         assert_eq!(value["error"]["code"], error);
     }
 }

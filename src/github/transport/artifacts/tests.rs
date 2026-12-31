@@ -180,6 +180,7 @@ fn https_rejects_unsafe_redirects_and_never_follows_a_second_hop() {
     let artifact = metadata(&archive(&[("result.json", RESULT)]));
     for target in [
         "https://example.invalid/result.zip?sig=synthetic",
+        "https://pipelines.actions.githubusercontent.com/result.zip?sig=synthetic",
         "https://productionresultssa99.blob.core.windows.net/result.zip?sig=synthetic",
         "https://productionresultssa0.blob.core.windows.net.example.invalid/result.zip?sig=synthetic",
         "http://productionresultssa0.blob.core.windows.net/result.zip?sig=synthetic",
