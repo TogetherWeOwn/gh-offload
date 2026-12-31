@@ -1,0 +1,20 @@
+name = "gh-offload-storage"
+main = "src/index.js"
+compatibility_date = "2025-09-01"
+workers_dev = true
+preview_urls = false
+
+[observability]
+enabled = false
+
+[secrets]
+required = ["OWNER_TOKEN"]
+
+[vars]
+ALLOWED_REPOSITORY_IDS = ""
+ALLOWED_WORKFLOW_REFS = ""
+OIDC_AUDIENCE = "gh-offload-storage"
+
+[[r2_buckets]]
+binding = "STORE"
+bucket_name = "gh-offload-private"
