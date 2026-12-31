@@ -274,6 +274,7 @@ class TaskUploads:
         self.job = job
         self.pool = pool
         self.stopping = False
+        self.checkpoint_failed = False
         self.pending = None
         self.deferred = []
         self.seq = 0
@@ -304,7 +305,7 @@ class TaskUploads:
             self.deferred.append(body)
 
     def finish(self):
-        failed = False
+        failed = self.checkpoint_failed
         if self.pending is not None:
             route, future = self.pending
             try:
@@ -375,6 +376,7 @@ def run_task(task, work, env, saves, uploads):
                     try:
                         saves.tick(uploads.put)
                     except (ValueError, OverflowError, OSError, http.client.HTTPException, subprocess.SubprocessError):
+                        uploads.checkpoint_failed = True
                         uploads.stopping = True
                         stop()
                         uploads.event("system", "checkpoint_failed")

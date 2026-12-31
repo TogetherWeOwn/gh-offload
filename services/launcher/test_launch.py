@@ -64,7 +64,7 @@ class OfflineConnection:
         if route == responses.get("slow_ack"):
             # Confirm the direct process already exited before delaying the upload.
             result = os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOWAIT)
-            assert result.si_status == 17
+            assert result.si_status == responses.get("ack_exit", 17)
             time.sleep(1.2)
         if route == responses.get("delay_on"):
             before = time.monotonic
@@ -354,6 +354,21 @@ raise SystemExit(9)
         self.assertEqual(self.outputs["file-1"], b"state")
         self.assertEqual(self.events[-1], {"stream": "system", "data": "checkpoint_failed"})
         self.assertTrue(json.loads(self.outputs["receipt.json"])["delivery_incomplete"])
+
+    def test_checkpoint_error_after_successful_command_before_alarm(self):
+        self.task.update(
+            timeout_seconds=6, outputs=["tracked"],
+            argv=["sh", "-c", "printf state > tracked; echo ready; sleep 0.3; exit 0"],
+        )
+        key = "outputs/blob-" + hashlib.sha256(b"state").hexdigest()
+        self.launch(responses={
+            "delay_on": "events/1", "slow_ack": key, "ack_exit": 0, key: [[503, {}]],
+        })
+        self.assertEqual(self.completed, {"state": "failed", "exit_code": 74})
+        receipt = json.loads(self.outputs["receipt.json"])
+        self.assertEqual(receipt["process"], {"kind": "exited", "code": 0})
+        self.assertTrue(receipt["delivery_incomplete"])
+        self.assertIn({"stream": "system", "data": "checkpoint_failed"}, self.events)
 
     def test_timeout_keeps_checkpoint_while_large_child_closes_pipes(self):
         for close in (False, True):
