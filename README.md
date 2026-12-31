@@ -2,7 +2,7 @@
 
 Run Codex against a public GitHub repository or preview a development task against an exact commit. The standalone Rust CLI reports the source, potential runner charges, who could see a future run, and which prerequisites still need verification.
 
-**Public dispatch preview.** Install from source with stable Rust. On Unix, you can approve a draft setup pull request for an eligible public repository and submit a disposable public check after the reviewed workflow is installed. The live setup, dispatch, recovery, storage, and subscription isolation trials are pending. Landing requires P0 readiness and owner review.
+**Public dispatch preview.** Install from source with stable Rust. On Unix, you can approve a draft setup pull request for an eligible public repository and submit a disposable public check after the reviewed workflow is installed. The live setup, dispatch, recovery, storage, and subscription isolation trials are pending. See the [merge and release policy](docs/plan.md#merge-and-release-policy).
 
 ## Install and preview
 
