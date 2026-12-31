@@ -14,6 +14,7 @@ use crate::github::transport::fixture::{self, Endpoint, TOKEN};
 
 #[cfg(target_os = "linux")]
 mod outputs;
+mod snapshots;
 
 pub(in crate::actions) const REPO: &str = "example/checks";
 pub(in crate::actions) const ID: &str = "5a000000000000000000000000000001";

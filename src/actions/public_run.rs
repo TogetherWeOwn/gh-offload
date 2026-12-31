@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::PublicOutputs;
 use super::dispatch::{Intent, Record as Claim, Response, Submission, parse_acknowledgement};
-use super::workflow::{MAX_VALIDITY_SECONDS, PublicRequest, WorkflowPolicy, valid_branch};
+use super::workflow::{self, MAX_VALIDITY_SECONDS, PublicRequest, WorkflowPolicy, valid_branch};
 use crate::github::installation::Grant;
 use crate::github::setup::{Client, Project, WorkflowFile};
 use crate::github::transport::Http;
@@ -13,7 +13,7 @@ use crate::github::{ReadIssue, WorkflowState};
 use crate::journal::{self, ClaimError, Id, Journal};
 use crate::output::{Error, Record};
 use crate::request::{Argv, CommitSha, GitHubId, ReadMode, Repository, Visibility};
-use crate::status;
+use crate::{snapshot, status};
 
 pub(crate) struct Request {
     pub(crate) repo: Repository,
@@ -23,12 +23,14 @@ pub(crate) struct Request {
     pub(crate) mode: ReadMode,
     pub(crate) public_outputs: Option<PublicOutputs>,
     pub(crate) github_app: bool,
+    pub(crate) snapshot: Option<(snapshot::Selector, snapshot::Digest)>,
 }
 
 pub(crate) struct Command {
     pub(crate) repo: Repository,
     pub(crate) sha: CommitSha,
     argv: Vec<String>,
+    snapshot_digest: Option<snapshot::Digest>,
     public_outputs: Option<PublicOutputs>,
     github_app: bool,
 }
@@ -45,7 +47,7 @@ pub(crate) fn run(request: Request, progress: &mut impl Write) -> io::Result<Rec
         Some(id) => id,
         None => return Ok(Record::error(Error::RequestIdUnavailable).into_dispatch()),
     };
-    let command = match Command::new(
+    let mut command = match Command::new(
         request.repo,
         request.sha,
         request.argv,
@@ -55,6 +57,11 @@ pub(crate) fn run(request: Request, progress: &mut impl Write) -> io::Result<Rec
         Ok(command) => command,
         Err(error) => return Ok(Record::dispatch_refusal(id, error, None)),
     };
+    if let Some((selector, approval)) = request.snapshot
+        && let Err(error) = command.apply_snapshot(selector, approval)
+    {
+        return Ok(Record::dispatch_refusal(id, error, None));
+    }
     progress.write_all(format!("Submission request req_{id}\n").as_bytes())?;
     progress.flush()?;
     Ok(dispatch(id, &command, request.mode, |journal, claim| {
@@ -75,13 +82,40 @@ impl Command {
             repo,
             sha,
             argv,
+            snapshot_digest: None,
             public_outputs,
             github_app,
         })
     }
 
+    fn apply_snapshot(
+        &mut self,
+        selector: snapshot::Selector,
+        approval: snapshot::Digest,
+    ) -> Result<(), Error> {
+        if !workflow::valid_argv(&self.argv) {
+            return Err(Error::InvalidPublicCommand);
+        }
+        let mut argv = snapshot::live::resolve(&self.repo, selector, &approval)?;
+        argv.append(&mut self.argv);
+        // Reject oversized arguments locally. encode_request checks the full envelope
+        // once the reviewed workflow ref and GitHub identities are known.
+        if !workflow::valid_argv(&argv)
+            || serde_json::to_vec(&(&argv, &self.public_outputs))
+                .expect("arguments and output paths are UTF-8 strings")
+                .len()
+                > workflow::MAX_REQUEST_BYTES
+        {
+            return Err(Error::InvalidPublicCommand);
+        }
+        self.argv = argv;
+        self.snapshot_digest = Some(approval);
+        Ok(())
+    }
+
     pub(crate) fn verify_claim(&self, claim: &Claim) -> Result<(), Error> {
-        if claim.installation().is_some() != self.github_app
+        if claim.snapshot_digest() != self.snapshot_digest.as_ref()
+            || claim.installation().is_some() != self.github_app
             || !claim.matches_command(
                 self.repo.as_str(),
                 self.sha.as_str(),
@@ -103,12 +137,15 @@ pub(crate) fn dispatch(
 ) -> Record {
     let resume = |journal: &Journal, claim: &Claim| match command.verify_claim(claim) {
         Ok(()) => recover(journal, claim),
-        Err(error) => Record::status_error(id, None, error, None),
+        Err(error) => Record::status_error(id, None, error, None)
+            .with_snapshot_digest(claim.snapshot_digest()),
     };
     let journal_error =
         |error| Record::status_error(id, None, status::journal_error(error), None).into_dispatch();
-    let preflight =
-        |reason| Record::dispatch_refusal(id, Error::PublicDispatchPreflight, Some(reason));
+    let preflight = |reason| {
+        Record::dispatch_refusal(id, Error::PublicDispatchPreflight, Some(reason))
+            .with_snapshot_digest(command.snapshot_digest.as_ref())
+    };
     let path = match journal::request_path() {
         Ok(path) => path,
         Err(error) => return journal_error(error),
@@ -214,6 +251,7 @@ pub(crate) fn dispatch(
             None,
         ),
     }
+    .with_snapshot_digest(claim.snapshot_digest())
     .into_dispatch()
 }
 
@@ -256,9 +294,10 @@ fn prepare_claim<'a>(
         argv: &command.argv,
         public_outputs: command.public_outputs.as_ref(),
     };
-    let intent = Intent::new(policy, target.workflow, intent_id, &public)
+    let mut intent = Intent::new(policy, target.workflow, intent_id, &public)
         .map_err(|_| Error::DispatchClockUnavailable)?
         .with_command(&command.argv, installation.map(Grant::identity));
+    intent.snapshot_digest.clone_from(&command.snapshot_digest);
     let wire = policy
         .encode_request(public, now)
         .map_err(|_| Error::InvalidPublicCommand)?;

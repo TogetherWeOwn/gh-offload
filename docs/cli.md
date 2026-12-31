@@ -13,7 +13,7 @@ gh-offload run --dry-run --offline --jsonl --repo TogetherWeOwn/gh-offload \
 - `init --repo OWNER/PROJECT` checks the workflow setup for a public GitHub.com project. See [Preview repository setup](#preview-repository-setup).
 - `run --dry-run` requires one GitHub.com `OWNER/PROJECT`, a full 40-character commit SHA, and a nonempty executable after `--`. Quote arguments as needed for your shell. The CLI treats the resulting argument vector literally. It reports the argument count and redacts all elements, including the executable.
 - `--offline` skips network and credential reads. The result marks GitHub metadata unknown. A syntactically valid offline preview can still return exit 0.
-- `snapshot create|list|show|remove` manages local snapshots on Linux, macOS, and Windows. Select a saved alias or exact digest with `run --dry-run --snapshot NAME|sha256:DIGEST` to preview it offline. [Read the snapshot commands and recipe reference](snapshots.md).
+- `snapshot create|list|show|remove` manages local snapshots on Linux, macOS, and Windows. Select a saved alias or exact digest with `run --dry-run --snapshot NAME|sha256:DIGEST` to preview it offline. Live public checks accept a native Linux x64 snapshot with `--approve-snapshot sha256:DIGEST`. [Read the snapshot commands and recipe reference](snapshots.md).
 - `--public` acknowledges publication of the command, arguments, run metadata, and output. In a dry run it records the acknowledgement for the preview.
 - `agent --provider codex --stdio` serves the [agent's GitHub Actions tool](agent-actions.md) for a preapproved disposable public check. Codex control and sign-in stay local.
 - [Run Codex on a GitHub machine](#run-codex-on-a-github-machine) with `agent --provider codex`. The `claude-code` and `antigravity` providers still explain why they cannot run and leave stdin unread.
@@ -304,4 +304,4 @@ GitHub's upload action uses the exact filename for a single-file `archive: false
 
 The result includes `request_id`, `backend`, `repo_id`, `source`, `snapshot_digest`, `remote`, `phase`, `outcome`, `exit_code`, `outputs`, `error`, and `next_action`. Provider IDs are strings. An available dry run includes authentication, repository and workflow observations, and a plan. Its request ID is for correlation. A verified numeric child exit appears in `exit_code`. Other records leave it null. A saved binding supplies the `remote` run and attempt.
 
-Snapshot creation, inspection, and dry runs with a selected snapshot report its exact revision in `snapshot_digest`. Other results leave this field null. A snapshot dry run also reports the requested platform in `snapshot.platform`.
+Snapshot creation, inspection, previews, successful submissions and bound status records with a selected snapshot report its revision in `snapshot_digest`. The field can be null on other records. A snapshot dry run also reports the requested platform in `snapshot.platform`.
