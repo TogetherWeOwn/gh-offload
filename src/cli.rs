@@ -29,6 +29,7 @@ Usage
   gh-offload status REQUEST_ID [--offline | --refresh]  (Unix)
   gh-offload wait REQUEST_ID [--timeout SECONDS]  (Unix)
   gh-offload cancel REQUEST_ID [--ack-run-scope]  (Unix)
+  gh-offload logs REQUEST_ID  (Unix, delayed public job logs)
 
 Options
   --offline          Skip GitHub and all credential reads
@@ -37,7 +38,7 @@ Options
   --approve          Approve the exact preview. Public setup can trigger ordinary CI.
   --setup-status     Read the recorded setup request and check GitHub for its PR
   --json             Write one versioned result
-  --jsonl            Write sequenced wait updates and a final result
+  --jsonl            Write a result event and any wait progress
   --public           Approve publication of the command, arguments, and all task output
   --disposable       Confirm the task needs no secrets, lasting changes, or private recovery
   --detach           Return the submission state without waiting for the task
@@ -69,6 +70,9 @@ pub(crate) enum Invocation {
         request_id: Id,
         #[cfg(unix)]
         ack_run_scope: bool,
+    },
+    Logs {
+        request_id: Id,
     },
     Snapshot {
         operation: snapshot::Operation,
@@ -198,20 +202,18 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
                 options.snapshot = Some(once(options.snapshot, Selector::parse(&value)?)?);
             }
             "--from-checkpoint" => return Err(Error::Unavailable),
-            "doctor" | "init" | "run" | "agent" | "status" | "wait" | "cancel"
+            "doctor" | "init" | "run" | "agent" | "status" | "wait" | "cancel" | "logs"
                 if command.is_none() =>
             {
                 command = Some(arg);
             }
-            "snapshot" | "checkpoint" | "logs" | "fetch" | "recover" | "batch"
-                if command.is_none() =>
-            {
+            "snapshot" | "checkpoint" | "fetch" | "recover" | "batch" if command.is_none() => {
                 return Err(Error::Unavailable);
             }
             value
                 if matches!(
                     command.as_deref().and_then(OsStr::to_str),
-                    Some("status" | "wait" | "cancel")
+                    Some("status" | "wait" | "cancel" | "logs")
                 ) && !value.starts_with('-') =>
             {
                 request_id = Some(once(request_id, parse_id(value)?)?);
@@ -253,7 +255,7 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
         return Err(Error::InvalidOption);
     }
     let operation = match command {
-        Some("status" | "wait" | "cancel")
+        Some("status" | "wait" | "cancel" | "logs")
             if tail.is_none()
                 && !options.dry_run
                 && !options.public
@@ -273,6 +275,12 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
                     #[cfg(unix)]
                     ack_run_scope: options.ack_run_scope,
                 });
+            }
+            if command == Some("logs") {
+                if options.offline {
+                    return Err(Error::InvalidOption);
+                }
+                return Ok(Invocation::Logs { request_id });
             }
             if command == Some("wait") {
                 if options.offline {

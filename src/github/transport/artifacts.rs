@@ -4,8 +4,9 @@ use std::time::Duration;
 
 use time::OffsetDateTime;
 use ureq::http::{HeaderMap, Response, StatusCode, Uri, header};
-use ureq::{Agent, Body, tls::TlsConfig};
+use ureq::{Agent, Body};
 
+use super::storage;
 use super::{API, Credential, HTTP_TIMEOUT, Http, JSON, PageLinks, page_links, read_body};
 use crate::actions::artifacts::{ArtifactError, PAGE_SIZE, ZIP_LIMIT};
 
@@ -30,14 +31,9 @@ impl<'a> ArtifactTransport<'a> {
         if !api.has_credential() {
             return Err(ArtifactError::AuthenticationRequired);
         }
-        let default_storage = || Http::config(TlsConfig::default()).into();
-        #[cfg(all(test, unix))]
-        let storage = super::fixture::storage().unwrap_or_else(default_storage);
-        #[cfg(not(all(test, unix)))]
-        let storage = default_storage();
         Ok(Self {
             api,
-            storage,
+            storage: storage::agent(),
             budget,
         })
     }
@@ -153,48 +149,14 @@ fn canonical_number(s: &str) -> Option<u32> {
 }
 
 fn storage_uri(raw: &str) -> Option<Uri> {
-    if raw.len() > 8192 || raw.contains('#') {
-        return None;
-    }
-    let uri: Uri = raw.parse().ok()?;
-    let authority = uri.authority()?;
-    let host = authority.host();
-    let valid_authority =
-        authority.as_str() == host || authority.as_str().strip_suffix(":443") == Some(host);
-    if uri.scheme_str() != Some("https")
-        || !valid_authority
-        || uri.path() == "/"
-        || uri.query().is_none_or(str::is_empty)
-    {
-        return None;
-    }
-
-    let blob_account = host
-        .strip_prefix("productionresultssa")
-        .and_then(|host| host.strip_suffix(".blob.core.windows.net"))
-        .and_then(canonical_number);
-    if host != "results-receiver.actions.githubusercontent.com"
-        && !matches!(blob_account, Some(0..=19 | 30..=49 | 100..=199))
-    {
-        return None;
-    }
-    Some(uri)
+    storage::signed_uri(raw, storage::result_host)
 }
 
 fn single_header(
     headers: &HeaderMap,
     name: header::HeaderName,
 ) -> Result<Option<&str>, ArtifactError> {
-    let mut values = headers.get_all(name).iter();
-    let first = values
-        .next()
-        .map(|value| value.to_str())
-        .transpose()
-        .map_err(|_| ArtifactError::InvalidResponse)?;
-    if values.next().is_some() {
-        return Err(ArtifactError::InvalidResponse);
-    }
-    Ok(first)
+    storage::single_header(headers, name).map_err(|_| ArtifactError::InvalidResponse)
 }
 
 fn check_status(response: &Response<Body>, expected: StatusCode) -> Result<(), ArtifactError> {

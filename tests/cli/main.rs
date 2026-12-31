@@ -240,7 +240,7 @@ fn agent_refusal_never_waits_for_or_echoes_a_prompt() {
 fn doctor_and_unavailable_operations_have_distinct_outcomes() {
     let value = record(&invoke(&["doctor", "--offline", "--json"]), 0);
     assert_eq!(value["outcome"], "diagnosed");
-    for command in ["logs", "fetch", "checkpoint", "recover", "batch", "run"] {
+    for command in ["fetch", "checkpoint", "recover", "batch", "run"] {
         let value = record(&invoke(&[command, "--json"]), 2);
         assert_eq!(value["error"]["code"], "unavailable");
     }
@@ -285,6 +285,40 @@ fn cancel_requires_a_request_id_and_accepts_only_run_scope_acknowledgement() {
     assert_eq!(result["error"]["code"], "submission_missing");
     #[cfg(not(unix))]
     assert_eq!(result["error"]["code"], "journal_unsupported");
+}
+
+#[test]
+fn logs_requires_one_request_id_and_accepts_only_output_options() {
+    let id = "req_0123456789abcdef0123456789abcdef";
+    for (args, error) in [
+        (&["logs"][..], "invalid_request_id"),
+        (&["logs", "bad-id"], "invalid_request_id"),
+        (&["logs", id, id], "duplicate_option"),
+        (&["logs", id, "--follow"], "invalid_option"),
+        (&["logs", id, "--offline"], "invalid_option"),
+        (&["logs", id, "--refresh"], "invalid_option"),
+        (&["logs", id, "--timeout=15"], "invalid_option"),
+        (&["logs", id, "--repo", "example/checks"], "invalid_option"),
+        (&["logs", id, "--", "echo"], "invalid_option"),
+        (&["logs", id, "--jsonl"], "output_format_conflict"),
+    ] {
+        let value = record(&invoke(&[&["--json"], args].concat()), 2);
+        assert_eq!(value["error"]["code"], error);
+    }
+}
+
+#[test]
+fn logs_without_a_journal_returns_one_result_without_creating_state() {
+    let args = ["logs", "req_0123456789abcdef0123456789abcdef", "--jsonl"];
+    #[cfg(unix)]
+    let (code, error) = (3, "submission_missing");
+    #[cfg(not(unix))]
+    let (code, error) = (2, "journal_unsupported");
+    let value = record(&invoke(&args), code);
+    assert_eq!(value["event"], "result");
+    assert_eq!(value["phase"], "logs");
+    assert_eq!(value["error"]["code"], error);
+    assert!(value.get("logs").is_none());
 }
 
 #[test]

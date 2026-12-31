@@ -26,6 +26,7 @@ const POST: &str = "/repos/example/checks/actions/workflows/33/dispatches";
 const RUNS: &str = "/repos/example/checks/actions/workflows/33/runs?";
 
 type Handler<'a> = dyn Fn(&Endpoint, &str, usize, Value) -> Reply + Send + Sync + 'a;
+const CANCEL: &str = "/repos/example/checks/actions/runs/421/cancel";
 
 pub(in crate::actions) enum Reply {
     Http(u16, String, Vec<u8>),
@@ -40,6 +41,14 @@ impl Reply {
 }
 
 pub(in crate::actions) fn loopback(
+    handler: impl Fn(&Endpoint, &str, usize, Value) -> Reply + Send + Sync,
+    test: impl FnOnce(&Endpoint),
+) {
+    loopback_with_auth(|| true, handler, test);
+}
+
+pub(in crate::actions) fn loopback_with_auth(
+    authenticated: impl Fn() -> bool + Sync,
     handler: impl Fn(&Endpoint, &str, usize, Value) -> Reply + Send + Sync,
     test: impl FnOnce(&Endpoint),
 ) {
@@ -60,13 +69,14 @@ pub(in crate::actions) fn loopback(
     thread::scope(|scope| {
         let endpoint = &endpoint;
         let (stop, paths, handler, tls) = (&stop, &paths, &handler as &Handler<'_>, &tls);
+        let authenticated = &authenticated;
         scope.spawn(move || {
             for socket in listener.incoming() {
                 let socket = socket.unwrap();
                 if stop.load(Ordering::Acquire) {
                     break;
                 }
-                scope.spawn(move || serve(socket, tls, endpoint, paths, handler));
+                scope.spawn(move || serve(socket, tls, endpoint, paths, handler, authenticated));
             }
         });
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| test(endpoint)));
@@ -84,6 +94,7 @@ fn serve(
     endpoint: &Endpoint,
     paths: &Mutex<Vec<String>>,
     handler: &Handler<'_>,
+    authenticated: &dyn Fn() -> bool,
 ) {
     socket
         .set_read_timeout(Some(Duration::from_secs(8)))
@@ -111,14 +122,14 @@ fn serve(
     assert_eq!(stream.get_ref().conn.server_name(), Some("api.github.com"));
     assert_eq!(headers["host"], "api.github.com");
     assert_eq!(headers["x-github-api-version"], "2026-03-10");
-    assert!(
-        headers
-            .get("authorization")
-            .is_some_and(|value| value == &format!("Bearer {TOKEN}"))
+    assert_eq!(
+        headers.get("authorization").cloned(),
+        authenticated().then(|| format!("Bearer {TOKEN}"))
     );
     assert!(!headers.contains_key("proxy-authorization"));
     let data = match method {
         "GET" => {
+            assert!(!matches!(path, POST | CANCEL));
             assert_eq!(headers["cache-control"], "no-cache");
             let accept = if path.contains("/git/blobs/") {
                 "application/vnd.github.raw+json"
@@ -131,7 +142,7 @@ fn serve(
             Value::Null
         }
         "POST" => {
-            if path == "/repos/example/checks/actions/runs/421/cancel" {
+            if path == CANCEL {
                 assert_eq!(headers["accept"], "application/vnd.github+json");
                 assert_eq!(headers["content-length"], "0");
                 assert!(!headers.contains_key("transfer-encoding"));
@@ -241,7 +252,7 @@ pub(in crate::actions) fn metadata(path: &str, pinned: bool) -> Reply {
     }
 }
 
-fn ack(run: u64) -> Reply {
+pub(in crate::actions) fn ack(run: u64) -> Reply {
     Reply::json(json!({
         "workflow_run_id": run,
         "run_url": format!("https://api.github.com/repos/{REPO}/actions/runs/{run}"),

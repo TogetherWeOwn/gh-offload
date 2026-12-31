@@ -42,6 +42,18 @@ pub(crate) enum ReadIssue {
     #[cfg(unix)]
     TimelineLimit,
     #[cfg(unix)]
+    PublicLogPending,
+    #[cfg(unix)]
+    PublicLogJobUnverified,
+    #[cfg(unix)]
+    PublicLogUnavailable,
+    #[cfg(unix)]
+    PublicLogExpired,
+    #[cfg(unix)]
+    UnsafeLogRedirect,
+    #[cfg(unix)]
+    InvalidLogResponse,
+    #[cfg(unix)]
     WaitTimedOut,
     #[cfg(unix)]
     WaitInterrupted,
@@ -78,9 +90,7 @@ impl ReadIssue {
                 "GitHub rejected the credential or requires authentication."
             }
             Self::Forbidden => "GitHub refused access to this metadata.",
-            Self::RateLimited => {
-                "GitHub limited metadata reads. Try again after the rate limit resets."
-            }
+            Self::RateLimited => "GitHub limited reads. Try again after the rate limit resets.",
             Self::MissingOrInaccessible => {
                 "GitHub did not expose this resource. It may be missing or inaccessible."
             }
@@ -102,6 +112,26 @@ impl ReadIssue {
             Self::IncompleteTimeline => "GitHub returned an incomplete or changing job timeline.",
             #[cfg(unix)]
             Self::TimelineLimit => "The GitHub job timeline exceeded the refresh limit.",
+            #[cfg(unix)]
+            Self::PublicLogPending => {
+                "The saved GitHub Actions attempt is still running or queued."
+            }
+            #[cfg(unix)]
+            Self::PublicLogJobUnverified => {
+                "GitHub did not verify exactly one completed public-check job on the saved attempt."
+            }
+            #[cfg(unix)]
+            Self::PublicLogUnavailable => {
+                "The job log has not appeared, is inaccessible, or has expired."
+            }
+            #[cfg(unix)]
+            Self::PublicLogExpired => "The GitHub job log or its download link has expired.",
+            #[cfg(unix)]
+            Self::UnsafeLogRedirect => "GitHub returned an unsupported job log download location.",
+            #[cfg(unix)]
+            Self::InvalidLogResponse => {
+                "The job log download returned an invalid or incomplete response."
+            }
             #[cfg(unix)]
             Self::WaitTimedOut => "The local wait timed out.",
             #[cfg(unix)]

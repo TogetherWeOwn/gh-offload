@@ -11,7 +11,7 @@ const ZIP: &str = "/repos/example/checks/actions/artifacts/731/zip";
 const STORAGE_PATH: &str = "/fixture/archive.zip?sig=synthetic-location";
 const NAME: &str = "gh-offload-result-v1-421-1";
 
-fn completed(conclusion: &str) -> Vec<Reply> {
+pub(super) fn completed_job(conclusion: &str) -> Value {
     let mut job = job(601, "completed", Some(conclusion));
     job["name"] = json!("public-check");
     job["steps"][1]["name"] = json!("Set up job");
@@ -24,13 +24,20 @@ fn completed(conclusion: &str) -> Vec<Reply> {
             "number": 7, "status": "completed", "conclusion": "success", "name": "Complete job"
         }),
     ]);
+    job
+}
+
+fn completed(conclusion: &str) -> Vec<Reply> {
     vec![
         Reply::json(RUN, run("completed", Some(conclusion))),
-        Reply::json(jobs_path(1), json!({"total_count": 1, "jobs": [job]})),
+        Reply::json(
+            jobs_path(1),
+            json!({"total_count": 1, "jobs": [completed_job(conclusion)]}),
+        ),
     ]
 }
 
-fn receipt(outcome: Value) -> Value {
+pub(super) fn receipt(outcome: Value) -> Value {
     json!({
         "schema_version": 1,
         "request_id": format!("req_{ID}"),
@@ -45,7 +52,7 @@ fn receipt(outcome: Value) -> Value {
     })
 }
 
-fn transfer(receipt: &Value) -> ([Reply; 2], Reply) {
+pub(super) fn transfer(receipt: &Value) -> ([Reply; 2], Reply) {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     zip.start_file("result.json", SimpleFileOptions::default())
         .unwrap();
@@ -82,34 +89,6 @@ fn transfer(receipt: &Value) -> ([Reply; 2], Reply) {
         REDACT,
     );
     ([listing, redirect], Reply::new(STORAGE_PATH, 200, "", zip))
-}
-
-fn with_storage(reply: Reply, test: impl FnOnce()) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    let done = AtomicBool::new(false);
-    thread::scope(|server| {
-        let done = &done;
-        server.spawn(move || {
-            let (socket, _) = listener.accept().unwrap();
-            assert!(!done.load(Ordering::Acquire), "expected a storage GET");
-            serve(
-                socket,
-                Arc::new(fixture::storage_tls()),
-                reply,
-                fixture::STORAGE_HOST,
-                None,
-            );
-        });
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            fixture::storage_scope(address, test);
-        }));
-        done.store(true, Ordering::Release);
-        let _ = TcpStream::connect(address);
-        if let Err(panic) = result {
-            std::panic::resume_unwind(panic);
-        }
-    });
 }
 
 fn invoke_wait(format: &str, code: u8) -> Value {

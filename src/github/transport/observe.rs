@@ -36,6 +36,15 @@ impl AttemptReader {
         Ok(Self::with_http((repository, repo_id), binding, http))
     }
 
+    pub(crate) fn public((repository, repo_id): (&str, NonZeroU64), binding: RunBinding) -> Self {
+        #[cfg(test)]
+        if let Some(mut http) = super::fixture::http() {
+            http.credential = None;
+            return Self::with_http((repository, repo_id), binding, http);
+        }
+        Self::with_http((repository, repo_id), binding, Http::new(None))
+    }
+
     pub(crate) fn with_http(
         (repository, repo_id): (&str, NonZeroU64),
         binding: RunBinding,

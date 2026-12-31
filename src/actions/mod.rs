@@ -8,6 +8,8 @@ pub(crate) mod cancel;
 pub(crate) mod collect;
 pub(crate) mod init;
 #[cfg(unix)]
+pub(crate) mod logs;
+#[cfg(unix)]
 pub(crate) mod observe;
 #[cfg(unix)]
 pub(crate) mod public_run;

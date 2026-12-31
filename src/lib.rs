@@ -31,6 +31,13 @@ fn run_with_progress(
         },
         Ok(cli::Invocation::Status { request_id, mode }) => status::inspect(request_id, mode),
         #[cfg(unix)]
+        Ok(cli::Invocation::Logs { request_id }) => actions::logs::read(request_id),
+        #[cfg(not(unix))]
+        Ok(cli::Invocation::Logs { request_id }) => {
+            output::Record::status_error(request_id, None, output::Error::JournalUnsupported, None)
+                .into_logs()
+        }
+        #[cfg(unix)]
         Ok(cli::Invocation::Wait {
             request_id,
             timeout,
