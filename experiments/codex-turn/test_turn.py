@@ -302,23 +302,27 @@ def verify(server, items, client_before, worker_before, client, worker):
     print("PASS: built-in turn tools edited and ran in the selected worker")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--codex", required=True, type=Path)
-    parser.add_argument("--scratch", required=True, type=Path)
-    args = parser.parse_args()
-    require(os.getuid() != 0, "Run the experiment as an unprivileged user")
-    require({name for _, name in socket.if_nameindex()} == {"lo"},
-            "Run in an isolated Linux network namespace with only loopback")
-    codex = args.codex.resolve(strict=True)
-    with tempfile.TemporaryDirectory(prefix="codex-turn-", dir=args.scratch) as directory:
+def exercise(codex, scratch, harness_switch=None):
+    with tempfile.TemporaryDirectory(prefix="codex-turn-", dir=scratch) as directory:
         root = Path(directory).resolve()
         require(not root.is_relative_to(Path("/tmp")), "Scratch must be outside /tmp")
         with HTTPServer(("127.0.0.1", 0), Responses) as server:
             server.requests, server.outputs, server.errors = 0, [], []
             client, worker, env = setup(root, codex, server.server_port)
             client_before, worker_before = tree(client), tree(worker)
-            version = subprocess.check_output([codex, "--version"], env=env, cwd=client,
+            launcher = [codex]
+            if harness_switch is not None:
+                require(codex.name == "codex" and ":" not in str(codex.parent),
+                        "Harness Switch needs a codex executable on PATH")
+                env["PATH"] = f"{codex.parent}:/usr/bin:/bin"
+                launcher = [harness_switch, "codex"]
+                version = subprocess.check_output([harness_switch, "--version"], env=env,
+                                                  cwd=client, text=True, timeout=5).strip()
+                require(version == "harness-switch 0.1.0", "Unexpected Harness Switch version")
+                print("Launcher: Harness Switch 0.1.0")
+            else:
+                print("Launcher: direct")
+            version = subprocess.check_output([*launcher, "--version"], env=env, cwd=client,
                                               text=True, timeout=5).strip()
             require(version == "codex-cli 0.180.0", f"Expected Codex 0.180.0, got {version}")
             print(version)
@@ -326,7 +330,7 @@ def main():
             service.start()
             try:
                 with subprocess.Popen(
-                    [codex, "app-server", "--listen", "stdio://"], cwd=client, env=env,
+                    [*launcher, "app-server", "--listen", "stdio://"], cwd=client, env=env,
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                     text=True, start_new_session=True,
                 ) as process:
@@ -343,6 +347,21 @@ def main():
             finally:
                 server.shutdown()
                 service.join()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--codex", required=True, type=Path)
+    parser.add_argument("--scratch", required=True, type=Path)
+    parser.add_argument("--harness-switch", type=Path, help="Repeat the turn through Harness Switch")
+    args = parser.parse_args()
+    require(os.getuid() != 0, "Run the experiment as an unprivileged user")
+    require({name for _, name in socket.if_nameindex()} == {"lo"},
+            "Run in an isolated Linux network namespace with only loopback")
+    codex = args.codex.resolve(strict=True)
+    exercise(codex, args.scratch)
+    if args.harness_switch is not None:
+        exercise(codex, args.scratch, args.harness_switch.resolve(strict=True))
 
 
 if __name__ == "__main__":

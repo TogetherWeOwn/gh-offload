@@ -27,7 +27,11 @@ jobs:
 
   codex-turn:
     name: Offline Codex turn on hosted Linux
-    if: github.event_name == 'pull_request' && github.head_ref == 'codex/isolated-turn' && github.base_ref == 'p5/combined-controls' && github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      ((github.head_ref == 'codex/isolated-turn' && github.base_ref == 'p5/combined-controls') ||
+       (github.head_ref == 'codex/hosted-harness-switch' && github.base_ref == 'codex/isolated-turn'))
     runs-on: ubuntu-22.04
     timeout-minutes: 7
     steps:
@@ -47,6 +51,22 @@ jobs:
           printf '%s  %s\n' 2cb8bcc392ab7d5a18e767bbd7350fbd88d499ada25d6ba7baaf33dc10b70cb2 "$archive" |
             sha256sum --check
           tar --extract --gzip --file "$archive" --directory "$proof_dir"
+      - name: Check out Harness Switch
+        if: github.head_ref == 'codex/hosted-harness-switch'
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: TogetherWeOwn/harness-switch
+          ref: 0a5b054d2b08e1d37143c77e6e6ecffd80d573ea
+          path: harness-switch-src
+          persist-credentials: false
+      - name: Build Harness Switch for the offline comparison
+        if: github.head_ref == 'codex/hosted-harness-switch'
+        working-directory: harness-switch-src
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --locked --bin harness-switch
+          install -m 755 target/debug/harness-switch "$CODEX_TURN_PROOF_DIR/bin/harness-switch"
       - name: Run the offline turn
         shell: bash
         run: |
@@ -57,7 +77,11 @@ jobs:
             ip link set lo up
             mount -t tmpfs -o mode=000 tmpfs "$1"
             mount -t tmpfs -o mode=000 tmpfs "$2"
+            args=()
+            if [[ "$6" == codex/hosted-harness-switch ]]; then
+              args=(--harness-switch "$5/bin/harness-switch")
+            fi
             exec setpriv --reuid "$3" --regid "$4" --clear-groups --no-new-privs -- \
               env -i PATH=/usr/bin:/bin python3 -I -B "$5/test_turn.py" \
-              --codex "$5/bin/codex" --scratch "$5"
-          ' -- "$GITHUB_WORKSPACE" "$HOME" "$(id -u)" "$(id -g)" "$proof_dir"
+              --codex "$5/bin/codex" --scratch "$5" "${args[@]}"
+          ' -- "$GITHUB_WORKSPACE" "$HOME" "$(id -u)" "$(id -g)" "$proof_dir" "$GITHUB_HEAD_REF"

@@ -19,10 +19,20 @@ python3 -I -B experiments/codex-turn/test_turn.py \
   --codex /path/to/official-release/bin/codex --scratch /path/to/scratch
 ```
 
-Package CI stages the checksum-pinned release on hosted Linux and runs the same
-script in a loopback-only network namespace. The job runs only for this branch's
-same-repository pull request into `p5/combined-controls`. Its mount namespace
-hides the CI checkout and the runner's home after staging.
+Package CI stages the checksum-pinned release on hosted Linux. The test can only
+reach loopback. Its mount namespace hides the CI checkout and the runner's home.
+The job runs for two pull requests from this repository.
+
+- `codex/isolated-turn` into `p5/combined-controls` runs Codex directly.
+- `codex/hosted-harness-switch` into `codex/isolated-turn` also builds
+  [Harness Switch from pinned source](https://github.com/TogetherWeOwn/harness-switch/tree/0a5b054d2b08e1d37143c77e6e6ecffd80d573ea)
+  and repeats the turn through `harness-switch codex app-server`.
+
+To reproduce the comparison, add `--harness-switch /path/to/harness-switch`
+to the command above. Each run gets new checkouts, empty account directories,
+and its own scripted responses. Both use the same official Codex binary and
+the same file and command checks. The experiment exercises the launcher.
+It does not sign in, test subscription access, or switch between real accounts.
 
 ## What a pass establishes
 
