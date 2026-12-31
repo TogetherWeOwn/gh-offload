@@ -53,7 +53,7 @@ pub(crate) fn run(request: Request, progress: &mut impl Write) -> io::Result<Rec
         argv,
         mode: request.mode,
     };
-    writeln!(progress, "Submission request req_{id}")?;
+    progress.write_all(format!("Submission request req_{id}\n").as_bytes())?;
     progress.flush()?;
     Ok(dispatch(id, &command))
 }

@@ -12,7 +12,7 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 
 pub fn run(args: impl IntoIterator<Item = OsString>, stdout: &mut impl Write) -> io::Result<u8> {
-    run_with_progress(args, stdout, &mut io::stderr().lock())
+    run_with_progress(args, stdout, &mut io::stderr())
 }
 
 fn run_with_progress(

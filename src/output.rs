@@ -471,10 +471,12 @@ fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
     if let Some(message) = record.message {
         return writeln!(out, "{message}");
     }
-    if matches!(record.phase, "status" | "dispatch")
-        && let Some(id) = &record.request_id
-    {
-        writeln!(out, "Submission request {id}")?;
+    if let Some(id) = &record.request_id {
+        match record.phase {
+            "status" => writeln!(out, "Submission status for {id}")?,
+            "dispatch" => writeln!(out, "Submission request {id}")?,
+            _ => {}
+        }
     }
     if let Some(remote) = &record.remote {
         writeln!(
