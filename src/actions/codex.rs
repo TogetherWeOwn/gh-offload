@@ -11,6 +11,7 @@ use super::artifacts::{ArtifactError, PublicResultBinding, sha256_hex};
 use super::fetch::{Failure, codex};
 use super::observe::{State, Timeline};
 use super::public_run::open_journal;
+use super::reconcile::{PAGE_SIZE, RunQuery, SEARCH_CAP};
 use crate::github::ReadIssue;
 use crate::github::setup::Client;
 use crate::github::transport::{Http, artifacts::ArtifactTransport};
@@ -316,25 +317,43 @@ impl Saved {
         update: &mut dyn FnMut(&Record) -> io::Result<()>,
     ) -> io::Result<Record> {
         let waiting = matches!(action, Action::Wait(_) | Action::Attached(_));
-        let http = match Http::authenticated() {
-            Ok(http) => http,
-            Err(reason) => return Ok(self.error(Error::SubmissionUncertain, Some(reason))),
-        };
         let mut binding = match self.binding() {
             Ok(binding) => binding,
             Err(error) => return Ok(self.error(status::journal_error(error), None)),
         };
-        let mut record = None;
+        let mut record = binding.map(|id| self.bound(id));
+        let http = match Http::authenticated() {
+            Ok(http) => http,
+            Err(reason) => {
+                return Ok(match record {
+                    Some(bound) => bound.with_refresh(Err(reason)),
+                    None => self.error(Error::SubmissionUncertain, Some(reason)),
+                });
+            }
+        };
         let mut lookups = 1;
+        let mut first_read = true;
         loop {
             let observed = self.read(&http, binding, timing);
             let (run, timeline) = match timing.remaining().and(observed) {
                 Ok(observed) => observed,
-                Err(ReadIssue::NoMatchingRun) if waiting && lookups < LOOKUP_ATTEMPTS => {
+                Err(reason)
+                    if waiting
+                        && first_read
+                        && lookups < LOOKUP_ATTEMPTS
+                        && (reason == ReadIssue::NoMatchingRun
+                            || (binding.is_some()
+                                && reason == ReadIssue::MissingOrInaccessible)) =>
+                {
+                    let pause = if lookups <= 2 {
+                        timing.pause_for(Duration::from_secs(lookups as u64))
+                    } else {
+                        timing.pause()
+                    };
                     lookups += 1;
-                    if let Err(reason) = timing.pause() {
-                        return Ok(self
-                            .error(Error::SubmissionUncertain, None)
+                    if let Err(reason) = pause {
+                        return Ok(record
+                            .unwrap_or_else(|| self.error(Error::SubmissionUncertain, None))
                             .finish_wait(WaitEnd::Read(reason)));
                     }
                     continue;
@@ -349,6 +368,7 @@ impl Saved {
                 }
                 Err(reason) => {
                     return Ok(match record {
+                        Some(record) if !waiting => record.with_refresh(Err(reason)),
                         Some(record) => Record::finish_wait(record, WaitEnd::Read(reason)),
                         None if matches!(
                             reason,
@@ -371,10 +391,11 @@ impl Saved {
             if matches!(action, Action::Recover) {
                 return Ok(self.submitted(Some(run)));
             }
-            let mut current = record.take().unwrap_or_else(|| {
-                let bound = self.bound(run);
-                if waiting { bound.into_wait() } else { bound }
-            });
+            first_read = false;
+            let mut current = record.take().unwrap_or_else(|| self.bound(run));
+            if waiting {
+                current = current.into_wait();
+            }
             let completed = matches!(timeline.terminal(), Ok(Some(_)));
             let sha = timeline.workflow_sha.as_str().to_owned();
             if current.update_timeline(timeline) && waiting {
@@ -418,11 +439,22 @@ impl Saved {
             self.lookup(http, &title, timing)?
         };
         if binding.is_some_and(|id| id != run.id)
-            || run.display_title != title
             || run.repository.id != self.claim.via_id
             || run.run_attempt != 1
         {
             return Err(ReadIssue::IdentityMismatch);
+        }
+        if run.display_title != title {
+            return Err(
+                if matches!(
+                    run.state.status.as_deref(),
+                    Some("queued" | "requested" | "waiting" | "pending" | "in_progress")
+                ) {
+                    ReadIssue::NoMatchingRun
+                } else {
+                    ReadIssue::IdentityMismatch
+                },
+            );
         }
         Ok((run.id, Timeline::workflow(run.state, &run.head_sha)?))
     }
@@ -438,24 +470,31 @@ impl Saved {
             total_count: usize,
             workflow_runs: Vec<Run>,
         }
-        let route = format!(
-            "/repos/{}/{WORKFLOW}/runs?event=workflow_dispatch",
-            self.claim.via
-        );
+        let query = RunQuery {
+            route: format!("/repos/{}/{WORKFLOW}/runs", self.claim.via),
+            repository_id_route: format!("/repositories/{}/{WORKFLOW}/runs", self.claim.via_id),
+            filter: ("event", "workflow_dispatch".into()),
+        };
         let mut candidate = None;
         let mut total = None;
         let mut seen = std::collections::HashSet::new();
-        for page in 1..=10 {
-            let path = format!("{route}&per_page=100&page={page}");
+        for page in 1..=SEARCH_CAP.div_ceil(PAGE_SIZE) as u32 {
+            let (response, links) = http.run_page(&query, page, Some(timing.remaining()?))?;
             let listing: Listing =
-                serde_json::from_slice(&http.run_metadata(&path, timing.remaining()?)?)
-                    .map_err(|_| ReadIssue::InvalidResponse)?;
+                serde_json::from_slice(&response.body).map_err(|_| ReadIssue::InvalidResponse)?;
             let count = listing.total_count;
-            if count > 1000 {
+            if count >= SEARCH_CAP {
                 return Err(ReadIssue::SearchLimit);
             }
+            let remaining = count
+                .checked_sub(seen.len())
+                .ok_or(ReadIssue::IncompleteListing)?;
             if *total.get_or_insert(count) != count
-                || listing.workflow_runs.len() != (count - seen.len()).min(100)
+                || listing.workflow_runs.len() != remaining.min(PAGE_SIZE)
+                || links.next != (remaining > PAGE_SIZE).then_some(page + 1)
+                || links
+                    .last
+                    .is_some_and(|last| last as usize != count.div_ceil(PAGE_SIZE))
             {
                 return Err(ReadIssue::IncompleteListing);
             }

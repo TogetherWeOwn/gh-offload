@@ -437,3 +437,125 @@ fn default_dispatch_and_timed_out_wait_leave_a_recoverable_request() {
         },
     );
 }
+
+#[test]
+fn recovery_requires_consistent_counts_and_pagination_before_binding() {
+    for (count, next, expected) in [
+        (100, Some(2), "incomplete_listing"),
+        (101, None, "incomplete_listing"),
+        (101, Some(3), "invalid_pagination"),
+        (101, Some(2), "bound"),
+        (1000, Some(2), "search_limit"),
+    ] {
+        let job = Mutex::new(String::new());
+        loopback_with_post(
+            POST,
+            || true,
+            |_, path, calls, body| match path {
+                TARGET => ApiReply::json(target()),
+                "/repos/example/checks" => ApiReply::json(repo()),
+                POST => {
+                    assert_eq!(calls, 1);
+                    *job.lock().unwrap() = body["inputs"]["job_id"].as_str().unwrap().to_owned();
+                    ApiReply::Drop
+                }
+                LIST => {
+                    let mut runs: Vec<_> = (1..=99)
+                        .map(|id| workflow_run("other", id, "completed"))
+                        .collect();
+                    runs.push(workflow_run(&job.lock().unwrap(), 421, "queued"));
+                    let route = "https://api.github.com/repositories/11/actions/workflows/codex-agent.yml/runs";
+                    let headers = next
+                        .map(|n| format!(
+                            "Link: <{route}?event=workflow_dispatch&per_page=100&page={n}>; rel=\"next\"\r\n"
+                        ))
+                        .unwrap_or_default();
+                    ApiReply::Http(
+                        200,
+                        headers,
+                        json!({"total_count":count,"workflow_runs":runs})
+                            .to_string()
+                            .into_bytes(),
+                    )
+                }
+                "/repos/example/checks/actions/workflows/codex-agent.yml/runs?event=workflow_dispatch&per_page=100&page=2"
+                    if expected == "bound" =>
+                {
+                    ApiReply::json(
+                        json!({"total_count":101,"workflow_runs":[workflow_run("other", 100, "queued")]}),
+                    )
+                }
+                _ => panic!("unexpected request {path}"),
+            },
+            |endpoint| {
+                let (code, result) = stdin_dispatch(endpoint, PROMPT.as_bytes());
+                let id = result["request_id"].as_str().unwrap();
+                if expected == "bound" {
+                    assert_eq!(code, 0);
+                    assert_eq!(result["remote"]["run_id"], "421");
+                } else {
+                    assert_eq!(code, 3);
+                    assert_eq!(result["error"]["reason"], expected);
+                    let offline = cli(endpoint, None, &["status", id, "--offline", "--json"], 3);
+                    assert!(serde_json::from_str::<Value>(&offline).unwrap()["remote"].is_null());
+                }
+            },
+        );
+    }
+}
+
+#[test]
+fn acknowledged_run_survives_initial_visibility_delays_without_resubmission() {
+    let job = Mutex::new(String::new());
+    loopback_with_post(
+        POST,
+        || true,
+        |_, path, count, body| match path {
+            TARGET => ApiReply::json(target()),
+            "/repos/example/checks" => ApiReply::json(repo()),
+            POST => {
+                assert_eq!(count, 1);
+                *job.lock().unwrap() = body["inputs"]["job_id"].as_str().unwrap().to_owned();
+                crate::actions::public_run::tests::ack(421)
+            }
+            RUN_URL => match count {
+                1 | 2 => ApiReply::Http(404, String::new(), vec![]),
+                3 => ApiReply::json(workflow_run("pending title", 421, "queued")),
+                4 => ApiReply::json(workflow_run(&job.lock().unwrap(), 421, "completed")),
+                5 => ApiReply::json(workflow_run("other", 421, "completed")),
+                6 => {
+                    let mut run = workflow_run(&job.lock().unwrap(), 421, "queued");
+                    run["run_attempt"] = json!(2);
+                    ApiReply::json(run)
+                }
+                _ => panic!("unexpected retry"),
+            },
+            ARTIFACTS => {
+                assert_eq!(count, 1);
+                ApiReply::json(json!({"total_count":0,"artifacts":[]}))
+            }
+            _ => panic!("unexpected request {path}"),
+        },
+        |endpoint| {
+            let (code, result) = stdin_dispatch(endpoint, PROMPT.as_bytes());
+            assert_eq!(code, 0);
+            let id = result["request_id"].as_str().unwrap();
+            for (command, reason) in [
+                ("status", "missing_or_inaccessible"),
+                ("wait", "output_artifact_missing"),
+                ("wait", "identity_mismatch"),
+                ("wait", "identity_mismatch"),
+            ] {
+                let output = cli(endpoint, None, &[command, id, "--json"], 3);
+                let record: Value = serde_json::from_str(&output).unwrap();
+                assert_eq!(record["remote"]["run_id"], "421");
+                assert_eq!(record["outcome"], "unknown");
+                if reason == "output_artifact_missing" {
+                    assert_eq!(record["error"]["code"], reason);
+                } else {
+                    assert_eq!(record["error"]["reason"], reason);
+                }
+            }
+        },
+    );
+}

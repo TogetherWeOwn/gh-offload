@@ -793,6 +793,10 @@ fn codex_requires_public_approval_and_one_prompt_source() {
             &["--public", "--timeout=301", "--", MARKER],
             "invalid_agent_timeout",
         ),
+        (&["--public", "--ref=", "--", MARKER], "invalid_option"),
+        (&["--public", "--ref", "", "--", MARKER], "invalid_option"),
+        (&["--public", "--model=", "--", MARKER], "invalid_option"),
+        (&["--public", "--model", "", "--", MARKER], "invalid_option"),
         (
             &["--public", "--ref=bad ref", "--", MARKER],
             "invalid_option",

@@ -33,7 +33,7 @@ gh-offload agent --provider codex --repo OWNER/NAME --public --ref topic/fix \
 
 Choose one prompt source. The CLI joins words after `--` with spaces. Use `--prompt-stdin` to preserve line breaks. The prompt must be nonempty UTF-8 and fit within 65,535 bytes.
 
-GitHub checks out the target's default branch unless you select `--sha FULL_SHA` with 40 hexadecimal digits or `--ref REF` with a branch, tag, or commit. Local edits stay on your machine. Set `--model MODEL` and `--effort LEVEL` independently for each task. Supported effort names are `low`, `medium`, `high`, `xhigh`, `max`, `ultra` and `persistent`. The chosen model must support the requested level. Omit either flag to keep its default.
+GitHub checks out the target's default branch unless you select `--sha FULL_SHA` with 40 hexadecimal digits or `--ref REF` with a branch, tag, or commit. Local edits stay on your machine. Set `--model MODEL` and `--effort LEVEL` independently for each task. Supported effort names are `low`, `medium`, `high`, `xhigh`, `max`, `ultra` and `persistent`. The chosen model must support the requested level. Omit either flag to keep its default. Explicitly empty values for `--ref` or `--model` are rejected.
 
 The runner timeout defaults to 60 minutes and accepts 5 to 300 whole minutes. The attached client allows five extra minutes for queueing and collection. If the client times out, reconnect with the same request ID.
 
@@ -47,7 +47,7 @@ gh-offload wait REQUEST_ID --timeout 600 --jsonl
 gh-offload fetch REQUEST_ID --output ./codex-result
 ```
 
-The private journal stores the request ID, repositories, target ref, and a SHA-256 digest of the prompt. The request ID doubles as the workflow job ID. If the dispatch response is lost, use the same ID with `status`, `wait`, or `fetch`. These commands use only GET requests. They look for the exact run title `codex REQUEST_ID` until the CLI saves a binding. While waiting, the CLI tries up to 15 listings for a delayed run. Each search covers up to 1,000 runs. An incomplete search or no match leaves the outcome unknown. Multiple matches report a conflict. Starting `agent` again creates a new request.
+The private journal stores the request ID, repositories, target ref, and a SHA-256 digest of the prompt. The request ID doubles as the workflow job ID. If the dispatch response is lost, use the same ID with `status`, `wait`, or `fetch`. These commands use only GET requests. They look for the exact run title `codex REQUEST_ID` until the CLI saves a binding. A search that reaches GitHub's 1,000-run limit, has inconsistent pagination or yields no match leaves the outcome unknown. Once GitHub acknowledges a run, the CLI keeps that run ID even when its details are temporarily unavailable. Attached runs and `wait` try up to 15 reads for a delayed run or title. They require a matching title, repository, run ID and first attempt before collecting results. Multiple matches report a conflict. Starting `agent` again creates a new request.
 
 Online `status` reports the workflow state. `wait` follows it and checks for the result artifact on completion. Its local timeout is in seconds and defaults to 300. Both leave `exit_code` null. Use `fetch` to download `codex-result-REQUEST_ID`. Omit `--output` to use the default directory, or choose a fresh directory under an existing parent. The workflow requests seven days of retention.
 

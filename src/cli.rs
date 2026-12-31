@@ -496,6 +496,8 @@ fn parse_codex(options: Options, tail: Option<Vec<OsString>>) -> Result<Invocati
         || options.setup_status
         || options.ack_run_scope
         || (options.sha.is_some() && options.reference.is_some())
+        || options.reference.as_deref() == Some("")
+        || options.model.as_deref() == Some("")
     {
         return Err(Error::InvalidOption);
     }

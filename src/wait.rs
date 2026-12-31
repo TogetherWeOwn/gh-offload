@@ -221,8 +221,11 @@ impl<'a, C: Clock> Timing<'a, C> {
     pub(crate) fn pause(&self) -> Result<(), ReadIssue> {
         let mut jitter = [0; 1];
         let _ = getrandom::fill(&mut jitter);
-        let next =
-            self.clock.now() + POLL_INTERVAL + Duration::from_millis(u64::from(jitter[0]) * 4);
+        self.pause_for(POLL_INTERVAL + Duration::from_millis(u64::from(jitter[0]) * 4))
+    }
+
+    pub(crate) fn pause_for(&self, delay: Duration) -> Result<(), ReadIssue> {
+        let next = self.clock.now() + delay;
         loop {
             let remaining = self.remaining()?;
             let until_poll = next.saturating_duration_since(self.clock.now());
