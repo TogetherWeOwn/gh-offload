@@ -108,6 +108,27 @@ fn rejects_unsafe_policy_and_requests() {
     );
 }
 
+#[test]
+fn rendered_workflow_contains_the_reviewed_policy_with_canonical_line_endings() {
+    let workflow = policy(Some(WORKFLOW_SHA)).render();
+    assert!(!workflow.contains('\r'));
+    let policy = workflow
+        .lines()
+        .find_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .expect("embedded workflow policy");
+    assert_eq!(
+        policy,
+        serde_json::json!({
+            "repository": REPO,
+            "repository_id": 123,
+            "actor_id": 456,
+            "default_branch": "main",
+            "workflow_ref": "example/public-check/.github/workflows/gh-offload.yml@refs/heads/main",
+            "source_sha": WORKFLOW_SHA,
+        })
+    );
+}
+
 #[cfg(target_os = "linux")]
 mod runner {
     use std::fs;
@@ -372,7 +393,7 @@ sys.exit(int(sys.argv[1]))
             runner.run(
                 &event,
                 &[],
-                include_str!("../templates/actions/gh-offload.yml"),
+                &include_str!("../templates/actions/gh-offload.yml").replace("\r\n", "\n"),
                 &runner.source,
             ),
             "missing project policy",
