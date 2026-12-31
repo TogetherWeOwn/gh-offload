@@ -220,6 +220,49 @@ fn pinned_acknowledgement_is_saved_and_intent_conflicts_never_post() {
 }
 
 #[test]
+fn conflicting_recovery_and_acknowledgement_stay_unresolved_after_restart() {
+    struct DuringSend<'a>(&'a Journal);
+
+    impl ActionsTransport for DuringSend<'_> {
+        fn post_dispatch(&mut self, _: &str, _: &str, _: &Dispatch<'_>) -> Option<Response> {
+            let other = run(422, &format!("gh-offload {REQUEST}"));
+            let mut reader = Endpoint {
+                pages: [page(1, vec![other], None)].into(),
+                ..Endpoint::default()
+            };
+            assert_eq!(recover(self.0, id(), &mut reader).unwrap(), binding(422));
+            Some(response(200, acknowledgement()))
+        }
+
+        fn list_runs(&mut self, _: &str, _: &str) -> Option<RunPage> {
+            panic!("submission must not list runs");
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal");
+    let journal = Journal::open(&path).unwrap();
+    let result = submit_at(&journal, INTENT, 33, CLAIMED, &mut DuringSend(&journal));
+    assert!(matches!(
+        result,
+        Err(SubmissionError::Journal(ClaimError::Conflict))
+    ));
+    let reopened = Journal::open(&path).unwrap();
+    let mut endpoint = Endpoint::default();
+    for result in [
+        recover(&reopened, id(), &mut endpoint),
+        submit_at(&reopened, INTENT, 33, CLAIMED, &mut endpoint),
+    ] {
+        assert!(
+            matches!(result, Err(SubmissionError::Journal(ClaimError::Conflict))),
+            "{result:?}"
+        );
+    }
+    assert_eq!(endpoint.posts, 0);
+    assert!(endpoint.reads.is_empty());
+}
+
+#[test]
 fn lost_or_unusable_acknowledgements_leave_the_claim_uncertain() {
     let mut wrong_url = acknowledgement();
     wrong_url["run_url"] = json!("https://api.github.com/repos/example/checks/actions/runs/422");
