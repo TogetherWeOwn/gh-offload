@@ -1,0 +1,24 @@
+mod cli;
+mod github;
+pub mod journal;
+mod output;
+mod policy;
+mod request;
+
+use std::ffi::OsString;
+use std::io::{self, Write};
+
+pub fn run(args: impl IntoIterator<Item = OsString>, stdout: &mut impl Write) -> io::Result<u8> {
+    let (format, invocation) = cli::parse(args.into_iter().collect());
+    let record = match invocation {
+        Ok(cli::Invocation::Inspect(request)) => match policy::prepare(request) {
+            Ok(prepared) => output::Record::prepared(prepared),
+            Err(error) => output::Record::error(error),
+        },
+        Ok(cli::Invocation::Help) => output::Record::help(),
+        Ok(cli::Invocation::Version) => output::Record::version(),
+        Err(error) => output::Record::error(error),
+    };
+    output::write(stdout, format, &record)?;
+    Ok(record.code())
+}

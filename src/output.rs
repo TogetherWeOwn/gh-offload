@@ -1,0 +1,391 @@
+use std::io::{self, Write};
+
+use serde::Serialize;
+
+use crate::cli::HELP;
+use crate::github::{
+    Authentication, CommitLookup, Metadata, Observation, ReadIssue, RepositoryMetadata, Workflow,
+    WorkflowState,
+};
+use crate::policy::{Plan, Preparation, Task};
+use crate::request::{CommitSha, Publication, ReadMode, Repository};
+
+pub(crate) enum Format {
+    Terminal,
+    Json,
+    Jsonl,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Error {
+    InvalidOption,
+    OptionValueRequired,
+    DuplicateOption,
+    OutputFormatConflict,
+    UnsupportedHost,
+    SourceDecisionRequired,
+    FullCommitRequired,
+    CommandRequired,
+    ProviderRequired,
+    Unavailable,
+    InvalidCredential,
+    RequestIdUnavailable,
+    MetadataUnresolved,
+    AgentUnavailable,
+}
+
+impl Error {
+    fn message(self) -> &'static str {
+        match self {
+            Self::InvalidOption => "Use a preview command and its supported options.",
+            Self::OptionValueRequired => "Supply a value for the selected option.",
+            Self::DuplicateOption => {
+                "Specify each option once and select exactly one repository and commit."
+            }
+            Self::OutputFormatConflict => "Select one output format using --json or --jsonl.",
+            Self::UnsupportedHost => "This preview supports GitHub.com using --repo OWNER/PROJECT.",
+            Self::SourceDecisionRequired => {
+                "Select a GitHub.com repository explicitly with --repo OWNER/PROJECT."
+            }
+            Self::FullCommitRequired => {
+                "Pin the source using --sha and a full 40-character commit SHA."
+            }
+            Self::CommandRequired => {
+                "Put a nonempty executable after --. Arguments after it are passed literally into the preview."
+            }
+            Self::ProviderRequired => "Select --provider codex, claude-code, or antigravity.",
+            Self::Unavailable => {
+                "This release supports doctor and run --dry-run. Dispatch and other job operations are unavailable."
+            }
+            Self::InvalidCredential => {
+                "GH_OFFLOAD_GITHUB_TOKEN is set to an invalid bearer token value."
+            }
+            Self::RequestIdUnavailable => "Could not generate a preview request ID.",
+            Self::MetadataUnresolved => "The requested GitHub metadata could not be verified.",
+            Self::AgentUnavailable => "Subscription-backed agent jobs are blocked in this preview.",
+        }
+    }
+
+    fn next_action(self) -> &'static str {
+        match self {
+            Self::InvalidCredential => {
+                "Configure an approved GitHub read token or unset GH_OFFLOAD_GITHUB_TOKEN for public reads."
+            }
+            Self::AgentUnavailable => {
+                "Run the official client locally, or use run --dry-run to preview an ordinary command."
+            }
+            Self::MetadataUnresolved => {
+                "Check GitHub access and the exact repository and commit, then repeat the preview."
+            }
+            Self::RequestIdUnavailable => "Check that the operating system can supply randomness.",
+            _ => "Run gh-offload --help to see the preview syntax.",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Outcome {
+    Diagnosed,
+    Previewed,
+    Refused,
+    Unknown,
+    InfrastructureFailure,
+    Help,
+    Version,
+}
+
+#[derive(Serialize)]
+struct Diagnostic {
+    code: Error,
+    message: &'static str,
+    reason: Option<ReadIssue>,
+}
+
+#[derive(Serialize)]
+struct SourceReport {
+    host: &'static str,
+    repo: Repository,
+    sha: Option<CommitSha>,
+    lookup: Observation<CommitLookup>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Record {
+    schema_version: u8,
+    request_id: Option<String>,
+    backend: &'static str,
+    repo_id: Option<String>,
+    source: Option<SourceReport>,
+    snapshot_digest: Option<()>,
+    remote: Option<()>,
+    phase: &'static str,
+    outcome: Outcome,
+    exit_code: Option<i32>,
+    outputs: [(); 0],
+    error: Option<Diagnostic>,
+    next_action: Option<&'static str>,
+    authentication: Option<Authentication>,
+    repository: Option<Observation<RepositoryMetadata>>,
+    workflow: Option<Observation<Workflow>>,
+    plan: Option<Plan>,
+    message: Option<&'static str>,
+}
+
+impl Record {
+    fn new(phase: &'static str, outcome: Outcome) -> Self {
+        Self {
+            schema_version: 1,
+            request_id: None,
+            backend: "actions",
+            repo_id: None,
+            source: None,
+            snapshot_digest: None,
+            remote: None,
+            phase,
+            outcome,
+            exit_code: None,
+            outputs: [],
+            error: None,
+            next_action: None,
+            authentication: None,
+            repository: None,
+            workflow: None,
+            plan: None,
+            message: None,
+        }
+    }
+
+    pub(crate) fn prepared(prepared: Preparation) -> Self {
+        let reason = prepared.unresolved();
+        let (phase, outcome, error) = match &prepared.plan.task {
+            Task::Agent { .. } => ("preview", Outcome::Refused, Some(Error::AgentUnavailable)),
+            Task::Doctor if reason.is_some() => {
+                ("doctor", Outcome::Unknown, Some(Error::MetadataUnresolved))
+            }
+            Task::Doctor => ("doctor", Outcome::Diagnosed, None),
+            Task::Command { .. } if reason.is_some() => {
+                ("preview", Outcome::Unknown, Some(Error::MetadataUnresolved))
+            }
+            Task::Command { .. } => ("preview", Outcome::Previewed, None),
+        };
+        let mut result = Self::new(phase, outcome);
+        let Metadata {
+            authentication,
+            repository,
+            commit,
+            workflow,
+        } = prepared.metadata;
+        result.request_id = prepared.id.map(|id| format!("req_{id}"));
+        result.repo_id = repository.value().map(|repo| repo.id.to_string());
+        result.source = prepared.target.map(|target| SourceReport {
+            host: "github.com",
+            repo: target.repo,
+            sha: target.sha,
+            lookup: commit,
+        });
+        result.authentication = Some(authentication);
+        result.repository = Some(repository);
+        result.workflow = Some(workflow);
+        result.plan = Some(prepared.plan);
+        result.next_action = match outcome {
+            Outcome::Diagnosed => {
+                Some("Use run --dry-run with an explicit repository and full commit SHA.")
+            }
+            Outcome::Previewed => {
+                Some("Review the prerequisites before considering submission in a later release.")
+            }
+            _ => None,
+        };
+        result.with_error(error, reason)
+    }
+
+    pub(crate) fn error(error: Error) -> Self {
+        let outcome = match error {
+            Error::RequestIdUnavailable => Outcome::InfrastructureFailure,
+            _ => Outcome::Refused,
+        };
+        Self::new("preparation", outcome).with_error(Some(error), None)
+    }
+
+    fn with_error(mut self, error: Option<Error>, reason: Option<ReadIssue>) -> Self {
+        if let Some(code) = error {
+            self.error = Some(Diagnostic {
+                code,
+                message: code.message(),
+                reason,
+            });
+            self.next_action = Some(code.next_action());
+        }
+        self
+    }
+
+    pub(crate) fn help() -> Self {
+        let mut record = Self::new("local", Outcome::Help);
+        record.message = Some(HELP);
+        record
+    }
+
+    pub(crate) fn version() -> Self {
+        let mut record = Self::new("local", Outcome::Version);
+        record.message = Some(concat!("gh-offload ", env!("CARGO_PKG_VERSION")));
+        record
+    }
+
+    pub(crate) fn code(&self) -> u8 {
+        match self.outcome {
+            Outcome::Refused => 2,
+            Outcome::Unknown => 3,
+            Outcome::InfrastructureFailure => 4,
+            _ => 0,
+        }
+    }
+}
+
+pub(crate) fn write(out: &mut impl Write, format: Format, record: &Record) -> io::Result<()> {
+    #[derive(Serialize)]
+    struct Event<'a> {
+        sequence: u32,
+        event: &'static str,
+        #[serde(flatten)]
+        record: &'a Record,
+    }
+    match format {
+        Format::Terminal => terminal(out, record),
+        Format::Json => {
+            serde_json::to_writer(&mut *out, record)?;
+            writeln!(out)
+        }
+        Format::Jsonl => {
+            serde_json::to_writer(
+                &mut *out,
+                &Event {
+                    sequence: 1,
+                    event: "result",
+                    record,
+                },
+            )?;
+            writeln!(out)
+        }
+    }
+}
+
+fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
+    if let Some(message) = record.message {
+        return writeln!(out, "{message}");
+    }
+    if let Some(plan) = &record.plan {
+        match plan.task {
+            Task::Doctor => writeln!(out, "Read-only GitHub Actions diagnostics.")?,
+            Task::Command { .. } => writeln!(out, "GitHub Actions dry run. The job did not run.")?,
+            Task::Agent { .. } => {
+                writeln!(out, "GitHub Actions agent preview. The job did not run.")?
+            }
+        }
+        if let Some(id) = &record.request_id {
+            writeln!(out, "Preview request {id}")?;
+        }
+        if plan.mode == ReadMode::Offline {
+            writeln!(out, "Offline mode skipped GitHub and credentials.")?;
+        }
+        if let Some(source) = &record.source {
+            writeln!(out, "Repository {}/{}", source.host, source.repo.as_str())?;
+            if let Some(sha) = &source.sha {
+                writeln!(out, "Requested commit {}", sha.as_str())?;
+                match source.lookup {
+                    Observation::Observed { .. } => {
+                        writeln!(out, "GitHub returned the exact commit SHA.")?
+                    }
+                    Observation::Unknown { reason } => {
+                        writeln!(out, "Commit lookup unknown. {}", reason.message())?
+                    }
+                };
+            }
+        }
+        if let Some(metadata) = &record.repository {
+            match metadata {
+                Observation::Observed { value } => writeln!(
+                    out,
+                    "GitHub repository {} is {}. Default branch {}.",
+                    value.id,
+                    value.visibility,
+                    value.default_branch.escape_default()
+                )?,
+                Observation::Unknown { reason } => {
+                    writeln!(out, "Repository visibility unknown. {}", reason.message())?
+                }
+            }
+        }
+        if let Some(auth) = &record.authentication {
+            match auth {
+                Authentication::NotChecked => writeln!(out, "GitHub authentication unchecked.")?,
+                Authentication::Anonymous => writeln!(
+                    out,
+                    "GitHub authentication absent. Public metadata can be read anonymously."
+                )?,
+                Authentication::User { user_id } => {
+                    writeln!(out, "GitHub metadata caller has user ID {user_id}.")?
+                }
+                Authentication::CredentialIdentityUnknown { reason } => writeln!(
+                    out,
+                    "GitHub credential identity unknown. {}",
+                    reason.message()
+                )?,
+            }
+        }
+        if let Some(workflow) = &record.workflow {
+            match workflow {
+                Observation::Observed { value } => {
+                    let state = match value.state {
+                        WorkflowState::Active => "active",
+                        WorkflowState::Inactive => "inactive",
+                    };
+                    writeln!(
+                        out,
+                        "GitHub lists workflow {} as {state}. Its approved revision is unverified.",
+                        value.id
+                    )?;
+                }
+                Observation::Unknown { reason } => {
+                    writeln!(out, "Workflow availability unknown. {}", reason.message())?
+                }
+            }
+        }
+        match &plan.task {
+            Task::Command { command } => writeln!(
+                out,
+                "Executable and {} command arguments withheld.",
+                command.argument_count()
+            )?,
+            Task::Agent { provider, decision } => {
+                writeln!(out, "{}. {}", provider.name(), decision.message)?
+            }
+            Task::Doctor => {}
+        }
+        writeln!(
+            out,
+            "Proposed standard GitHub-hosted runner {}",
+            plan.runner
+        )?;
+        writeln!(out, "{}", plan.billing.message())?;
+        writeln!(out, "{}", plan.audience.message())?;
+        if plan.publication == Publication::PublicAcknowledged {
+            writeln!(
+                out,
+                "Public disclosure acknowledged for this preview. No task data was published."
+            )?;
+        }
+        writeln!(out, "Still required before dispatch")?;
+        for prerequisite in &plan.prerequisites {
+            writeln!(out, "  - {}", prerequisite.message())?;
+        }
+    }
+    if let Some(error) = &record.error {
+        writeln!(out, "{}", error.message)?;
+    }
+    if let Some(next) = &record.next_action {
+        writeln!(out, "{next}")?;
+    }
+    Ok(())
+}

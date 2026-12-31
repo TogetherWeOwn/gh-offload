@@ -1,8 +1,8 @@
 # Release plan for gh offload
 
-**Review draft. Implementation has not started.** Build a standalone Rust CLI that sends project tasks to standard GitHub Actions runners. Reuse local task templates. Recover approved file changes and outputs on a new runner. Target up to 500 concurrent standard jobs on eligible Enterprise accounts. Keep detailed progress private on public projects.
+**P1 standalone preview.** The Rust CLI can inspect GitHub metadata and preview a command against an explicit repository and commit. Dispatch, setup, and recovery are future work. P0 live proofs and owner review are required before P1 lands.
 
-Start with [the command examples](design.md), [platform evidence](research.md), or [the revised engineering brief](brief.md). The labels below identify proposed pull requests. None has been opened.
+Start with [the preview commands](cli.md), [the planned command contract](design.md), [platform evidence](research.md), or [the revised engineering brief](brief.md).
 
 ## The experience to build
 

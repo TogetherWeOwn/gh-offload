@@ -1,0 +1,271 @@
+use std::process::{Command, Output, Stdio};
+
+use serde_json::Value;
+
+const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+const REPO: &str = "Example/Fixture";
+const MARKER: &str = "synthetic-秘密-do-not-echo";
+
+fn invoke(args: &[&str]) -> Output {
+    let sandbox = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_gh-offload"))
+        .env_clear()
+        .env("GH_OFFLOAD_GITHUB_TOKEN", "deliberately invalid fixture")
+        .current_dir(sandbox.path())
+        .stdin(Stdio::null())
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(sandbox.path().read_dir().unwrap().next().is_none());
+    assert!(output.stderr.is_empty());
+    assert!(!String::from_utf8_lossy(&output.stdout).contains(MARKER));
+    output
+}
+
+fn record(output: &Output, code: i32) -> Value {
+    assert_eq!(output.status.code(), Some(code));
+    let text = std::str::from_utf8(&output.stdout).unwrap();
+    assert_eq!(text.lines().count(), 1);
+    let value: Value = serde_json::from_str(text).unwrap();
+    for field in [
+        "schema_version",
+        "request_id",
+        "backend",
+        "repo_id",
+        "source",
+        "snapshot_digest",
+        "remote",
+        "phase",
+        "outcome",
+        "exit_code",
+        "outputs",
+        "error",
+        "next_action",
+    ] {
+        assert!(value.get(field).is_some(), "missing field {field}");
+    }
+    assert_eq!(value["schema_version"], 1);
+    assert!(value["exit_code"].is_null());
+    assert!(value["remote"].is_null());
+    assert_eq!(value["outputs"], serde_json::json!([]));
+    value
+}
+
+#[test]
+fn offline_preview_uses_literal_argv_and_redacts_every_element() {
+    let args = [
+        "--json",
+        "run",
+        "--dry-run",
+        "--offline",
+        "--repo",
+        REPO,
+        "--sha",
+        SHA,
+        "--public",
+        "--",
+        MARKER,
+        "space followed by 'quotes'",
+        "",
+        "café",
+        "--jsonl",
+        "--",
+    ];
+    let value = record(&invoke(&args), 0);
+    assert_eq!(value["outcome"], "previewed");
+    assert!(value["request_id"].as_str().unwrap().starts_with("req_"));
+    assert_eq!(value["source"]["repo"], REPO);
+    assert_eq!(value["source"]["sha"], SHA);
+    assert_eq!(value["source"]["lookup"]["reason"], "offline");
+    assert_eq!(value["authentication"]["state"], "not_checked");
+    assert_eq!(value["plan"]["billing"], "unknown");
+    assert_eq!(value["plan"]["publication"], "public_acknowledged");
+    assert_eq!(
+        value["plan"]["task"]["command"],
+        serde_json::json!({
+            "executable": "redacted", "argument_count": 5
+        })
+    );
+    let output = invoke(&args[1..]);
+    let terminal = String::from_utf8(output.stdout).unwrap();
+    assert!(terminal.contains("The job did not run."));
+    assert!(terminal.contains("Executable and 5 command arguments withheld."));
+    assert!(!terminal.contains("café"));
+    assert!(!terminal.contains("space followed"));
+}
+
+#[test]
+fn empty_executable_is_a_structured_usage_error() {
+    let output = invoke(&[
+        "run",
+        "--dry-run",
+        "--offline",
+        "--repo",
+        REPO,
+        "--sha",
+        SHA,
+        "--json",
+        "--",
+        "",
+    ]);
+    assert_eq!(record(&output, 2)["error"]["code"], "command_required");
+}
+
+#[test]
+fn option_like_executable_never_changes_output_mode() {
+    let output = invoke(&[
+        "run",
+        "--dry-run",
+        "--offline",
+        "--repo",
+        REPO,
+        "--sha",
+        SHA,
+        "--jsonl",
+        "--",
+        "--help",
+    ]);
+    let value = record(&output, 0);
+    assert_eq!(value["event"], "result");
+    assert_eq!(value["sequence"], 1);
+    assert_eq!(value["outcome"], "previewed");
+    assert_eq!(value["plan"]["task"]["command"]["argument_count"], 0);
+}
+
+#[test]
+fn invalid_options_and_ambiguous_sources_keep_the_requested_format() {
+    for (args, expected) in [
+        (
+            vec!["run", "--dry-run", "--", "cargo"],
+            "source_decision_required",
+        ),
+        (
+            vec![
+                "run",
+                "--dry-run",
+                "--repo",
+                REPO,
+                "--repo",
+                "Different/Fixture",
+                "--",
+                "cargo",
+            ],
+            "duplicate_option",
+        ),
+        (
+            vec![
+                "run",
+                "--dry-run",
+                "--repo",
+                "github.example/Example/Fixture",
+                "--",
+                "cargo",
+            ],
+            "unsupported_host",
+        ),
+        (
+            vec!["run", "--dry-run", "--repo", "Example/%2f..", "--", "cargo"],
+            "source_decision_required",
+        ),
+        (
+            vec![
+                "run",
+                "--dry-run",
+                "--repo",
+                REPO,
+                "--sha",
+                "main",
+                "--",
+                "cargo",
+            ],
+            "full_commit_required",
+        ),
+        (vec![MARKER], "invalid_option"),
+        (vec!["doctor", "--json"], "output_format_conflict"),
+    ] {
+        let mut invocation = vec!["--jsonl", "--offline"];
+        invocation.extend(args);
+        let value = record(&invoke(&invocation), 2);
+        assert_eq!(value["error"]["code"], expected);
+        assert_eq!(value["sequence"], 1);
+        assert_eq!(value["outcome"], "refused");
+    }
+}
+
+#[test]
+fn agent_refusal_never_waits_for_or_echoes_a_prompt() {
+    let output = invoke(&[
+        "agent",
+        "--provider",
+        "codex",
+        "--repo",
+        REPO,
+        "--offline",
+        "--prompt-stdin",
+        "--json",
+    ]);
+    let value = record(&output, 2);
+    assert_eq!(value["outcome"], "refused");
+    assert_eq!(value["plan"]["task"]["provider"], "codex");
+    assert_eq!(
+        value["plan"]["task"]["decision"]["status"],
+        "visibility_unverified"
+    );
+    assert_eq!(value["error"]["code"], "agent_unavailable");
+}
+
+#[test]
+fn doctor_and_unavailable_operations_have_distinct_outcomes() {
+    let value = record(&invoke(&["doctor", "--offline", "--json"]), 0);
+    assert_eq!(value["outcome"], "diagnosed");
+    for command in [
+        "init",
+        "status",
+        "wait",
+        "logs",
+        "fetch",
+        "cancel",
+        "snapshot",
+        "checkpoint",
+        "recover",
+        "batch",
+        "run",
+    ] {
+        let value = record(&invoke(&[command, "--json"]), 2);
+        assert_eq!(value["error"]["code"], "unavailable");
+    }
+    let output = invoke(&["doctor", "--json"]);
+    let value = record(&output, 2);
+    assert_eq!(value["error"]["code"], "invalid_credential");
+    assert!(
+        !String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("deliberately invalid")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_command_args_are_treated_as_opaque_bytes() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let output = Command::new(env!("CARGO_BIN_EXE_gh-offload"))
+        .env_clear()
+        .args([
+            "run",
+            "--dry-run",
+            "--offline",
+            "--repo",
+            REPO,
+            "--sha",
+            SHA,
+            "--json",
+            "--",
+            "cargo",
+        ])
+        .arg(OsStr::from_bytes(b"synthetic-\xff"))
+        .output()
+        .unwrap();
+    let value = record(&output, 0);
+    assert_eq!(value["plan"]["task"]["command"]["argument_count"], 1);
+}

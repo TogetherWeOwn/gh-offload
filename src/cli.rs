@@ -1,0 +1,189 @@
+use std::ffi::{OsStr, OsString};
+
+use crate::output::{Error, Format};
+use crate::request::{
+    Argv, CommitSha, Operation, Provider, Publication, ReadMode, Repository, RepositoryError,
+    Request, Target,
+};
+
+pub(crate) const HELP: &str = "gh-offload previews GitHub Actions requests.
+
+Usage
+  gh-offload doctor [--repo OWNER/PROJECT [--sha FULL_COMMIT]]
+  gh-offload run --dry-run --repo OWNER/PROJECT --sha FULL_COMMIT [--public] -- PROGRAM [ARG...]
+  gh-offload agent --provider PROVIDER --repo OWNER/PROJECT [--sha FULL_COMMIT]
+
+Options
+  --offline          Skip GitHub and all credential reads
+  --json             Write one versioned result
+  --jsonl            Write one sequenced final result
+  --public           Acknowledge potential publication in a future public Actions run
+  --help             Show this help
+  --version          Show the version
+
+Agent providers are codex, claude-code, and antigravity. All agent jobs are blocked.
+All other operations require a future release.";
+
+pub(crate) enum Invocation {
+    Inspect(Request),
+    Help,
+    Version,
+}
+
+pub(crate) fn parse(mut args: Vec<OsString>) -> (Format, Result<Invocation, Error>) {
+    let tail = args.iter().position(|arg| arg == "--").map(|index| {
+        let tail = args.split_off(index + 1);
+        args.pop();
+        tail
+    });
+    let mut formats = args.iter().filter_map(|arg| match arg.to_str() {
+        Some("--json") => Some(Format::Json),
+        Some("--jsonl") => Some(Format::Jsonl),
+        _ => None,
+    });
+    let format = formats.next().unwrap_or(Format::Terminal);
+    if formats.next().is_some() {
+        return (format, Err(Error::OutputFormatConflict));
+    }
+    args.retain(|arg| arg != "--json" && arg != "--jsonl");
+    (format, parse_request(args, tail))
+}
+
+#[derive(Default)]
+struct Options {
+    repo: Option<Repository>,
+    sha: Option<CommitSha>,
+    provider: Option<Provider>,
+    offline: bool,
+    dry_run: bool,
+    public: bool,
+    prompt_stdin: bool,
+}
+
+fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Invocation, Error> {
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") || (args.is_empty() && tail.is_none())
+    {
+        return Ok(Invocation::Help);
+    }
+    if args.iter().any(|arg| arg == "--version" || arg == "-V") {
+        return Ok(Invocation::Version);
+    }
+    let mut options = Options::default();
+    let mut command = None;
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        let text = arg.to_str().ok_or(Error::InvalidOption)?;
+        let (flag, inline) = match text.split_once('=') {
+            Some(parts) if text.starts_with("--") => (parts.0, Some(parts.1)),
+            _ => (text, None),
+        };
+        match flag {
+            "--repo" => {
+                let value = inline_or_next(inline, &mut args)?;
+                let repo = Repository::parse(&value).map_err(|error| match error {
+                    RepositoryError::UnsupportedHost => Error::UnsupportedHost,
+                    RepositoryError::InvalidName => Error::SourceDecisionRequired,
+                })?;
+                options.repo = Some(once(options.repo, repo)?);
+            }
+            "--sha" => {
+                let value = inline_or_next(inline, &mut args)?;
+                let sha = CommitSha::parse(&value).ok_or(Error::FullCommitRequired)?;
+                options.sha = Some(once(options.sha, sha)?);
+            }
+            "--provider" => {
+                let value = inline_or_next(inline, &mut args)?;
+                let provider = Provider::parse(&value).ok_or(Error::ProviderRequired)?;
+                options.provider = Some(once(options.provider, provider)?);
+            }
+            "--offline" => set_flag(&mut options.offline, inline)?,
+            "--dry-run" => set_flag(&mut options.dry_run, inline)?,
+            "--public" => set_flag(&mut options.public, inline)?,
+            "--prompt-stdin" => set_flag(&mut options.prompt_stdin, inline)?,
+            "--detach" | "--snapshot" | "--from-checkpoint" => return Err(Error::Unavailable),
+            "doctor" | "run" | "agent" if command.is_none() => command = Some(arg),
+            "init" | "snapshot" | "checkpoint" | "status" | "wait" | "logs" | "fetch"
+            | "cancel" | "recover" | "batch"
+                if command.is_none() =>
+            {
+                return Err(Error::Unavailable);
+            }
+            _ => return Err(Error::InvalidOption),
+        }
+    }
+
+    let mode = if options.offline {
+        ReadMode::Offline
+    } else {
+        ReadMode::Online
+    };
+    let publication = if options.public {
+        Publication::PublicAcknowledged
+    } else {
+        Publication::Protected
+    };
+    let operation = match command.as_deref().and_then(OsStr::to_str) {
+        Some("doctor")
+            if tail.is_none()
+                && !options.dry_run
+                && !options.public
+                && !options.prompt_stdin
+                && options.provider.is_none() =>
+        {
+            if options.sha.is_some() && options.repo.is_none() {
+                return Err(Error::SourceDecisionRequired);
+            }
+            Operation::Doctor(options.repo.map(|repo| Target {
+                repo,
+                sha: options.sha,
+            }))
+        }
+        Some("run") if !options.dry_run => return Err(Error::Unavailable),
+        Some("run") if options.provider.is_none() && !options.prompt_stdin => Operation::Run {
+            repo: options.repo.ok_or(Error::SourceDecisionRequired)?,
+            sha: options.sha.ok_or(Error::FullCommitRequired)?,
+            argv: tail.and_then(Argv::new).ok_or(Error::CommandRequired)?,
+            publication,
+        },
+        Some("agent") if tail.is_none() => Operation::Agent {
+            provider: options.provider.ok_or(Error::ProviderRequired)?,
+            target: Target {
+                repo: options.repo.ok_or(Error::SourceDecisionRequired)?,
+                sha: options.sha,
+            },
+            publication,
+        },
+        _ => return Err(Error::InvalidOption),
+    };
+    Ok(Invocation::Inspect(Request { mode, operation }))
+}
+
+fn inline_or_next(
+    inline: Option<&str>,
+    args: &mut impl Iterator<Item = OsString>,
+) -> Result<String, Error> {
+    match inline {
+        Some(value) => Ok(value.to_owned()),
+        None => args
+            .next()
+            .and_then(|value| value.into_string().ok())
+            .filter(|value| !value.starts_with("--"))
+            .ok_or(Error::OptionValueRequired),
+    }
+}
+
+fn once<T>(previous: Option<T>, value: T) -> Result<T, Error> {
+    if previous.is_some() {
+        Err(Error::DuplicateOption)
+    } else {
+        Ok(value)
+    }
+}
+
+fn set_flag(flag: &mut bool, inline: Option<&str>) -> Result<(), Error> {
+    if inline.is_some() {
+        return Err(Error::InvalidOption);
+    }
+    *flag = once(flag.then_some(true), true)?;
+    Ok(())
+}
