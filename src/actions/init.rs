@@ -111,8 +111,21 @@ pub(crate) fn inspect(request: Request) -> Result<Report, Error> {
             &request.intent,
         ));
     }
-    setup::online(|client| inspect_with(request, client, std::env::home_dir().as_deref()))
-        .map_err(|_| Error::InvalidCredential)
+    #[cfg(unix)]
+    let approved = matches!(request.intent, Intent::Approved(_));
+    setup::online(
+        #[cfg(unix)]
+        approved,
+        |client| {
+            #[cfg(all(test, unix))]
+            let fixture_home = crate::github::transport::fixture::setup_home();
+            #[cfg(not(all(test, unix)))]
+            let fixture_home = None;
+            let home = fixture_home.or_else(std::env::home_dir);
+            inspect_with(request, client, home.as_deref())
+        },
+    )
+    .map_err(|_| Error::InvalidCredential)
 }
 
 fn inspect_with(

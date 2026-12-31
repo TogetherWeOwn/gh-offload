@@ -3,17 +3,23 @@ use serde_json::{Value, json};
 
 use super::{ChangedFile, Client, Project, SETUP_BRANCH, added_workflow, sha};
 use crate::actions::WORKFLOW_PATH;
-use crate::github::{ReadIssue, decode};
+use crate::github::{PostResponse, ReadIssue, decode};
 use crate::request::{CommitSha, GitHubId};
 
-pub(super) type Post<'a> = dyn FnMut(&str, Value) -> Result<(u16, Vec<u8>), ReadIssue> + 'a;
+pub(super) type Post<'a> = dyn FnMut(&str, Value) -> Result<PostResponse, ReadIssue> + 'a;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 pub(crate) enum PostIssue {
     TransportDisabled,
-    Response { status: u16 },
-    Unverified { issue: ReadIssue },
+    Response {
+        status: u16,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        issue: Option<ReadIssue>,
+    },
+    Unverified {
+        issue: ReadIssue,
+    },
 }
 
 #[derive(Deserialize)]
@@ -119,7 +125,7 @@ impl ProposalPull {
 }
 
 impl<'a> Client<'a> {
-    #[cfg(all(test, unix))]
+    #[cfg(unix)]
     pub(crate) fn with_post(mut self, post: &'a mut Post<'a>) -> Self {
         self.post = Some(post);
         self
@@ -284,12 +290,15 @@ impl<'a> Client<'a> {
         body: Value,
     ) -> Result<T, PostIssue> {
         let post = self.post.as_mut().ok_or(PostIssue::TransportDisabled)?;
-        let (status, body) =
+        let response =
             post(&format!("/repos/{}{suffix}", project.metadata.name), body).map_err(unverified)?;
-        if status != 201 {
-            return Err(PostIssue::Response { status });
+        if response.status != 201 {
+            return Err(PostIssue::Response {
+                status: response.status,
+                issue: response.issue,
+            });
         }
-        decode(&body).map_err(unverified)
+        decode(&response.body).map_err(unverified)
     }
 }
 

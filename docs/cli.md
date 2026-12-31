@@ -23,22 +23,37 @@ gh-offload agent --provider codex --offline --repo TogetherWeOwn/gh-offload
 
 1. Run `gh-offload init --repo OWNER/PROJECT`. GitHub Actions needs a workflow file to define the job the repository will allow. The command checks the repository and its default branch for `.github/workflows/gh-offload.yml`. Add `--dry-run` for the same read-only check.
 2. To see the exact file when it is missing, use an approved GitHub user token through `GH_OFFLOAD_GITHUB_TOKEN`. The preview identifies the actor the workflow would allow and pins the default branch commit you reviewed. The workflow accepts only checks with public inputs and output. [Read the workflow policy](actions-template.md).
-3. If a setup pull request already exists, follow its review link. The lookup checks the same repository's `gh-offload/setup` branch and verifies that the change adds only the setup workflow. If setup is missing, share the proposed file and base commit with a maintainer.
+3. If a setup pull request already exists, follow its review link. The lookup checks the same repository's `gh-offload/setup` branch and verifies that the change adds only the setup workflow. If setup is missing, review the proposal with a maintainer.
 
 Private, internal, archived, and fork repositories are outside the setup policy. GitHub may require repository Administration read access to report Actions settings. An active workflow with matching bytes can report ready while the repository-wide setting is unknown. Live dispatch requires verified enabled Actions and repository push access.
 
-### Inspect the setup request path
+### Open an approved draft setup pull request
 
-`--open-pr` checks for an existing setup pull request or shows the approval required for a proposed change. Setup writes are disabled, including with a valid approval.
+`--open-pr` alone checks for an existing pull request or shows the proposed file and approval value. On Unix, pass that value with `--approve` after reviewing the proposal. The approval binds the repository name and ID, actor ID, default branch, base SHA, file path, and exact file bytes.
+
+**The setup branch and draft pull request are public.** Creating either can trigger ordinary repository CI. The CLI uses the fixed `gh-offload/setup` branch and submits a draft PR for manual review.
 
 ```sh
 gh-offload init --repo OWNER/PROJECT --open-pr --approve APPROVAL
+```
+
+Use a repository-scoped GitHub user token for an actor with verified push access. GitHub must report enabled Actions. A fine-grained token needs Metadata read, Administration read to check Actions settings, Contents write to create Git objects and the branch, Workflows write to add the workflow, and Pull requests write to open the draft. A classic token needs `repo` for the settings check and `workflow` for the workflow file. Rulesets, organization policy, and token restrictions may still block a write. [Actions settings](https://docs.github.com/en/rest/actions/permissions?apiVersion=2026-03-10#get-github-actions-permissions-for-a-repository), [Git references](https://docs.github.com/en/rest/git/refs?apiVersion=2026-03-10#create-a-reference), [pull requests](https://docs.github.com/en/rest/pulls/pulls?apiVersion=2026-03-10#create-a-pull-request), and [classic scopes](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps).
+
+### Recover a setup request
+
+If GitHub's identity, actor, base, or workflow proposal changed before submission, run `init` again and review the current state. An existing setup branch or PR can block a new proposal. Inspect it with a maintainer.
+
+If a write is refused or unconfirmed, check the attempt from the same Unix account using the same GitHub actor.
+
+```sh
 gh-offload init --repo OWNER/PROJECT --setup-status
 ```
 
-The approval covers the repository name and ID, actor ID, default branch, base SHA, file path, and exact file bytes. A future setup branch and draft PR would create public metadata and could trigger ordinary repository CI. The planned write path requires verified push access and enabled Actions. Repository rules and token permissions can still refuse a write.
+The CLI records attempts in the private `~/.gh-offload-setup-v1` directory before sending a write. Status and repeated approvals use read-only reconciliation. A lost branch response can leave the branch without a PR. A lost or malformed PR response can still resolve to a verified review URL. A moved default branch, changed proposal, missing object, or unreadable response can leave the attempt unresolved.
 
-On Unix, `--setup-status` reads an existing attempt from the private `~/.gh-offload-setup-v1` directory and checks GitHub. This is separate from the task submission journal. A repeat of the same approval uses that lookup too. If the refs, repository identity, or PR diff cannot be verified after an interruption, the result stays unresolved. Keep the record for reconciliation. `--setup-status` requires online mode.
+Keep the local record. After a rate limit, wait for the limit to reset before checking status again. If the result stays unresolved, have a maintainer inspect the setup branch and related PRs in GitHub and decide how to proceed manually.
+
+After a maintainer reviews and merges the PR, run bare `init` to check the installed workflow. The default setup policy accepts the current default branch SHA when the installed workflow matches the reviewed policy for the actor.
 
 In `--json` or `--jsonl`, read the file and approval from `setup.state.preview.contents` and `setup.state.preview.approval`. An explicit request or status check can return `setup.attempt` with a reason or a verified review URL.
 

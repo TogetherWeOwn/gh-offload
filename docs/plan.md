@@ -1,6 +1,6 @@
 # Release plan for gh offload
 
-**P1 standalone preview and P3 public dispatch preview.** The Rust CLI can inspect GitHub metadata, preview setup, and submit or recover an explicitly approved disposable public check against an installed workflow on Unix. Setup writes remain disabled. P0 live proofs and owner review are pending.
+**P1 standalone preview and P3 public dispatch preview.** The Rust CLI can inspect GitHub metadata and preview setup. On Unix it can open an explicitly approved draft setup pull request and submit or recover an approved disposable public check against an installed workflow. P0 live proofs and owner review are pending.
 
 Start with [the preview commands](cli.md), [the planned command contract](design.md), [platform evidence](research.md), or [the revised engineering brief](brief.md).
 
@@ -107,7 +107,7 @@ The thresholds below are **proposed review budgets**. No release benchmarks have
 
 ### P3. Dispatch a command once
 
-The public path is implemented for already configured repositories. Local synthetic tests exercise HTTPS submission and recovery. The live and performance trials below are still open.
+Local synthetic HTTPS tests exercise draft setup creation, dispatch to configured repositories, and recovery. The live and performance trials below are still open.
 
 - [ ] After P1, own `src/actions/{init,dispatch,reconcile}.rs`, `templates/actions/` and the small versioned remote executor in `src/worker/`.
 - [ ] Guide first use with a single setup PR. Detect a pending PR, missing rights, disabled Actions, merge or drift without overwriting existing files. Recheck approval before submitting the original job. Enforce the allowed workflow revision, actor, time bound, visibility, source and permissions remotely. Pass literal arguments and verify the checked-out SHA. Use a pinned helper with independently verified bytes.

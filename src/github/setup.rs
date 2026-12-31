@@ -48,8 +48,24 @@ impl Pull {
     }
 }
 
-pub(crate) fn online<T>(inspect: impl FnOnce(Client<'_>) -> T) -> Result<T, InvalidCredential> {
-    let http = Http::new(Credential::from_environment()?);
+pub(crate) fn online<T>(
+    #[cfg(unix)] approved: bool,
+    inspect: impl FnOnce(Client<'_>) -> T,
+) -> Result<T, InvalidCredential> {
+    #[cfg(all(test, unix))]
+    let fixture = super::transport::fixture::http();
+    #[cfg(not(all(test, unix)))]
+    let fixture = None;
+    let http = match fixture {
+        Some(http) => http,
+        None => Http::new(Credential::from_environment()?),
+    };
+    #[cfg(unix)]
+    if approved && http.has_credential() {
+        let mut get = |path: &str, media: &str| http.get_path(path, media);
+        let mut post = |path: &str, body| http.post_json(path, &body);
+        return Ok(inspect(Client::new(true, &mut get).with_post(&mut post)));
+    }
     Ok(Client::read_with(&http, inspect))
 }
 

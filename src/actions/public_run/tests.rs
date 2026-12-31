@@ -51,6 +51,7 @@ fn loopback(
     let endpoint = Endpoint {
         address: listener.local_addr().unwrap(),
         journal: dir.path().join("journal-v1"),
+        setup_home: dir.path().to_owned(),
         token: Some(TOKEN),
     };
     let tls = Arc::new(fixture::server_tls());

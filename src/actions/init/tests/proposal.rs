@@ -1,10 +1,11 @@
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::{Arc, Barrier, Mutex};
 use std::thread;
 
 use super::*;
+use crate::github::PostResponse;
+
+mod https;
 
 const NEW_TREE: &str = "/repos/Example/Fixture/git/trees";
 const NEW_COMMIT: &str = "/repos/Example/Fixture/git/commits";
@@ -30,6 +31,9 @@ enum Change {
     ReplacedRepository,
     Denied,
     Throttled,
+    Redirected,
+    SecondaryLimit,
+    UnexpectedSuccess,
     DifferentDiff,
     DifferentContent,
     DifferentParent,
@@ -64,6 +68,10 @@ impl GitHub {
         let response = match path {
             "/user" => json!({"id": self.actor}),
             REF => git_ref(self.base),
+            _ if path == format!("{REPO}/commits/{}", self.base) => {
+                assert_eq!(media, "application/vnd.github.sha");
+                return Ok(self.base.as_bytes().to_vec());
+            }
             HEAD_REFS => self
                 .head
                 .map_or_else(|| json!([]), |head| json!([head_ref(head)])),
@@ -83,15 +91,17 @@ impl GitHub {
         json!({"sha": HEAD, "tree": {"sha": ROOT}, "parents": [{"sha": self.parent}]})
     }
 
-    fn post(&mut self, path: &str, data: Value) -> Result<(u16, Vec<u8>), ReadIssue> {
+    fn post(&mut self, path: &str, data: Value) -> Result<PostResponse, ReadIssue> {
         self.posts.push(path.to_owned());
         let change = self
             .change
             .filter(|(endpoint, _)| path == *endpoint)
             .map(|(_, change)| change);
         match change {
-            Some(Change::Denied) => return Ok((403, vec![])),
-            Some(Change::Throttled) => return Ok((429, vec![])),
+            Some(Change::Denied) => return Ok(reply(403, vec![])),
+            Some(Change::Throttled) => return Ok(reply(429, vec![])),
+            Some(Change::Redirected) => return Ok(reply(307, vec![])),
+            Some(Change::SecondaryLimit) => return Ok(reply(403, vec![])),
             Some(Change::CompetingRef) => self.head = Some(COMPETING),
             Some(Change::CompetingPull) => self.pull = Some(pull()),
             Some(Change::DifferentDiff) => self.fixture.files[0]["filename"] = json!("other.yml"),
@@ -128,7 +138,7 @@ impl GitHub {
                     json!({"ref": "refs/heads/gh-offload/setup", "sha": HEAD})
                 );
                 if self.head.is_some() {
-                    return Ok((422, vec![]));
+                    return Ok(reply(422, vec![]));
                 }
                 self.head = Some(HEAD);
                 head_ref(HEAD)
@@ -140,7 +150,7 @@ impl GitHub {
                 assert_eq!(data["draft"], true);
                 assert_eq!(data["maintainer_can_modify"], false);
                 if self.pull.is_some() {
-                    return Ok((422, vec![]));
+                    return Ok(reply(422, vec![]));
                 }
                 let mut pull = pull();
                 pull["draft"] = json!(true);
@@ -153,13 +163,26 @@ impl GitHub {
         };
         match change {
             Some(Change::LostReply) => return Err(ReadIssue::TransportFailure),
-            Some(Change::MalformedReply) => return Ok((201, b"{".to_vec())),
+            Some(Change::MalformedReply) => return Ok(reply(201, b"{".to_vec())),
             Some(Change::BaseMoved) => self.base = COMPETING,
             Some(Change::HeadMoved) => self.head = Some(COMPETING),
             Some(Change::ForeignReply) => response["head"]["repo"]["id"] = json!(631),
             _ => {}
         }
-        Ok((201, response.to_string().into_bytes()))
+        let status = if matches!(change, Some(Change::UnexpectedSuccess)) {
+            200
+        } else {
+            201
+        };
+        Ok(reply(status, response.to_string().into_bytes()))
+    }
+}
+
+fn reply(status: u16, body: Vec<u8>) -> PostResponse {
+    PostResponse {
+        status,
+        body,
+        issue: None,
     }
 }
 
@@ -219,7 +242,7 @@ fn assert_no_link(report: &Value) {
 }
 
 #[test]
-fn approval_is_required_and_production_has_no_write_transport() {
+fn approval_and_a_write_capability_are_required() {
     let server = Mutex::new(GitHub::new());
     let home = tempfile::tempdir().unwrap();
     let approval = approved(&server, home.path());
@@ -508,128 +531,4 @@ fn separate_state_directories_race_on_the_create_only_ref() {
             .count(),
         1
     );
-}
-
-#[test]
-fn synthetic_http_full_setup_and_recovery() {
-    let server = Arc::new(Mutex::new(GitHub::new()));
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    let url = format!("http://{address}");
-    let (stop, done) = std::sync::mpsc::channel();
-    let remote = Arc::clone(&server);
-    let worker = thread::spawn(move || {
-        loop {
-            let (mut socket, _) = listener.accept().unwrap();
-            if done.try_recv().is_ok() {
-                break;
-            }
-            socket
-                .set_read_timeout(Some(std::time::Duration::from_secs(3)))
-                .unwrap();
-            let mut incoming = BufReader::new(&mut socket);
-            let mut line = String::new();
-            incoming.read_line(&mut line).unwrap();
-            let mut request = line.split_whitespace();
-            let method = request.next().unwrap().to_owned();
-            let path = request.next().unwrap().to_owned();
-            let mut bytes = 0;
-            let mut media = String::new();
-            let mut version = String::new();
-            loop {
-                line.clear();
-                assert_ne!(incoming.read_line(&mut line).unwrap(), 0);
-                if line == "\r\n" {
-                    break;
-                }
-                let (name, value) = line.trim_end().split_once(':').unwrap();
-                match name.to_ascii_lowercase().as_str() {
-                    "content-length" => bytes = value.trim().parse().unwrap(),
-                    "accept" => media = value.trim().to_owned(),
-                    "x-github-api-version" => version = value.trim().to_owned(),
-                    _ => {}
-                }
-            }
-            assert_eq!(version, "2026-03-10");
-            let mut data = vec![0; bytes];
-            incoming.read_exact(&mut data).unwrap();
-            let (status, body) = match method.as_str() {
-                "GET" => (200, remote.lock().unwrap().get(&path, &media).unwrap()),
-                "POST" => {
-                    assert_eq!(media, "application/vnd.github+json");
-                    remote
-                        .lock()
-                        .unwrap()
-                        .post(&path, serde_json::from_slice(&data).unwrap())
-                        .unwrap()
-                }
-                _ => panic!("unexpected HTTP method {method}"),
-            };
-            write!(
-                socket,
-                "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            )
-            .unwrap();
-            socket.write_all(&body).unwrap();
-        }
-    });
-
-    let home = tempfile::tempdir().unwrap();
-    let config = ureq::Agent::config_builder()
-        .proxy(None)
-        .http_status_as_error(false)
-        .timeout_global(Some(std::time::Duration::from_secs(3)))
-        .build();
-    let http: ureq::Agent = config.into();
-    let mut get = |path: &str, media: &str| {
-        let mut response = http
-            .get(format!("{url}{path}"))
-            .header("Accept", media)
-            .header("X-GitHub-Api-Version", "2026-03-10")
-            .call()
-            .map_err(|_| ReadIssue::TransportFailure)?;
-        assert_eq!(response.status().as_u16(), 200);
-        response
-            .body_mut()
-            .read_to_vec()
-            .map_err(|_| ReadIssue::InvalidResponse)
-    };
-    let mut post = |path: &str, body: Value| {
-        let mut response = http
-            .post(format!("{url}{path}"))
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2026-03-10")
-            .header("Content-Type", "application/json")
-            .send(body.to_string())
-            .map_err(|_| ReadIssue::TransportFailure)?;
-        let bytes = response
-            .body_mut()
-            .read_to_vec()
-            .map_err(|_| ReadIssue::InvalidResponse)?;
-        Ok((response.status().as_u16(), bytes))
-    };
-    let preview = structured(
-        invoke(Client::new(true, &mut get), home.path(), Intent::Preview),
-        0,
-    );
-    let approval = preview["state"]["preview"]["approval"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let live_fixture = Client::new(true, &mut get).with_post(&mut post);
-    let result = structured(
-        invoke(live_fixture, home.path(), Intent::Approved(approval)),
-        0,
-    );
-    let recovered = structured(
-        invoke(Client::new(true, &mut get), home.path(), Intent::Status),
-        0,
-    );
-    assert_eq!(result["attempt"]["review_url"], REVIEW_URL);
-    assert_eq!(recovered["attempt"]["review_url"], REVIEW_URL);
-    assert_eq!(server.lock().unwrap().posts, POSTS);
-    stop.send(()).unwrap();
-    TcpStream::connect(address).unwrap();
-    worker.join().unwrap();
 }

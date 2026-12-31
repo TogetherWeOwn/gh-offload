@@ -15,6 +15,7 @@ pub(crate) const TOKEN: &str = "ghs_synthetic_dispatch_fixture";
 pub(crate) struct Endpoint {
     pub(crate) address: SocketAddr,
     pub(crate) journal: PathBuf,
+    pub(crate) setup_home: PathBuf,
     pub(crate) token: Option<&'static str>,
 }
 
@@ -58,7 +59,11 @@ pub(crate) fn journal_path() -> Option<PathBuf> {
     ENDPOINT.with_borrow(|slot| slot.as_ref().map(|endpoint| endpoint.journal.clone()))
 }
 
-pub(super) fn http() -> Option<Http> {
+pub(crate) fn setup_home() -> Option<PathBuf> {
+    ENDPOINT.with_borrow(|slot| slot.as_ref().map(|endpoint| endpoint.setup_home.clone()))
+}
+
+pub(crate) fn http() -> Option<Http> {
     let endpoint = ENDPOINT.with_borrow(Clone::clone)?;
     let root = Certificate::from_pem(include_bytes!("fixture/root.pem")).unwrap();
     let tls = TlsConfig::builder()

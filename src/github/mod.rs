@@ -11,7 +11,6 @@ use crate::actions::WORKFLOW_PATH;
 #[cfg(unix)]
 pub(crate) use transport::{API_VERSION, RunReader};
 
-#[cfg(unix)]
 pub(crate) struct PostResponse {
     pub(crate) status: u16,
     pub(crate) body: Vec<u8>,

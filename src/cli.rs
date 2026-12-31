@@ -30,8 +30,8 @@ Usage
 
 Options
   --offline          Skip GitHub and all credential reads
-  --open-pr          Request a draft setup PR. GitHub writes are disabled in this preview.
-  --approve          Approve the exact setup preview for a draft PR
+  --open-pr          Inspect setup or request a draft setup PR with --approve (Unix writes)
+  --approve          Approve the exact preview. Public setup can trigger ordinary CI.
   --setup-status     Read the recorded setup request and check GitHub for its PR
   --json             Write one versioned result
   --jsonl            Write one sequenced final result

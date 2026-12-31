@@ -9,8 +9,7 @@ use crate::github::ReadIssue;
 use crate::github::setup::{Client, PostIssue, Project, ProposalPull, WorkflowFile};
 use crate::request::{CommitSha, GitHubId, Repository, Visibility};
 
-pub(super) const DISCLOSURE: &str =
-    "A setup branch and draft pull request create public metadata and may trigger repository CI.";
+pub(super) const DISCLOSURE: &str = "Approval can create a public setup branch and draft pull request and may trigger ordinary repository CI.";
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -133,7 +132,7 @@ impl Reason {
             Self::ApprovalChanged => {
                 "The approval does not match the setup request. Review a fresh preview or check the recorded request."
             }
-            Self::TransportDisabled => "GitHub setup writes are disabled in this preview.",
+            Self::TransportDisabled => "GitHub setup writes are unavailable on this platform.",
             Self::LocalRecord => "The local setup record could not be verified or saved.",
             Self::PushDenied => "GitHub reports that this actor lacks repository push access.",
             Self::PushUnknown => "GitHub did not report repository push access for this actor.",
@@ -157,18 +156,26 @@ impl Reason {
                     step.message()
                 )?;
                 return match issue {
-                    PostIssue::Response { status: 401 } => {
+                    PostIssue::Response { status: 401, .. } => {
                         writeln!(out, "The credential was rejected.")
                     }
-                    PostIssue::Response { status: 403 } => writeln!(
+                    PostIssue::Response {
+                        issue: Some(ReadIssue::RateLimited),
+                        ..
+                    } => writeln!(out, "GitHub rate-limited the request."),
+                    PostIssue::Response {
+                        issue: Some(ReadIssue::Redirected),
+                        ..
+                    } => writeln!(out, "GitHub returned a redirect."),
+                    PostIssue::Response { status: 403, .. } => writeln!(
                         out,
-                        "GitHub refused access or limited the request. The exact permission is unverified."
+                        "GitHub refused access. The exact permission is unverified."
                     ),
-                    PostIssue::Response { status: 404 } => writeln!(
+                    PostIssue::Response { status: 404, .. } => writeln!(
                         out,
                         "The endpoint or repository is missing or inaccessible."
                     ),
-                    PostIssue::Response { status } => writeln!(out, "HTTP {status}."),
+                    PostIssue::Response { status, .. } => writeln!(out, "HTTP {status}."),
                     PostIssue::Unverified {
                         issue: ReadIssue::TransportFailure,
                     } => {
@@ -314,9 +321,12 @@ pub(super) fn process(
             if matches!(
                 reason,
                 Reason::Write {
-                    issue: PostIssue::Response { status: 401 | 403 },
+                    issue: PostIssue::Response {
+                        status: 401 | 403,
+                        issue,
+                    },
                     ..
-                }
+                } if issue != Some(ReadIssue::RateLimited)
             ) {
                 Finding::Refused { reason }
             } else {
