@@ -3,7 +3,6 @@ use std::time::Duration;
 
 use ureq::Agent;
 use ureq::http::{HeaderMap, HeaderValue, StatusCode};
-use ureq::tls::TlsConfig;
 
 use super::{Endpoint, InvalidCredential, ReadIssue};
 
@@ -55,13 +54,6 @@ impl Http {
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(5)))
             .user_agent(concat!("gh-offload/", env!("CARGO_PKG_VERSION")))
-            .tls_config(
-                TlsConfig::builder()
-                    .unversioned_rustls_crypto_provider(
-                        rustls::crypto::ring::default_provider().into(),
-                    )
-                    .build(),
-            )
             .build();
         Self {
             agent: config.into(),

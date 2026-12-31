@@ -72,18 +72,46 @@ fn simultaneous_claims_grant_exactly_one_caller_permission() {
 }
 
 #[test]
-fn abandoned_staging_is_ignored_and_a_claim_survives_without_a_receipt() {
+fn abandoned_staging_is_ignored_and_a_claim_survives_abrupt_exit() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("requests");
     let claim = fresh_claim();
-    let journal = Journal::open(&path).unwrap();
+    Journal::open(&path).unwrap();
     fs::write(path.join(".tmp-interrupted"), b"v1 incomplete").unwrap();
-    assert_eq!(journal.claim(claim).unwrap(), ClaimStatus::Acquired);
-    drop(journal);
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .env_clear()
+        .args(["--exact", "claim_then_exit"])
+        .env("JOURNAL_FIXTURE_PATH", &path)
+        .env("JOURNAL_FIXTURE_REQUEST", claim.request_id.to_string())
+        .env("JOURNAL_FIXTURE_INTENT", claim.intent_id.to_string())
+        .output()
+        .unwrap()
+        .status;
+    assert_eq!(status.code(), Some(17));
     assert_eq!(
         Journal::open(&path).unwrap().claim(claim).unwrap(),
         ClaimStatus::Existing
     );
+}
+
+#[test]
+fn claim_then_exit() {
+    let Some(path) = std::env::var_os("JOURNAL_FIXTURE_PATH") else {
+        return;
+    };
+    let claim = Claim {
+        request_id: std::env::var("JOURNAL_FIXTURE_REQUEST")
+            .unwrap()
+            .parse()
+            .unwrap(),
+        intent_id: std::env::var("JOURNAL_FIXTURE_INTENT")
+            .unwrap()
+            .parse()
+            .unwrap(),
+    };
+    let journal = Journal::open(std::path::Path::new(&path)).unwrap();
+    assert_eq!(journal.claim(claim).unwrap(), ClaimStatus::Acquired);
+    std::process::exit(17);
 }
 
 #[test]
