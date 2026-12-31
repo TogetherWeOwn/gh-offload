@@ -1,0 +1,105 @@
+name: Codex live run
+
+# Runs one real Codex turn on a GitHub-hosted machine with a ChatGPT sign-in
+# copied from the operator's server. The sign-in comes from the
+# CODEX_AUTH_B64 secret of the codex-live environment, which only the
+# codex/live-run branch may use. Upload it with scripts/codex-auth-to-github.sh.
+on:
+  push:
+    branches: [codex/live-run]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codex-live
+  cancel-in-progress: false
+
+jobs:
+  live:
+    name: Codex turn with a ChatGPT sign-in
+    if: github.repository == 'TogetherWeOwn/gh-offload'
+    runs-on: ubuntu-22.04
+    environment: codex-live
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Fetch and verify the official release
+        shell: bash
+        run: |
+          set -euo pipefail
+          proof_dir=$(mktemp -d /var/tmp/codex-live.XXXXXXXX)
+          printf 'CODEX_LIVE_DIR=%s\n' "$proof_dir" >> "$GITHUB_ENV"
+          asset=codex-package-x86_64-unknown-linux-musl
+          release=https://github.com/openai/codex/releases/download/rust-v0.180.0
+          archive="$proof_dir/codex.tar.gz"
+          curl --disable --fail --silent --show-error --location --max-time 120 \
+            "$release/$asset.tar.gz" --output "$archive"
+          printf '%s  %s\n' 2cb8bcc392ab7d5a18e767bbd7350fbd88d499ada25d6ba7baaf33dc10b70cb2 "$archive" |
+            sha256sum --check
+          tar --extract --gzip --file "$archive" --directory "$proof_dir"
+
+      - name: Install the sign-in without printing it
+        shell: bash
+        env:
+          CODEX_AUTH_B64: ${{ secrets.CODEX_AUTH_B64 }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${CODEX_AUTH_B64:-}" ]]; then
+            echo "::error::CODEX_AUTH_B64 is missing. Run scripts/codex-auth-to-github.sh on the server."
+            exit 1
+          fi
+          umask 077
+          home="$RUNNER_TEMP/codex-home"
+          mkdir -p "$home"
+          printf '%s' "$CODEX_AUTH_B64" | base64 --decode > "$home/auth.json"
+          unset CODEX_AUTH_B64
+          # GitHub masks the whole secret. Also mask each decoded value, so a
+          # token printed on its own is hidden too.
+          jq -r '[.tokens.access_token?, .tokens.id_token?, .tokens.refresh_token?,
+                  .tokens.account_id?, .OPENAI_API_KEY?]
+                 | .[] | select(type == "string" and length > 0)' "$home/auth.json" |
+            while IFS= read -r value; do printf '::add-mask::%s\n' "$value"; done
+          if ! jq -e '.tokens.access_token | type == "string" and length > 0' \
+            "$home/auth.json" > /dev/null; then
+            echo "::error::The uploaded file has no ChatGPT access token."
+            exit 1
+          fi
+          printf 'cli_auth_credentials_store = "file"\n' > "$home/config.toml"
+          printf 'CODEX_HOME=%s\n' "$home" >> "$GITHUB_ENV"
+          echo "Sign-in installed."
+
+      - name: Run one Codex turn
+        shell: bash
+        run: |
+          set -uo pipefail
+          work=$(mktemp -d)
+          cd "$work"
+          out="$RUNNER_TEMP/codex-out"
+          mkdir -p "$out"
+          marker=gh-offload-live-ok
+          "$CODEX_LIVE_DIR/bin/codex" exec --ephemeral --skip-git-repo-check \
+            --sandbox read-only --output-last-message "$out/last.txt" \
+            "Reply with exactly this text and nothing else: $marker" \
+            > "$out/stdout.txt" 2> "$out/stderr.txt" < /dev/null
+          code=$?
+          echo "codex exit code: $code"
+          if [[ $code -eq 0 ]] && grep -qx "$marker" "$out/last.txt" 2>/dev/null; then
+            echo "Codex replied with $marker using the ChatGPT sign-in."
+            exit 0
+          fi
+          echo "::error::Codex did not return the expected reply."
+          echo "Last lines of Codex errors (tokens are masked):"
+          tail -n 20 "$out/stderr.txt" || true
+          exit 1
+
+      - name: Remove the sign-in
+        if: always()
+        shell: bash
+        run: |
+          rm -rf "$RUNNER_TEMP/codex-home" "$RUNNER_TEMP/codex-out"
+          echo "Sign-in removed."
