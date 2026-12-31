@@ -88,9 +88,12 @@ Local HTTPS tests cover submission and recovery. Live GitHub dispatch, execution
 
 Repeat `--public-output RELATIVE_FILE` before `--` to publish up to eight files from the runner's checkout. Use only filenames and contents you would publish in the repository. The paths are public request data. The upload requests one day of retention.
 
+Cargo can hard-link a release binary to another file in its build directory. The runner refuses hard links. Copy the binary to a new directory and select the copy.
+
 ```sh
 	gh-offload run --public --disposable --detach --repo OWNER/PROJECT --sha FULL_COMMIT \
-	  --public-output target/release/my-program -- cargo build --release --locked
+	  --public-output public-build/my-program -- sh -c \
+	  'cargo build --release --locked && mkdir public-build && cp target/release/my-program public-build/'
 ```
 
 Use the same selection with `run --dry-run --public` to list the exact paths without dispatching. Each path is at most 240 ASCII bytes. Separate path segments with `/`. Segments can contain letters, digits, underscores, hyphens, and dots, and must start with a letter, digit, underscore, or hyphen. The selection can include up to 64 MiB total. It requires the reviewed workflow with public output support.
