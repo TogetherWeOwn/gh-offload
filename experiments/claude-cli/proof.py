@@ -34,25 +34,30 @@ def check_auth(scratch, command, invalid_option=False):
                 capture_output=True,
                 timeout=15,
             )
-        except (OSError, subprocess.TimeoutExpired):
-            return False
+        except OSError:
+            return "launch-failed"
+        except subprocess.TimeoutExpired:
+            return "timed-out"
 
     if result.returncode != 1:
-        return False
+        return "unexpected-exit"
     if invalid_option:
         expected = f"error: unknown option '{INVALID_OPTION}'".encode("ascii")
-        return not result.stdout and expected in result.stderr.splitlines()
+        if not result.stdout and expected in result.stderr.splitlines():
+            return "invalid-option-rejected"
+        return "unexpected-diagnostic"
 
     try:
         status = json.loads(result.stdout)
     except (ValueError, RecursionError):
-        return False
-    return (
-        isinstance(status, dict)
-        and status.get("loggedIn") is False
-        and status.get("authMethod") == "none"
-        and status.get("configDirectory") == str(home / ".claude")
-    )
+        return "invalid-auth-json"
+    if not isinstance(status, dict) or status.get("loggedIn") is not False:
+        return "unexpected-login-state"
+    if status.get("authMethod") != "none":
+        return "unexpected-auth-method"
+    if status.get("configDirectory") != str(home / ".claude"):
+        return "unexpected-config-directory"
+    return "signed-out"
 
 
 def main(scratch):
@@ -61,14 +66,11 @@ def main(scratch):
         ("direct", [scratch / "claude"]),
         ("harness-switch", [scratch / "harness-switch", "claude"]),
     ):
-        signed_out = check_auth(scratch, command)
-        print(f"{label} " + ("signed-out" if signed_out else "signed-out-check-failed"))
-        invalid_option = check_auth(scratch, command, invalid_option=True)
-        print(
-            f"{label} "
-            + ("invalid-option-rejected" if invalid_option else "invalid-option-check-failed")
-        )
-        successes.extend((signed_out, invalid_option))
+        auth = check_auth(scratch, command)
+        invalid = check_auth(scratch, command, invalid_option=True)
+        print(f"{label} auth {auth}")
+        print(f"{label} invalid-option {invalid}")
+        successes.extend((auth == "signed-out", invalid == "invalid-option-rejected"))
     return 0 if all(successes) else 1
 
 

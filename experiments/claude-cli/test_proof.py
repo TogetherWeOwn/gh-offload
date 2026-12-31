@@ -69,10 +69,10 @@ class ProofTest(unittest.TestCase):
         self.assertEqual(
             result.stdout.splitlines(),
             [
-                f"direct {signed_out}",
-                f"direct {invalid_option}",
-                f"harness-switch {signed_out}",
-                f"harness-switch {invalid_option}",
+                f"direct auth {signed_out}",
+                f"direct invalid-option {invalid_option}",
+                f"harness-switch auth {signed_out}",
+                f"harness-switch invalid-option {invalid_option}",
             ],
         )
         self.assertEqual(result.stderr, "")
@@ -81,17 +81,19 @@ class ProofTest(unittest.TestCase):
         self.run_reporter("success", "signed-out", "invalid-option-rejected", 0)
 
     def test_signed_out_requires_valid_json_and_expected_exit(self):
-        for mode in ("bad-json", "wrong-exit", "unexpected-login"):
+        for mode, status in (
+            ("bad-json", "invalid-auth-json"),
+            ("wrong-exit", "unexpected-exit"),
+            ("unexpected-login", "unexpected-login-state"),
+        ):
             with self.subTest(mode=mode):
-                self.run_reporter(mode, "signed-out-check-failed", "invalid-option-rejected", 1)
+                self.run_reporter(mode, status, "invalid-option-rejected", 1)
 
     def test_invalid_option_requires_empty_stdout(self):
-        self.run_reporter("invalid-option-chatter", "signed-out", "invalid-option-check-failed", 1)
+        self.run_reporter("invalid-option-chatter", "signed-out", "unexpected-diagnostic", 1)
 
     def test_missing_program_reports_failure_without_its_path(self):
-        self.run_reporter(
-            "missing-programs", "signed-out-check-failed", "invalid-option-check-failed", 1
-        )
+        self.run_reporter("missing-programs", "launch-failed", "launch-failed", 1)
 
 
 if __name__ == "__main__":
