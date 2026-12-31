@@ -43,6 +43,10 @@ pub(crate) enum ReadIssue {
     #[cfg(unix)]
     TimelineLimit,
     #[cfg(unix)]
+    WaitTimedOut,
+    #[cfg(unix)]
+    WaitInterrupted,
+    #[cfg(unix)]
     SearchLimit,
     #[cfg(unix)]
     NoMatchingRun,
@@ -96,6 +100,10 @@ impl ReadIssue {
             Self::IncompleteTimeline => "GitHub returned an incomplete or changing job timeline.",
             #[cfg(unix)]
             Self::TimelineLimit => "The GitHub job timeline exceeded the refresh limit.",
+            #[cfg(unix)]
+            Self::WaitTimedOut => "The local wait timed out.",
+            #[cfg(unix)]
+            Self::WaitInterrupted => "Ctrl-C detached the local wait.",
             #[cfg(unix)]
             Self::SearchLimit => "The workflow run search reached GitHub's 1,000-result limit.",
             #[cfg(unix)]

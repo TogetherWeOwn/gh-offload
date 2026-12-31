@@ -1,0 +1,212 @@
+use std::io::{self, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use crate::actions::observe::Observer;
+use crate::github::ReadIssue;
+use crate::journal::Id;
+use crate::output::{self, Error, Format, Record, WaitEnd};
+use crate::status;
+
+const POLL_INTERVAL: Duration = Duration::from_secs(12);
+const INTERRUPT_INTERVAL: Duration = Duration::from_millis(100);
+
+pub(crate) fn run(
+    id: Id,
+    timeout: Duration,
+    format: Format,
+    stdout: &mut impl Write,
+    progress: &mut impl Write,
+) -> io::Result<u8> {
+    let Some(_signal) = Interrupt::install() else {
+        let record = Record::status_error(id, None, Error::WaitSignalUnavailable, None).into_wait();
+        output::write(stdout, format, &record)?;
+        return Ok(record.code());
+    };
+    run_with_clock(id, timeout, format, stdout, progress, &SystemClock)
+}
+
+pub(crate) fn run_with_clock(
+    id: Id,
+    timeout: Duration,
+    format: Format,
+    stdout: &mut impl Write,
+    progress: &mut impl Write,
+    clock: &impl Clock,
+) -> io::Result<u8> {
+    let timing = Timing {
+        clock,
+        deadline: clock.now() + timeout,
+    };
+    let mut sequence = 1;
+    let record = match status::load(id) {
+        Ok((journal, claim)) => match status::saved_binding(&journal, &claim) {
+            Ok(binding) => {
+                let mut record = status::bound(id, &claim, binding).into_wait();
+                if matches!(format, Format::Terminal) {
+                    output::wait_progress(progress, &record)?;
+                    progress.flush()?;
+                }
+                let end = match timing
+                    .remaining()
+                    .and_then(|_| Observer::new(&claim, binding))
+                {
+                    Ok(observer) => {
+                        follow(&observer, &timing, &mut record, |record| match format {
+                            Format::Terminal => {
+                                output::wait_progress(progress, record)?;
+                                progress.flush()
+                            }
+                            Format::Json => Ok(()),
+                            Format::Jsonl => {
+                                output::event(stdout, sequence, "progress", record)?;
+                                sequence += 1;
+                                stdout.flush()
+                            }
+                        })?
+                    }
+                    Err(reason) => WaitEnd::Read(reason),
+                };
+                record.finish_wait(end)
+            }
+            Err(error) => {
+                Record::status_error(id, Some(claim.repository().1.to_string()), error, None)
+                    .into_wait()
+            }
+        },
+        Err(error) => Record::status_error(id, None, error, None).into_wait(),
+    };
+    match format {
+        Format::Jsonl => output::event(stdout, sequence, "result", &record)?,
+        _ => output::write(stdout, format, &record)?,
+    }
+    Ok(record.code())
+}
+
+fn follow(
+    observer: &Observer<'_>,
+    timing: &Timing<'_, impl Clock>,
+    record: &mut Record,
+    mut progress: impl FnMut(&Record) -> io::Result<()>,
+) -> io::Result<WaitEnd> {
+    loop {
+        let reply = observer.read(|| timing.remaining().map(Some));
+        let mut timeline = match timing.remaining().and(reply) {
+            Ok(timeline) => timeline,
+            Err(reason) => return Ok(WaitEnd::Read(reason)),
+        };
+        let terminal = match timeline.terminal() {
+            Ok(terminal) => terminal,
+            Err(reason) => return Ok(WaitEnd::Read(reason)),
+        };
+        timeline.jobs.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        if record.update_timeline(timeline) {
+            progress(record)?;
+        }
+        if let Some(terminal) = terminal {
+            return Ok(WaitEnd::Terminal(terminal));
+        }
+        if observer.exhausted() {
+            return Ok(WaitEnd::Read(ReadIssue::RateLimited));
+        }
+        if let Err(reason) = timing.pause() {
+            return Ok(WaitEnd::Read(reason));
+        }
+    }
+}
+
+pub(crate) trait Clock {
+    fn now(&self) -> Instant;
+    fn interrupted(&self) -> bool;
+    fn sleep(&self, delay: Duration);
+}
+
+struct Timing<'a, C> {
+    clock: &'a C,
+    deadline: Instant,
+}
+
+impl<C: Clock> Timing<'_, C> {
+    fn remaining(&self) -> Result<Duration, ReadIssue> {
+        if self.clock.interrupted() {
+            return Err(ReadIssue::WaitInterrupted);
+        }
+        let remaining = self.deadline.saturating_duration_since(self.clock.now());
+        if remaining.is_zero() {
+            return Err(ReadIssue::WaitTimedOut);
+        }
+        Ok(remaining)
+    }
+
+    fn pause(&self) -> Result<(), ReadIssue> {
+        let mut jitter = [0; 1];
+        let _ = getrandom::fill(&mut jitter);
+        let next =
+            self.clock.now() + POLL_INTERVAL + Duration::from_millis(u64::from(jitter[0]) * 4);
+        loop {
+            let remaining = self.remaining()?;
+            let until_poll = next.saturating_duration_since(self.clock.now());
+            if until_poll.is_zero() {
+                return Ok(());
+            }
+            self.clock
+                .sleep(remaining.min(until_poll).min(INTERRUPT_INTERVAL));
+        }
+    }
+}
+
+struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn interrupted(&self) -> bool {
+        INTERRUPTED.load(Ordering::Relaxed)
+    }
+
+    fn sleep(&self, delay: Duration) {
+        std::thread::sleep(delay);
+    }
+}
+
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+static SIGNAL_LOCK: Mutex<()> = Mutex::new(());
+
+struct Interrupt {
+    previous: libc::sigaction,
+    _lock: MutexGuard<'static, ()>,
+}
+
+extern "C" fn interrupt(_: libc::c_int) {
+    INTERRUPTED.store(true, Ordering::Relaxed);
+}
+
+impl Interrupt {
+    fn install() -> Option<Self> {
+        let lock = SIGNAL_LOCK.try_lock().ok()?;
+        INTERRUPTED.store(false, Ordering::Relaxed);
+        // The handler only writes a lock-free atomic. Restore the caller's disposition on drop.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            libc::sigemptyset(&mut action.sa_mask);
+            action.sa_sigaction = interrupt as *const () as usize;
+            let mut previous = std::mem::MaybeUninit::uninit();
+            if libc::sigaction(libc::SIGINT, &action, previous.as_mut_ptr()) != 0 {
+                return None;
+            }
+            Some(Self {
+                previous: previous.assume_init(),
+                _lock: lock,
+            })
+        }
+    }
+}
+
+impl Drop for Interrupt {
+    fn drop(&mut self) {
+        unsafe { libc::sigaction(libc::SIGINT, &self.previous, std::ptr::null_mut()) };
+    }
+}

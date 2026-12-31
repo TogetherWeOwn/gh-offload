@@ -20,46 +20,48 @@ pub(crate) enum Mode {
 
 #[cfg(unix)]
 pub(crate) fn inspect(request_id: Id, mode: Mode) -> Record {
-    let local = crate::journal::request_path().and_then(|path| {
-        let Some(journal) = Journal::open_existing(&path)? else {
-            return Ok(None);
-        };
-        Ok(ClaimRecord::read(&journal, request_id)?.map(|claim| (journal, claim)))
-    });
-    match local {
-        Ok(Some((journal, claim))) => match mode {
+    match load(request_id) {
+        Ok((journal, claim)) => match mode {
             Mode::Online => resolve(request_id, ReadMode::Online, &journal, &claim),
             Mode::Offline => resolve(request_id, ReadMode::Offline, &journal, &claim),
             Mode::Refresh => refresh(request_id, &journal, &claim),
         },
-        Ok(None) => Record::status_error(request_id, None, Error::SubmissionMissing, None),
-        Err(error) => Record::status_error(request_id, None, journal_error(error), None),
+        Err(error) => Record::status_error(request_id, None, error, None),
     }
 }
 
 #[cfg(unix)]
+pub(crate) fn load(request_id: Id) -> Result<(Journal, ClaimRecord), Error> {
+    let path = crate::journal::request_path().map_err(journal_error)?;
+    let journal = Journal::open_existing(&path)
+        .map_err(journal_error)?
+        .ok_or(Error::SubmissionMissing)?;
+    let claim = ClaimRecord::read(&journal, request_id)
+        .map_err(journal_error)?
+        .ok_or(Error::SubmissionMissing)?;
+    Ok((journal, claim))
+}
+
+#[cfg(unix)]
+pub(crate) fn saved_binding(journal: &Journal, claim: &ClaimRecord) -> Result<RunBinding, Error> {
+    claim
+        .binding(journal)
+        .map_err(journal_error)?
+        .ok_or(Error::RefreshNeedsBinding)
+}
+
+#[cfg(unix)]
 fn refresh(request_id: Id, journal: &Journal, claim: &ClaimRecord) -> Record {
-    let (_, repo_id) = claim.repository();
-    let binding = match claim.binding(journal) {
-        Ok(Some(binding)) => binding,
-        Ok(None) => {
-            return Record::status_error(
-                request_id,
-                Some(repo_id.to_string()),
-                Error::RefreshNeedsBinding,
-                None,
-            );
-        }
-        Err(error) => {
-            return Record::status_error(
-                request_id,
-                Some(repo_id.to_string()),
-                journal_error(error),
-                None,
-            );
-        }
-    };
-    bound(request_id, claim, binding).with_refresh(crate::actions::observe::refresh(claim, binding))
+    match saved_binding(journal, claim) {
+        Ok(binding) => bound(request_id, claim, binding)
+            .with_refresh(crate::actions::observe::refresh(claim, binding)),
+        Err(error) => Record::status_error(
+            request_id,
+            Some(claim.repository().1.to_string()),
+            error,
+            None,
+        ),
+    }
 }
 
 #[cfg(unix)]

@@ -10,6 +10,7 @@ fn invoke(args: &[&str]) -> Output {
     let sandbox = tempfile::tempdir().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_gh-offload"))
         .env_clear()
+        .env("GH_OFFLOAD_DATA_DIR", sandbox.path())
         .env("GH_OFFLOAD_GITHUB_TOKEN", "deliberately invalid fixture")
         .current_dir(sandbox.path())
         .stdin(Stdio::null())
@@ -240,7 +241,6 @@ fn doctor_and_unavailable_operations_have_distinct_outcomes() {
     let value = record(&invoke(&["doctor", "--offline", "--json"]), 0);
     assert_eq!(value["outcome"], "diagnosed");
     for command in [
-        "wait",
         "logs",
         "fetch",
         "cancel",
@@ -260,6 +260,45 @@ fn doctor_and_unavailable_operations_have_distinct_outcomes() {
             .unwrap()
             .contains("deliberately invalid")
     );
+}
+
+#[test]
+fn wait_requires_a_request_id_and_rejects_conflicting_options() {
+    let id = "req_0123456789abcdef0123456789abcdef";
+    for (args, error) in [
+        (&["wait"][..], "invalid_request_id"),
+        (&["wait", "bad-id"], "invalid_request_id"),
+        (&["wait", id, "--timeout"], "option_value_required"),
+        (&["wait", id, "--timeout=0"], "invalid_wait_timeout"),
+        (&["wait", id, "--timeout=3601"], "invalid_wait_timeout"),
+        (&["wait", id, "--timeout=+1"], "invalid_wait_timeout"),
+        (
+            &["wait", id, "--timeout=1", "--timeout=2"],
+            "duplicate_option",
+        ),
+        (&["wait", id, "--offline"], "invalid_option"),
+        (&["wait", id, "--refresh"], "invalid_option"),
+        (&["wait", id, "--detach"], "invalid_option"),
+        (&["wait", id, "--jsonl"], "output_format_conflict"),
+        (&["wait", id, "--"], "invalid_option"),
+        (&["status", id, "--timeout=1"], "invalid_option"),
+    ] {
+        let output = invoke(&[&["--json"], args].concat());
+        assert_eq!(record(&output, 2)["error"]["code"], error);
+    }
+    let output = invoke(&["wait", id, "--timeout=3600", "--jsonl"]);
+    let value = if cfg!(unix) {
+        let value = record(&output, 3);
+        assert_eq!(value["error"]["code"], "submission_missing");
+        value
+    } else {
+        let value = record(&output, 2);
+        assert_eq!(value["error"]["code"], "journal_unsupported");
+        value
+    };
+    assert_eq!(value["phase"], "wait");
+    assert_eq!(value["event"], "result");
+    assert_eq!(value["sequence"], 1);
 }
 
 #[test]

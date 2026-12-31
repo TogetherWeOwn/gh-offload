@@ -17,7 +17,7 @@ gh-offload agent --provider codex --offline --repo TogetherWeOwn/gh-offload
 - `snapshot create|list|show|remove` manages local snapshots on Linux, macOS, and Windows. Select a saved alias or exact digest with `run --dry-run --snapshot NAME|sha256:DIGEST` to preview it offline. [Read the snapshot commands and recipe reference](snapshots.md).
 - `--public` acknowledges publication of the command, arguments, run metadata, and output. In a dry run it records the acknowledgement for the preview.
 - `agent --provider codex|claude-code|antigravity` uses known visibility to explain the applicable refusal. The optional `--prompt-stdin` flag is recognized so callers can inspect the refusal without the CLI consuming their input.
-- `--help` and `--version` describe the local binary. Job operations such as `wait` and `cancel` return a refusal.
+- `--help` and `--version` describe the local binary. `logs`, `fetch`, and `cancel` are unavailable.
 
 ## Preview repository setup
 
@@ -111,16 +111,33 @@ The human report shows GitHub's workflow, job, and step progress. JSON and JSONL
 
 If GitHub denies access, rate-limits the read, or returns missing or inconsistent data, refresh returns exit 3 with a reason and the saved binding. Open that attempt in GitHub or repeat `status --refresh` with the original request ID. For rate limits, wait until GitHub allows reads again.
 
+### Wait for a saved run attempt
+
+```sh
+	gh-offload wait req_0123456789abcdef0123456789abcdef --timeout 120
+	gh-offload wait req_0123456789abcdef0123456789abcdef --jsonl
+```
+
+On Unix, `wait` follows the exact saved GitHub Actions attempt using HTTPS GET requests. If the binding is missing, use plain `status REQUEST_ID` to recover it first. `wait` reads the original journal without changing it.
+
+The local timeout defaults to 300 seconds. `--timeout` accepts whole seconds from 1 to 3600. The CLI polls about every 12 seconds and stops on a read failure or rate limit. Wait until GitHub allows reads again after a rate limit. On local timeout or Ctrl-C, repeat `wait` with the same request ID to reconnect. The remote job continues independently. If a read is in flight when you press Ctrl-C, the client can take up to five seconds to return.
+
+Human progress goes to stderr. It shows the attempt link and changes in workflow, job, and step state. Stdout holds the final report. `--json` writes just the final record. `--jsonl` writes a `progress` record for each changed timeline and one final `result` record. `sequence` starts at 1 for each invocation. Reconnecting reads the current timeline. `--json` and `--jsonl` are mutually exclusive. `wait` accepts neither `--offline` nor `--refresh`.
+
+The final record uses `phase: "wait"`. It keeps the last verified timeline in `provider` when available. `exit_code` stays null because `wait` cannot yet verify a command receipt. Even a successful workflow returns outcome `unknown` and process exit 3. A remote cancellation returns `cancelled` and exit 130. A remote timeout returns `timed_out` and exit 124. A local timeout returns `unknown` and exit 3 with `error.reason: "wait_timed_out"`. Local Ctrl-C returns `unknown` and exit 130 with `error.reason: "wait_interrupted"`. Inspect the typed outcome and reason to tell these cases apart.
+
 ## Result contract
 
-`--json` writes one object with `schema_version: 1`. `--jsonl` adds `sequence: 1` and `event: "result"` to the same object. Both formats cover parse errors and refusals. Place format flags before the command delimiter `--`.
+`--json` writes one object with `schema_version: 1`. `--jsonl` adds `sequence` and `event` to the object. Only `wait` can emit more than one record. Both formats cover parse errors and refusals. Place format flags before the command delimiter `--`.
 
 | Process exit | Typed outcome |
 | --- | --- |
 | 0 | `diagnosed`, `previewed`, `snapshot`, `bound`, `setup_pull_verified`, `help`, or `version` |
 | 2 | `refused` |
-| 3 | `unknown` when GitHub metadata, setup status, a submission binding, or a run attempt refresh could not be verified |
+| 3 | `unknown` when the requested observation or command result is unresolved |
 | 4 | `infrastructure_failure` for a local request ID, journal, or snapshot store failure. Output failure also exits 4. |
+| 124 | `timed_out` for a remote workflow timeout |
+| 130 | `cancelled` for a remote workflow cancellation, or `unknown` for local Ctrl-C during `wait` |
 
 The result includes `request_id`, `backend`, `repo_id`, `source`, `snapshot_digest`, `remote`, `phase`, `outcome`, `exit_code`, `outputs`, `error`, and `next_action`. Provider IDs are strings. An available dry run includes authentication, repository and workflow observations, and a plan. Its request ID is for correlation. All results leave the task `exit_code` null. Only a bound submission reports a `remote` run and attempt.
 

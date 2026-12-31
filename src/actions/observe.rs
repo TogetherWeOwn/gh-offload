@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64};
+use std::time::Duration;
 
 use serde::{Deserialize, Deserializer, Serialize};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -13,14 +14,14 @@ use crate::github::transport::observe::{AttemptReader, JOBS_PER_PAGE};
 const MAX_JOBS: usize = 100;
 const MAX_STEPS_PER_JOB: usize = 100;
 
-#[derive(Serialize)]
+#[derive(PartialEq, Eq, Serialize)]
 pub(crate) struct Timeline {
     #[serde(flatten)]
     pub(crate) run: Progress,
     pub(crate) jobs: Vec<Job>,
 }
 
-#[derive(Serialize)]
+#[derive(PartialEq, Eq, Serialize)]
 pub(crate) struct Job {
     pub(crate) id: String,
     #[serde(flatten)]
@@ -28,7 +29,7 @@ pub(crate) struct Job {
     pub(crate) steps: Vec<Step>,
 }
 
-#[derive(Serialize)]
+#[derive(PartialEq, Eq, Serialize)]
 pub(crate) struct Step {
     pub(crate) number: NonZeroU32,
     pub(crate) name: Option<&'static str>,
@@ -36,7 +37,7 @@ pub(crate) struct Step {
     pub(crate) progress: Progress,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, PartialEq, Eq, Serialize)]
 pub(crate) struct Progress {
     #[serde(flatten)]
     state: State,
@@ -46,12 +47,32 @@ pub(crate) struct Progress {
     completed_at: Option<String>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, PartialEq, Eq, Serialize)]
 struct State {
     #[serde(deserialize_with = "Deserialize::deserialize")]
     status: Option<String>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     conclusion: Option<String>,
+}
+
+pub(crate) enum Terminal {
+    Completed,
+    Cancelled,
+    TimedOut,
+}
+
+impl Timeline {
+    pub(crate) fn terminal(&self) -> Result<Option<Terminal>, ReadIssue> {
+        match self.run.state.status.as_deref() {
+            Some("completed") => Ok(Some(match self.run.state.conclusion.as_deref() {
+                Some("cancelled") => Terminal::Cancelled,
+                Some("timed_out") => Terminal::TimedOut,
+                _ => Terminal::Completed,
+            })),
+            Some(_) => Ok(None),
+            None => Err(ReadIssue::InvalidResponse),
+        }
+    }
 }
 
 impl State {
@@ -155,9 +176,44 @@ fn present_attempt<'de, D: Deserializer<'de>>(value: D) -> Result<Option<u32>, D
 }
 
 pub(crate) fn refresh(record: &Record, binding: RunBinding) -> Result<Timeline, ReadIssue> {
-    let reader = AttemptReader::new(record.repository(), binding)?;
-    let attempt: AttemptResponse =
-        serde_json::from_slice(&reader.attempt()?).map_err(|_| ReadIssue::InvalidResponse)?;
+    Observer::new(record, binding)?.read(|| Ok(None))
+}
+
+pub(crate) struct Observer<'a> {
+    record: &'a Record,
+    binding: RunBinding,
+    reader: AttemptReader,
+}
+
+impl<'a> Observer<'a> {
+    pub(crate) fn new(record: &'a Record, binding: RunBinding) -> Result<Self, ReadIssue> {
+        Ok(Self {
+            record,
+            binding,
+            reader: AttemptReader::new(record.repository(), binding)?,
+        })
+    }
+
+    pub(crate) fn exhausted(&self) -> bool {
+        self.reader.exhausted()
+    }
+
+    pub(crate) fn read(
+        &self,
+        budget: impl Fn() -> Result<Option<Duration>, ReadIssue>,
+    ) -> Result<Timeline, ReadIssue> {
+        read_timeline(self.record, self.binding, &self.reader, budget)
+    }
+}
+
+fn read_timeline(
+    record: &Record,
+    binding: RunBinding,
+    reader: &AttemptReader,
+    budget: impl Fn() -> Result<Option<Duration>, ReadIssue>,
+) -> Result<Timeline, ReadIssue> {
+    let attempt: AttemptResponse = serde_json::from_slice(&reader.attempt(budget()?)?)
+        .map_err(|_| ReadIssue::InvalidResponse)?;
     let start = timestamp(record.claimed_at).ok_or(ReadIssue::InvalidResponse)?;
     let end = timestamp(record.intent.expires_at).ok_or(ReadIssue::InvalidResponse)?;
     if attempt.run.id != binding.run_id
@@ -182,7 +238,7 @@ pub(crate) fn refresh(record: &Record, binding: RunBinding) -> Result<Timeline, 
     let mut seen = HashSet::new();
     let mut total = None;
     for page in 1..=MAX_JOBS.div_ceil(JOBS_PER_PAGE) as u32 {
-        let (body, next) = reader.jobs(page)?;
+        let (body, next) = reader.jobs(page, budget()?)?;
         let reply: JobsResponse =
             serde_json::from_slice(&body).map_err(|_| ReadIssue::InvalidResponse)?;
         if reply.total_count > MAX_JOBS {
@@ -244,6 +300,7 @@ impl JobResponse {
             let name = match step.name.as_str() {
                 "Set up job" => Some("Set up job"),
                 "Validate and run the public check" => Some("Validate and run the public check"),
+                "Upload the public result receipt" => Some("Upload the public result receipt"),
                 "Complete job" => Some("Complete job"),
                 _ => None,
             };

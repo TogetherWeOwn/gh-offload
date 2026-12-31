@@ -1,8 +1,10 @@
+use std::cell::Cell;
 use std::num::NonZeroU64;
+use std::time::Duration;
 
 use super::{API, Credential, Http, JSON, ReadIssue, actions::next_page, read_body};
 use crate::actions::RunBinding;
-use ureq::http::HeaderMap;
+use ureq::http::Response;
 
 pub(crate) const JOBS_PER_PAGE: usize = 20;
 const PAGE_BYTES: usize = 1024 * 1024;
@@ -12,6 +14,7 @@ pub(crate) struct AttemptReader {
     run_route: String,
     jobs_route: String,
     repository_id_jobs_route: String,
+    exhausted: Cell<bool>,
 }
 
 impl AttemptReader {
@@ -39,23 +42,52 @@ impl AttemptReader {
             jobs_route: format!("{run_route}/jobs"),
             repository_id_jobs_route: format!("/repositories/{repo_id}{suffix}/jobs"),
             run_route,
+            exhausted: Cell::new(false),
         })
     }
 
-    pub(crate) fn attempt(&self) -> Result<Vec<u8>, ReadIssue> {
-        let mut response = self.http.get_response(&self.run_route, JSON)?;
-        check_budget(response.headers())?;
+    pub(crate) fn exhausted(&self) -> bool {
+        self.exhausted.get()
+    }
+
+    fn get(
+        &self,
+        route: &str,
+        budget: Option<Duration>,
+    ) -> Result<Response<ureq::Body>, ReadIssue> {
+        if self.exhausted() {
+            return Err(ReadIssue::RateLimited);
+        }
+        let response = self.http.get_response_with_budget(route, JSON, budget)?;
+        self.exhausted.set(
+            response
+                .headers()
+                .get("x-ratelimit-remaining")
+                .is_some_and(|v| v == "0"),
+        );
+        Ok(response)
+    }
+
+    pub(crate) fn attempt(&self, budget: Option<Duration>) -> Result<Vec<u8>, ReadIssue> {
+        let mut response = self.get(&self.run_route, budget)?;
+        if self.exhausted() {
+            return Err(ReadIssue::RateLimited);
+        }
         read_body(&mut response, PAGE_BYTES)
     }
 
-    pub(crate) fn jobs(&self, page: u32) -> Result<(Vec<u8>, Option<u32>), ReadIssue> {
-        let mut response = self.http.get_response(
+    pub(crate) fn jobs(
+        &self,
+        page: u32,
+        budget: Option<Duration>,
+    ) -> Result<(Vec<u8>, Option<u32>), ReadIssue> {
+        let mut response = self.get(
             &format!("{}?per_page={JOBS_PER_PAGE}&page={page}", self.jobs_route),
-            JSON,
+            budget,
         )?;
         let next = next_page(response.headers(), page, |target| self.link_page(target))?;
-        if next.is_some() {
-            check_budget(response.headers())?;
+        if next.is_some() && self.exhausted() {
+            return Err(ReadIssue::RateLimited);
         }
         Ok((read_body(&mut response, PAGE_BYTES)?, next))
     }
@@ -81,14 +113,4 @@ impl AttemptReader {
         }
         if per_page { page } else { None }
     }
-}
-
-fn check_budget(headers: &HeaderMap) -> Result<(), ReadIssue> {
-    if headers
-        .get("x-ratelimit-remaining")
-        .is_some_and(|v| v == "0")
-    {
-        return Err(ReadIssue::RateLimited);
-    }
-    Ok(())
 }

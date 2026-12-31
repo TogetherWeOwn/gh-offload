@@ -20,7 +20,7 @@ Anonymous GitHub reads cover public repositories. Use an explicitly approved Git
 
 Use `snapshot create` to save a local setup. Select an alias or exact digest with `run --dry-run --snapshot`. [Read the local snapshot reference](docs/snapshots.md).
 
-On Unix, use `run --public --disposable --detach` to submit an approved public check and `status REQUEST_ID` to look it up. A binding can identify the GitHub run and attempt. The task result stays unknown. [Submit a disposable public check](docs/cli.md#submit-a-disposable-public-check).
+On Unix, use `run --public --disposable --detach` to submit an approved public check and `status REQUEST_ID` to look it up. Once you have a saved binding, use `wait REQUEST_ID` to follow that GitHub Actions attempt. The task result stays unknown. [Wait for a saved run attempt](docs/cli.md#wait-for-a-saved-run-attempt).
 
 ## Planned execution
 

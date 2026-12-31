@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
@@ -17,6 +17,8 @@ use crate::github::transport::fixture::{self, Endpoint, TOKEN};
 use crate::github::transport::observe::JOBS_PER_PAGE;
 use crate::journal::{Id, Journal};
 
+mod wait;
+
 const ID: &str = "0123456789abcdef0123456789abcdef";
 const REPO: &str = "example/checks";
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -30,6 +32,8 @@ struct Reply {
     status: u16,
     headers: String,
     body: String,
+    close: bool,
+    stall: bool,
 }
 
 impl Reply {
@@ -39,6 +43,8 @@ impl Reply {
             status,
             headers: headers.into(),
             body: body.into(),
+            close: false,
+            stall: false,
         }
     }
 
@@ -122,6 +128,14 @@ fn serve(socket: TcpStream, tls: Arc<rustls::ServerConfig>, reply: Reply) {
     assert_eq!(headers["authorization"], format!("Bearer {TOKEN}"));
     assert_eq!(headers["cache-control"], "no-cache");
     assert!(!headers.contains_key("content-length"));
+    if reply.close {
+        return;
+    }
+    if reply.stall {
+        // Hold the response open until the client closes the bounded read.
+        assert!(matches!(stream.read(&mut [0]), Ok(0) | Err(_)));
+        return;
+    }
     write!(
         stream.get_mut(),
         "HTTP/1.1 {} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{}\r\n{}",

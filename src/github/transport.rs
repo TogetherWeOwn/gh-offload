@@ -10,6 +10,7 @@ const API: &str = "https://api.github.com";
 pub(crate) const API_VERSION: &str = "2026-03-10";
 const TOKEN_VAR: &str = "GH_OFFLOAD_GITHUB_TOKEN";
 pub(super) const JSON: &str = "application/vnd.github+json";
+const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[cfg(unix)]
 mod actions;
@@ -68,7 +69,7 @@ impl Http {
             .max_redirects(0)
             .max_redirects_will_error(false)
             .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(5)))
+            .timeout_global(Some(HTTP_TIMEOUT))
             .user_agent(concat!("gh-offload/", env!("CARGO_PKG_VERSION")))
             .build()
     }
@@ -139,6 +140,15 @@ impl Http {
         path: &str,
         media_type: &str,
     ) -> Result<Response<ureq::Body>, ReadIssue> {
+        self.get_response_with_budget(path, media_type, None)
+    }
+
+    fn get_response_with_budget(
+        &self,
+        path: &str,
+        media_type: &str,
+        budget: Option<Duration>,
+    ) -> Result<Response<ureq::Body>, ReadIssue> {
         let url = format!("{API}{path}");
         let mut request = self
             .agent
@@ -148,6 +158,12 @@ impl Http {
             .header("Cache-Control", "no-cache");
         if let Some(credential) = &self.credential {
             request = request.header("Authorization", credential.0.clone());
+        }
+        if let Some(budget) = budget {
+            request = request
+                .config()
+                .timeout_global(Some(budget.min(HTTP_TIMEOUT)))
+                .build();
         }
         let response = request.call().map_err(|_| ReadIssue::TransportFailure)?;
         check_status(response.status(), response.headers())?;

@@ -1,8 +1,11 @@
+use std::borrow::Cow;
 use std::io::{self, Write};
 
 use serde::Serialize;
 
 use crate::actions::init;
+#[cfg(unix)]
+use crate::actions::observe::{Terminal, Timeline};
 use crate::cli::HELP;
 use crate::github::{
     Authentication, CommitLookup, Metadata, Observation, ReadIssue, RepositoryMetadata, Workflow,
@@ -45,6 +48,13 @@ pub(crate) enum Error {
     MetadataUnresolved,
     AgentUnavailable,
     InvalidRequestId,
+    InvalidWaitTimeout,
+    #[cfg(unix)]
+    WaitDetached,
+    #[cfg(unix)]
+    WaitUnavailable,
+    #[cfg(unix)]
+    WaitSignalUnavailable,
     #[cfg(unix)]
     SubmissionMissing,
     #[cfg(unix)]
@@ -115,6 +125,15 @@ impl Error {
             Self::InvalidRequestId => {
                 "Supply one request ID with 32 hexadecimal digits. The req_ prefix is optional."
             }
+            Self::InvalidWaitTimeout => "Supply a whole number of seconds from 1 to 3600.",
+            #[cfg(unix)]
+            Self::WaitDetached => {
+                "Detached from the GitHub Actions attempt. The job can continue on GitHub."
+            }
+            #[cfg(unix)]
+            Self::WaitUnavailable => "Could not continue reading the saved GitHub Actions attempt.",
+            #[cfg(unix)]
+            Self::WaitSignalUnavailable => "Could not configure Ctrl-C handling for this wait.",
             #[cfg(unix)]
             Self::SubmissionMissing => {
                 "No submission claim exists in this journal for the request. A preview ID never records a submission."
@@ -134,7 +153,7 @@ impl Error {
                 "The private submission journal could not be read or updated."
             }
             #[cfg(not(unix))]
-            Self::JournalUnsupported => "Submission and status require the Unix journal.",
+            Self::JournalUnsupported => "Submission, status, and wait require the Unix journal.",
             Self::Snapshot(error) => error.message(),
         }
     }
@@ -203,8 +222,18 @@ enum Outcome {
     InfrastructureFailure,
     #[cfg(unix)]
     Bound,
+    #[cfg(unix)]
+    Cancelled,
+    #[cfg(unix)]
+    TimedOut,
     Help,
     Version,
+}
+
+#[cfg(unix)]
+pub(crate) enum WaitEnd {
+    Terminal(Terminal),
+    Read(ReadIssue),
 }
 
 #[derive(Serialize)]
@@ -243,7 +272,7 @@ pub(crate) struct Record {
     exit_code: Option<i32>,
     outputs: [(); 0],
     error: Option<Diagnostic>,
-    next_action: Option<&'static str>,
+    next_action: Option<Cow<'static, str>>,
     authentication: Option<Authentication>,
     repository: Option<Observation<RepositoryMetadata>>,
     workflow: Option<Observation<Workflow>>,
@@ -255,7 +284,7 @@ pub(crate) struct Record {
     snapshot: Option<snapshot::Report>,
     #[cfg(unix)]
     #[serde(skip_serializing_if = "Option::is_none")]
-    provider: Option<crate::actions::observe::Timeline>,
+    provider: Option<Timeline>,
 }
 
 impl Record {
@@ -320,11 +349,11 @@ impl Record {
         result.plan = Some(prepared.plan);
         result.next_action = match outcome {
             Outcome::Diagnosed => {
-                Some("Use run --dry-run with an explicit repository and full commit SHA.")
+                Some("Use run --dry-run with an explicit repository and full commit SHA.".into())
             }
-            Outcome::Previewed => {
-                Some("Review the prerequisites before considering submission in a later release.")
-            }
+            Outcome::Previewed => Some(
+                "Review the prerequisites before considering submission in a later release.".into(),
+            ),
             _ => None,
         };
         if let Some(report) = prepared.snapshot {
@@ -347,7 +376,7 @@ impl Record {
         };
         let mut record = Self::new("init", outcome);
         record.repo_id.clone_from(&report.repository_id);
-        record.next_action = Some(report.next_action());
+        record.next_action = Some(report.next_action().into());
         record.setup = Some(report);
         record
     }
@@ -390,7 +419,9 @@ impl Record {
     ) -> Self {
         let outcome = match error {
             #[cfg(unix)]
-            Error::JournalUnavailable => Outcome::InfrastructureFailure,
+            Error::JournalUnavailable | Error::WaitSignalUnavailable => {
+                Outcome::InfrastructureFailure
+            }
             #[cfg(not(unix))]
             Error::JournalUnsupported => Outcome::Refused,
             _ => Outcome::Unknown,
@@ -411,20 +442,13 @@ impl Record {
     }
 
     #[cfg(unix)]
-    pub(crate) fn with_refresh(
-        mut self,
-        result: Result<crate::actions::observe::Timeline, ReadIssue>,
-    ) -> Self {
-        if let Some(remote) = &mut self.remote {
-            remote
-                .url
-                .push_str(&format!("/attempts/{}", remote.attempt));
-        }
+    pub(crate) fn with_refresh(mut self, result: Result<Timeline, ReadIssue>) -> Self {
+        self.add_attempt_url();
         match result {
             Ok(provider) => {
                 self.provider = Some(provider);
                 self.next_action = Some(
-                    "Repeat status --refresh with the original request ID to update the GitHub timeline.",
+                    "Repeat status --refresh with the original request ID to update the GitHub timeline.".into(),
                 );
                 self
             }
@@ -433,19 +457,80 @@ impl Record {
                 let mut record = self.with_error(Some(Error::RefreshUnavailable), Some(reason));
                 record.next_action = match reason {
                     ReadIssue::RateLimited => Some(
-                        "Wait until GitHub's rate limit resets, then repeat status --refresh with the original request ID.",
+                        "Wait until GitHub's rate limit resets, then repeat status --refresh with the original request ID.".into(),
                     ),
                     ReadIssue::InvalidCredential
                     | ReadIssue::AuthenticationRequired
                     | ReadIssue::Forbidden
                     | ReadIssue::MissingOrInaccessible => Some(
-                        "Check access to the saved attempt. Use an approved Actions read token or unset GH_OFFLOAD_GITHUB_TOKEN for public reads, then repeat status --refresh.",
+                        "Check access to the saved attempt. Use an approved Actions read token or unset GH_OFFLOAD_GITHUB_TOKEN for public reads, then repeat status --refresh.".into(),
                     ),
                     _ => record.next_action,
                 };
                 record
             }
         }
+    }
+
+    pub(crate) fn into_wait(mut self) -> Self {
+        self.phase = "wait";
+        #[cfg(unix)]
+        self.add_attempt_url();
+        self
+    }
+
+    #[cfg(unix)]
+    fn add_attempt_url(&mut self) {
+        if let Some(remote) = &mut self.remote {
+            remote
+                .url
+                .push_str(&format!("/attempts/{}", remote.attempt));
+        }
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn update_timeline(&mut self, timeline: Timeline) -> bool {
+        if self.provider.as_ref() == Some(&timeline) {
+            return false;
+        }
+        self.provider = Some(timeline);
+        true
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn finish_wait(mut self, end: WaitEnd) -> Self {
+        let reconnect_after = match end {
+            WaitEnd::Terminal(terminal) => {
+                self.outcome = match terminal {
+                    Terminal::Completed => Outcome::Unknown,
+                    Terminal::Cancelled => Outcome::Cancelled,
+                    Terminal::TimedOut => Outcome::TimedOut,
+                };
+                return self;
+            }
+            WaitEnd::Read(reason @ (ReadIssue::WaitTimedOut | ReadIssue::WaitInterrupted)) => {
+                self.outcome = Outcome::Unknown;
+                self = self.with_error(Some(Error::WaitDetached), Some(reason));
+                ""
+            }
+            WaitEnd::Read(reason) => {
+                self.outcome = Outcome::Unknown;
+                self = self.with_error(Some(Error::WaitUnavailable), Some(reason));
+                match reason {
+                    ReadIssue::RateLimited => "Wait for GitHub's rate limit to reset. ",
+                    ReadIssue::InvalidCredential
+                    | ReadIssue::AuthenticationRequired
+                    | ReadIssue::Forbidden
+                    | ReadIssue::MissingOrInaccessible => "Check access to the saved attempt. ",
+                    _ => "",
+                }
+            }
+        };
+        if let Some(id) = &self.request_id {
+            self.next_action =
+                Some(format!("{reconnect_after}Run gh-offload wait {id} to reconnect.").into());
+        }
+        self
     }
 
     #[cfg(unix)]
@@ -468,7 +553,7 @@ impl Record {
                 message: code.message(),
                 reason,
             });
-            self.next_action = Some(code.next_action());
+            self.next_action = Some(code.next_action().into());
         }
         self
     }
@@ -488,14 +573,41 @@ impl Record {
     pub(crate) fn code(&self) -> u8 {
         match self.outcome {
             Outcome::Refused => 2,
+            #[cfg(unix)]
+            Outcome::Unknown
+                if self.error.as_ref().and_then(|error| error.reason)
+                    == Some(ReadIssue::WaitInterrupted) =>
+            {
+                130
+            }
             Outcome::Unknown => 3,
             Outcome::InfrastructureFailure => 4,
+            #[cfg(unix)]
+            Outcome::Cancelled => 130,
+            #[cfg(unix)]
+            Outcome::TimedOut => 124,
             _ => 0,
         }
     }
 }
 
 pub(crate) fn write(out: &mut impl Write, format: Format, record: &Record) -> io::Result<()> {
+    match format {
+        Format::Terminal => terminal(out, record),
+        Format::Json => {
+            serde_json::to_writer(&mut *out, record)?;
+            writeln!(out)
+        }
+        Format::Jsonl => event(out, 1, "result", record),
+    }
+}
+
+pub(crate) fn event(
+    out: &mut impl Write,
+    sequence: u32,
+    kind: &'static str,
+    record: &Record,
+) -> io::Result<()> {
     #[derive(Serialize)]
     struct Event<'a> {
         sequence: u32,
@@ -503,24 +615,57 @@ pub(crate) fn write(out: &mut impl Write, format: Format, record: &Record) -> io
         #[serde(flatten)]
         record: &'a Record,
     }
-    match format {
-        Format::Terminal => terminal(out, record),
-        Format::Json => {
-            serde_json::to_writer(&mut *out, record)?;
-            writeln!(out)
-        }
-        Format::Jsonl => {
-            serde_json::to_writer(
-                &mut *out,
-                &Event {
-                    sequence: 1,
-                    event: "result",
-                    record,
-                },
-            )?;
-            writeln!(out)
+    serde_json::to_writer(
+        &mut *out,
+        &Event {
+            sequence,
+            event: kind,
+            record,
+        },
+    )?;
+    writeln!(out)
+}
+
+#[cfg(unix)]
+pub(crate) fn wait_progress(out: &mut impl Write, record: &Record) -> io::Result<()> {
+    if let Some(provider) = &record.provider {
+        return timeline(out, provider);
+    }
+    if let Some(id) = &record.request_id {
+        writeln!(out, "Waiting for {id}")?;
+    }
+    if let Some(remote) = &record.remote {
+        target(out, remote)?;
+    }
+    Ok(())
+}
+
+fn target(out: &mut impl Write, remote: &RemoteRun) -> io::Result<()> {
+    writeln!(
+        out,
+        "Bound to GitHub Actions run {}, attempt {}.",
+        remote.run_id, remote.attempt
+    )?;
+    writeln!(out, "{}", remote.url)
+}
+
+#[cfg(unix)]
+fn timeline(out: &mut impl Write, provider: &Timeline) -> io::Result<()> {
+    writeln!(out, "GitHub Actions workflow {}", provider.run)?;
+    if provider.jobs.is_empty() {
+        writeln!(out, "GitHub Actions returned no jobs for this attempt.")?;
+    }
+    for job in &provider.jobs {
+        writeln!(out, "  Job {} {}", job.id, job.progress)?;
+        for step in &job.steps {
+            write!(out, "    Step {}", step.number)?;
+            if let Some(name) = step.name {
+                write!(out, " ({name})")?;
+            }
+            writeln!(out, " {}", step.progress)?;
         }
     }
+    Ok(())
 }
 
 fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
@@ -534,32 +679,23 @@ fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
         match record.phase {
             "status" => writeln!(out, "Submission status for {id}")?,
             "dispatch" => writeln!(out, "Submission request {id}")?,
+            "wait" => writeln!(out, "Wait result for {id}")?,
             _ => {}
         }
     }
     if let Some(remote) = &record.remote {
-        writeln!(
-            out,
-            "Bound to GitHub Actions run {}, attempt {}.",
-            remote.run_id, remote.attempt
-        )?;
-        writeln!(out, "{}", remote.url)?;
+        target(out, remote)?;
         #[cfg(unix)]
-        if let Some(provider) = &record.provider {
-            writeln!(out, "GitHub Actions workflow {}", provider.run)?;
-            if provider.jobs.is_empty() {
-                writeln!(out, "GitHub Actions returned no jobs for this attempt.")?;
-            }
-            for job in &provider.jobs {
-                writeln!(out, "  Job {} {}", job.id, job.progress)?;
-                for step in &job.steps {
-                    write!(out, "    Step {}", step.number)?;
-                    if let Some(name) = step.name {
-                        write!(out, " ({name})")?;
-                    }
-                    writeln!(out, " {}", step.progress)?;
-                }
-            }
+        if record.phase != "wait"
+            && let Some(provider) = &record.provider
+        {
+            timeline(out, provider)?;
+        }
+        #[cfg(unix)]
+        match record.outcome {
+            Outcome::Cancelled => writeln!(out, "The GitHub Actions attempt was cancelled.")?,
+            Outcome::TimedOut => writeln!(out, "The GitHub Actions attempt timed out.")?,
+            _ => {}
         }
         writeln!(out, "Task execution result is unknown.")?;
     }
@@ -673,7 +809,7 @@ fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
     }
     if let Some(error) = &record.error {
         writeln!(out, "{}", error.message)?;
-        if matches!(record.phase, "status" | "dispatch")
+        if matches!(record.phase, "status" | "dispatch" | "wait")
             && let Some(reason) = error.reason
         {
             writeln!(out, "{}", reason.message())?;

@@ -8,6 +8,8 @@ mod request;
 pub mod result;
 mod snapshot;
 mod status;
+#[cfg(unix)]
+mod wait;
 
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -28,6 +30,18 @@ fn run_with_progress(
             Err(error) => output::Record::error(error),
         },
         Ok(cli::Invocation::Status { request_id, mode }) => status::inspect(request_id, mode),
+        #[cfg(unix)]
+        Ok(cli::Invocation::Wait {
+            request_id,
+            timeout,
+        }) => {
+            return wait::run(request_id, timeout, format, stdout, _progress);
+        }
+        #[cfg(not(unix))]
+        Ok(cli::Invocation::Wait { request_id }) => {
+            output::Record::status_error(request_id, None, output::Error::JournalUnsupported, None)
+                .into_wait()
+        }
         #[cfg(unix)]
         Ok(cli::Invocation::Dispatch(request)) => actions::public_run::run(request, _progress)?,
         Ok(cli::Invocation::Init(request)) => match actions::init::inspect(request) {
