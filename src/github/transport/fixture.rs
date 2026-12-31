@@ -1,0 +1,89 @@
+use std::cell::RefCell;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+use ureq::http::Uri;
+use ureq::tls::{Certificate, RootCerts, TlsConfig};
+use ureq::unversioned::resolver::{ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
+
+use super::{Agent, Credential, Http};
+
+pub(crate) const TOKEN: &str = "ghs_synthetic_dispatch_fixture";
+
+#[derive(Clone, Debug)]
+pub(crate) struct Endpoint {
+    pub(crate) address: SocketAddr,
+    pub(crate) journal: PathBuf,
+    pub(crate) token: Option<&'static str>,
+}
+
+thread_local! {
+    static ENDPOINT: RefCell<Option<Endpoint>> = const { RefCell::new(None) };
+}
+
+impl Endpoint {
+    pub(crate) fn scope<T>(&self, run: impl FnOnce() -> T) -> T {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                ENDPOINT.take();
+            }
+        }
+        ENDPOINT.with(|slot| {
+            assert!(slot.borrow().is_none());
+            slot.replace(Some(self.clone()));
+        });
+        let _reset = Reset;
+        run()
+    }
+}
+
+impl Resolver for Endpoint {
+    fn resolve(
+        &self,
+        uri: &Uri,
+        _config: &ureq::config::Config,
+        _timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        assert_eq!(uri.scheme_str(), Some("https"));
+        assert_eq!(uri.host(), Some("api.github.com"));
+        let mut addresses = self.empty();
+        addresses.push(self.address);
+        Ok(addresses)
+    }
+}
+
+pub(crate) fn journal_path() -> Option<PathBuf> {
+    ENDPOINT.with_borrow(|slot| slot.as_ref().map(|endpoint| endpoint.journal.clone()))
+}
+
+pub(super) fn http() -> Option<Http> {
+    let endpoint = ENDPOINT.with_borrow(Clone::clone)?;
+    let root = Certificate::from_pem(include_bytes!("fixture/root.pem")).unwrap();
+    let tls = TlsConfig::builder()
+        .root_certs(RootCerts::new_with_certs(&[root]))
+        .build();
+    let credential = endpoint
+        .token
+        .map(|token| Credential::parse(token).ok().unwrap());
+    Some(Http {
+        agent: Agent::with_parts(
+            Http::config().tls_config(tls).build(),
+            DefaultConnector::default(),
+            endpoint,
+        ),
+        credential,
+    })
+}
+
+pub(crate) fn server_tls() -> rustls::ServerConfig {
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+
+    let leaf = CertificateDer::from_pem_slice(include_bytes!("fixture/server.pem")).unwrap();
+    let key = PrivateKeyDer::from_pem_slice(include_bytes!("fixture/test-only-key.pem")).unwrap();
+    rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(vec![leaf], key)
+        .unwrap()
+}

@@ -1,6 +1,6 @@
 # Proposed command and execution contract
 
-This is a review draft. None of the commands below are installed by this repository yet. The [plan](plan.md) records the release decisions. The [research](research.md) explains the platform limits.
+This is the proposed full contract. The [CLI reference](cli.md) covers the implemented commands, including opt-in detached public dispatch on Unix. The [plan](plan.md) records the release decisions. The [research](research.md) explains the platform limits.
 
 ## What a caller sees
 
@@ -13,7 +13,7 @@ gh-offload doctor
 gh-offload init
 gh-offload snapshot create rust-db --from ./rust-db.toml
 gh-offload run --snapshot rust-db --dry-run -- cargo test --locked
-gh-offload run --snapshot rust-db --public --detach --json -- cargo test --locked
+gh-offload run --public --disposable --detach --json --repo OWNER/PROJECT --sha FULL_COMMIT -- cargo test --locked
 gh-offload logs REQUEST --follow --verbose
 gh-offload wait REQUEST --json
 gh-offload fetch REQUEST --output ./results
@@ -24,6 +24,8 @@ gh-offload run --from-checkpoint CHECKPOINT -- cargo test parser
 On first use check whether the project already has a compatible workflow. If it is missing, offer `init`. Show the exact change, explain why GitHub needs it, and offer to open a setup PR. Display the review link and any missing permissions. Reuse an existing setup PR on subsequent attempts. Once merged, verify the installed revision and let the caller continue the original request after rechecking its source, cost and permissions. Never merge on the caller's behalf during setup.
 
 `--public` acknowledges that the displayed task inputs and outputs are suitable for public release. It cannot grant access to unpublished changes, provider credentials or private checkpoints. Omit it for protected work. A public project without private delivery can still run public checks that only produce reproducible outputs approved for publication. Mark these in the template. An editing job always needs a verified recovery destination.
+
+The detached public path also requires `--disposable`. The caller confirms that the job needs no secrets, lasting changes, or private recovery. This path uses an already installed workflow and a committed public source. Its live evidence is pending.
 
 `--dry-run` previews a request. The dry run may read GitHub metadata. It creates no resources, runs no project hooks and sends no command to GitHub. It reports the repository, source, runner label, setup revision, public fields, private destination, requested authority, billing category, timeout, retention and missing prerequisites.
 

@@ -2,6 +2,8 @@ use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
 use crate::actions::init;
+#[cfg(unix)]
+use crate::actions::public_run;
 use crate::journal::Id;
 use crate::output::{Error, Format};
 use crate::request::{
@@ -10,14 +12,15 @@ use crate::request::{
 };
 use crate::snapshot::{self, Name, Selector};
 
-pub(crate) const HELP: &str =
-    "gh-offload previews GitHub Actions requests, saves local snapshots, and looks up submissions.
+pub(crate) const HELP: &str = "gh-offload previews, submits, and looks up GitHub Actions requests.
 
 Usage
   gh-offload doctor [--repo OWNER/PROJECT [--sha FULL_COMMIT]]
   gh-offload init --repo OWNER/PROJECT [--dry-run | --open-pr [--approve APPROVAL] | --setup-status]
   gh-offload run --dry-run --repo OWNER/PROJECT --sha FULL_COMMIT [--public]
     [--snapshot NAME|sha256:DIGEST] -- PROGRAM [ARG...]
+  gh-offload run --public --disposable --detach --repo OWNER/PROJECT --sha FULL_COMMIT
+    [--request-id REQUEST_ID] -- PROGRAM [ARG...]  (Unix)
   gh-offload snapshot create NAME --from FILE [--repo OWNER/PROJECT]
   gh-offload snapshot list [--repo OWNER/PROJECT]
   gh-offload snapshot show NAME|sha256:DIGEST [--repo OWNER/PROJECT]
@@ -32,7 +35,10 @@ Options
   --setup-status     Read the recorded setup request and check GitHub for its PR
   --json             Write one versioned result
   --jsonl            Write one sequenced final result
-  --public           Acknowledge potential publication in a future public Actions run
+  --public           Approve publication of the command, arguments, and all task output
+  --disposable       Confirm the task needs no secrets, lasting changes, or private recovery
+  --detach           Return the submission state without waiting for the task
+  --request-id       Use a caller-supplied ID. An existing ID is only looked up.
   --help             Show this help
   --version          Show the version
 
@@ -42,6 +48,8 @@ All other operations require a future release.";
 
 pub(crate) enum Invocation {
     Inspect(Request),
+    #[cfg(unix)]
+    Dispatch(public_run::Request),
     Init(init::Request),
     Status {
         request_id: Id,
@@ -86,6 +94,9 @@ struct Options {
     approve: Option<String>,
     setup_status: bool,
     public: bool,
+    disposable: bool,
+    detach: bool,
+    dispatch_id: Option<Id>,
     prompt_stdin: bool,
 }
 
@@ -143,12 +154,18 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
             }
             "--setup-status" => set_flag(&mut options.setup_status, inline)?,
             "--public" => set_flag(&mut options.public, inline)?,
+            "--disposable" => set_flag(&mut options.disposable, inline)?,
+            "--detach" => set_flag(&mut options.detach, inline)?,
+            "--request-id" => {
+                let value = inline_or_next(inline, &mut args)?;
+                options.dispatch_id = Some(once(options.dispatch_id, parse_id(&value)?)?);
+            }
             "--prompt-stdin" => set_flag(&mut options.prompt_stdin, inline)?,
             "--snapshot" => {
                 let value = inline_or_next(inline, &mut args)?;
                 options.snapshot = Some(once(options.snapshot, Selector::parse(&value)?)?);
             }
-            "--detach" | "--from-checkpoint" => return Err(Error::Unavailable),
+            "--from-checkpoint" => return Err(Error::Unavailable),
             "doctor" | "init" | "run" | "agent" | "status" if command.is_none() => {
                 command = Some(arg);
             }
@@ -161,9 +178,7 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
             value
                 if command.as_deref() == Some(OsStr::new("status")) && !value.starts_with('-') =>
             {
-                let id = value.strip_prefix("req_").unwrap_or(value);
-                let id = id.parse().map_err(|_| Error::InvalidRequestId)?;
-                request_id = Some(once(request_id, id)?);
+                request_id = Some(once(request_id, parse_id(value)?)?);
             }
             _ => return Err(Error::InvalidOption),
         }
@@ -180,6 +195,12 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
         Publication::Protected
     };
     let command = command.as_deref().and_then(OsStr::to_str);
+    if options.detach || options.disposable || options.dispatch_id.is_some() {
+        if command != Some("run") || options.dry_run {
+            return Err(Error::InvalidOption);
+        }
+        return parse_dispatch(options, mode, tail);
+    }
     if command == Some("init") {
         return parse_init(options, mode, tail.is_none());
     }
@@ -238,6 +259,48 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
         _ => return Err(Error::InvalidOption),
     };
     Ok(Invocation::Inspect(Request { mode, operation }))
+}
+
+fn parse_dispatch(
+    options: Options,
+    mode: ReadMode,
+    tail: Option<Vec<OsString>>,
+) -> Result<Invocation, Error> {
+    if !(options.public && options.disposable && options.detach) {
+        return Err(Error::PublicDispatchOptInRequired);
+    }
+    if options.provider.is_some()
+        || options.snapshot.is_some()
+        || options.prompt_stdin
+        || options.open_pr
+        || options.approve.is_some()
+        || options.setup_status
+    {
+        return Err(Error::InvalidOption);
+    }
+    let repo = options.repo.ok_or(Error::SourceDecisionRequired)?;
+    let sha = options.sha.ok_or(Error::FullCommitRequired)?;
+    let argv = tail.and_then(Argv::new).ok_or(Error::CommandRequired)?;
+    #[cfg(unix)]
+    return Ok(Invocation::Dispatch(public_run::Request {
+        repo,
+        sha,
+        argv,
+        id: options.dispatch_id,
+        mode,
+    }));
+    #[cfg(not(unix))]
+    {
+        let _ = (repo, sha, argv, mode);
+        Err(Error::JournalUnsupported)
+    }
+}
+
+fn parse_id(text: &str) -> Result<Id, Error> {
+    text.strip_prefix("req_")
+        .unwrap_or(text)
+        .parse()
+        .map_err(|_| Error::InvalidRequestId)
 }
 
 fn parse_init(options: Options, mode: ReadMode, no_tail: bool) -> Result<Invocation, Error> {

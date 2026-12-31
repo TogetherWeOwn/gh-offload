@@ -50,8 +50,7 @@ impl Pull {
 
 pub(crate) fn online<T>(inspect: impl FnOnce(Client<'_>) -> T) -> Result<T, InvalidCredential> {
     let http = Http::new(Credential::from_environment()?);
-    let mut get = |path: &str, media: &str| http.get_path(path, media);
-    Ok(inspect(Client::new(http.has_credential(), &mut get)))
+    Ok(Client::read_with(&http, inspect))
 }
 
 impl<'a> Client<'a> {
@@ -61,6 +60,24 @@ impl<'a> Client<'a> {
             post: None,
             authenticated,
         }
+    }
+
+    pub(crate) fn read_with<T>(http: &Http, read: impl FnOnce(Client<'_>) -> T) -> T {
+        let mut get = |path: &str, media: &str| http.get_path(path, media);
+        read(Client::new(http.has_credential(), &mut get))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn exact_source(
+        &mut self,
+        project: &Project,
+        sha: &CommitSha,
+    ) -> Result<(), ReadIssue> {
+        let repository =
+            Repository::parse(&project.metadata.name).map_err(|_| ReadIssue::IdentityMismatch)?;
+        let endpoint = Endpoint::Commit(&repository, sha);
+        super::verify_commit(sha, &(self.get)(&endpoint.path(), endpoint.media_type())?)?;
+        Ok(())
     }
 
     pub(crate) fn actor(&mut self) -> Result<GitHubId, ReadIssue> {

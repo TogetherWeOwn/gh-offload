@@ -45,14 +45,21 @@ impl Credential {
     }
 }
 
-pub(super) struct Http {
+pub(crate) struct Http {
     agent: Agent,
     credential: Option<Credential>,
 }
 
 impl Http {
     pub(super) fn new(credential: Option<Credential>) -> Self {
-        let config = Agent::config_builder()
+        Self {
+            agent: Self::config().build().into(),
+            credential,
+        }
+    }
+
+    fn config() -> ureq::config::ConfigBuilder<ureq::config::AgentScope> {
+        Agent::config_builder()
             .https_only(true)
             .proxy(None)
             .max_redirects(0)
@@ -60,15 +67,58 @@ impl Http {
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(5)))
             .user_agent(concat!("gh-offload/", env!("CARGO_PKG_VERSION")))
-            .build();
-        Self {
-            agent: config.into(),
-            credential,
-        }
     }
 
     pub(super) fn has_credential(&self) -> bool {
         self.credential.is_some()
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn authenticated() -> Result<Self, ReadIssue> {
+        #[cfg(test)]
+        if let Some(http) = fixture::http() {
+            return Ok(http);
+        }
+        let credential = Credential::from_environment()
+            .map_err(|_| ReadIssue::InvalidCredential)?
+            .ok_or(ReadIssue::AuthenticationRequired)?;
+        Ok(Self::new(Some(credential)))
+    }
+
+    /// Send one authenticated JSON POST to a path on the pinned API origin.
+    /// Return the bounded response, including its status, without interpreting it.
+    #[cfg(unix)]
+    pub(crate) fn post_json(
+        &self,
+        path: &str,
+        body: &impl serde::Serialize,
+    ) -> Result<super::PostResponse, ReadIssue> {
+        const MAX_JSON: usize = 256 * 1024;
+        if !path.starts_with('/') || path.starts_with("//") {
+            return Err(ReadIssue::InvalidResponse);
+        }
+        let credential = self
+            .credential
+            .as_ref()
+            .ok_or(ReadIssue::AuthenticationRequired)?;
+        let body = serde_json::to_vec(body).map_err(|_| ReadIssue::InvalidResponse)?;
+        if body.len() > MAX_JSON {
+            return Err(ReadIssue::InvalidResponse);
+        }
+        let mut response = self
+            .agent
+            .post(format!("{API}{path}"))
+            .header("Accept", JSON)
+            .header("Content-Type", "application/json")
+            .header("X-GitHub-Api-Version", API_VERSION)
+            .header("Authorization", credential.0.clone())
+            .send(body.as_slice())
+            .map_err(|_| ReadIssue::TransportFailure)?;
+        Ok(super::PostResponse {
+            issue: check_status(response.status(), response.headers()).err(),
+            status: response.status().as_u16(),
+            body: read_body(&mut response, MAX_JSON)?,
+        })
     }
 
     pub(super) fn get(&self, endpoint: Endpoint<'_>) -> Result<Vec<u8>, ReadIssue> {
@@ -131,3 +181,6 @@ fn check_status(status: StatusCode, headers: &HeaderMap) -> Result<(), ReadIssue
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, unix))]
+pub(crate) mod fixture;

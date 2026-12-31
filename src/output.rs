@@ -32,6 +32,13 @@ pub(crate) enum Error {
     CommandRequired,
     ProviderRequired,
     Unavailable,
+    PublicDispatchOptInRequired,
+    #[cfg(unix)]
+    PublicDispatchPreflight,
+    #[cfg(unix)]
+    InvalidPublicCommand,
+    #[cfg(unix)]
+    DispatchClockUnavailable,
     InvalidCredential,
     InvalidSetupApproval,
     RequestIdUnavailable,
@@ -77,13 +84,28 @@ impl Error {
             }
             Self::ProviderRequired => "Select --provider codex, claude-code, or antigravity.",
             Self::Unavailable => {
-                "Dispatch is disabled. See gh-offload --help for the available preview and local commands."
+                "This operation is unavailable. Use --dry-run to preview or see --help for public dispatch."
+            }
+            Self::PublicDispatchOptInRequired => {
+                "Public dispatch requires --public, --disposable, and --detach."
+            }
+            #[cfg(unix)]
+            Self::PublicDispatchPreflight => {
+                "The public dispatch prerequisites could not be verified."
+            }
+            #[cfg(unix)]
+            Self::InvalidPublicCommand => {
+                "The command must fit the workflow's limits for UTF-8 argument vectors."
+            }
+            #[cfg(unix)]
+            Self::DispatchClockUnavailable => {
+                "Could not read the UTC clock for the submission deadline."
             }
             Self::InvalidCredential => {
                 "GH_OFFLOAD_GITHUB_TOKEN is set to an invalid bearer token value."
             }
             Self::InvalidSetupApproval => "Copy the approval value from the reviewed init preview.",
-            Self::RequestIdUnavailable => "Could not generate a preview request ID.",
+            Self::RequestIdUnavailable => "Could not generate a request ID.",
             Self::MetadataUnresolved => "The requested GitHub metadata could not be verified.",
             Self::AgentUnavailable => "Subscription-backed agent jobs are blocked in this preview.",
             Self::InvalidRequestId => {
@@ -104,7 +126,7 @@ impl Error {
                 "The private submission journal could not be read or updated."
             }
             #[cfg(not(unix))]
-            Self::JournalUnsupported => "Submission status requires the Unix journal.",
+            Self::JournalUnsupported => "Submission and status require the Unix journal.",
             Self::Snapshot(error) => error.message(),
         }
     }
@@ -119,6 +141,10 @@ impl Error {
             }
             Self::MetadataUnresolved => {
                 "Check GitHub access and the exact repository and commit, then repeat the preview."
+            }
+            #[cfg(unix)]
+            Self::PublicDispatchPreflight => {
+                "Use gh-offload init --repo OWNER/PROJECT to inspect setup and check the requested commit and credential."
             }
             Self::RequestIdUnavailable => "Check that the operating system can supply randomness.",
             #[cfg(unix)]
@@ -308,6 +334,10 @@ impl Record {
     pub(crate) fn error(error: Error) -> Self {
         let outcome = match error {
             Error::RequestIdUnavailable => Outcome::InfrastructureFailure,
+            #[cfg(unix)]
+            Error::DispatchClockUnavailable | Error::JournalUnavailable => {
+                Outcome::InfrastructureFailure
+            }
             Error::Snapshot(error) if error.infrastructure() => Outcome::InfrastructureFailure,
             _ => Outcome::Refused,
         };
@@ -357,6 +387,19 @@ impl Record {
         result.repo_id = Some(repo_id);
         result.remote = Some(remote);
         result
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn dispatch_refusal(id: Id, error: Error, reason: Option<ReadIssue>) -> Self {
+        let mut result = Self::error(error);
+        result.request_id = Some(format!("req_{id}"));
+        result.with_error(Some(error), reason).as_dispatch()
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn as_dispatch(mut self) -> Self {
+        self.phase = "dispatch";
+        self
     }
 
     fn with_error(mut self, error: Option<Error>, reason: Option<ReadIssue>) -> Self {
@@ -428,10 +471,10 @@ fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
     if let Some(message) = record.message {
         return writeln!(out, "{message}");
     }
-    if record.phase == "status"
+    if matches!(record.phase, "status" | "dispatch")
         && let Some(id) = &record.request_id
     {
-        writeln!(out, "Submission status for {id}")?;
+        writeln!(out, "Submission request {id}")?;
     }
     if let Some(remote) = &record.remote {
         writeln!(
@@ -552,7 +595,7 @@ fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
     }
     if let Some(error) = &record.error {
         writeln!(out, "{}", error.message)?;
-        if record.phase == "status"
+        if matches!(record.phase, "status" | "dispatch")
             && let Some(reason) = error.reason
         {
             writeln!(out, "{}", reason.message())?;

@@ -1,0 +1,286 @@
+use std::io::{self, Write};
+use std::num::NonZeroU64;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use super::dispatch::{Intent, Record as Claim, Response, Submission};
+use super::workflow::{MAX_VALIDITY_SECONDS, PublicRequest, WorkflowPolicy, valid_branch};
+use crate::github::setup::{Client, Project, WorkflowFile};
+use crate::github::transport::Http;
+use crate::github::{ReadIssue, WorkflowState};
+use crate::journal::{self, ClaimError, Id, Journal};
+use crate::output::{Error, Record};
+use crate::request::{Argv, CommitSha, GitHubId, ReadMode, Repository, Visibility};
+use crate::status;
+
+pub(crate) struct Request {
+    pub(crate) repo: Repository,
+    pub(crate) sha: CommitSha,
+    pub(crate) argv: Argv,
+    pub(crate) id: Option<Id>,
+    pub(crate) mode: ReadMode,
+}
+
+struct Command {
+    repo: Repository,
+    sha: CommitSha,
+    argv: Vec<String>,
+    mode: ReadMode,
+}
+
+struct Target {
+    project: Project,
+    actor: GitHubId,
+    workflow: NonZeroU64,
+    head: CommitSha,
+}
+
+pub(crate) fn run(request: Request, progress: &mut impl Write) -> io::Result<Record> {
+    let id = match request.id.or_else(|| Id::generate().ok()) {
+        Some(id) => id,
+        None => return Ok(Record::error(Error::RequestIdUnavailable).as_dispatch()),
+    };
+    let Some(argv) = request.argv.into_utf8() else {
+        return Ok(Record::dispatch_refusal(
+            id,
+            Error::InvalidPublicCommand,
+            None,
+        ));
+    };
+    let command = Command {
+        repo: request.repo,
+        sha: request.sha,
+        argv,
+        mode: request.mode,
+    };
+    writeln!(progress, "Submission request req_{id}")?;
+    progress.flush()?;
+    Ok(dispatch(id, &command))
+}
+
+fn dispatch(id: Id, command: &Command) -> Record {
+    let journal_error =
+        |error| Record::status_error(id, None, status::journal_error(error), None).as_dispatch();
+    let preflight =
+        |reason| Record::dispatch_refusal(id, Error::PublicDispatchPreflight, Some(reason));
+    let path = match journal::request_path() {
+        Ok(path) => path,
+        Err(error) => return journal_error(error),
+    };
+    let lookup = Journal::open_existing(&path).and_then(|journal| {
+        let Some(journal) = journal else {
+            return Ok(None);
+        };
+        Ok(Claim::read(&journal, id)?.map(|claim| (journal, claim)))
+    });
+    match lookup {
+        Ok(Some((journal, claim))) => return resume(id, command, &journal, &claim),
+        Ok(None) => {}
+        Err(error) => return journal_error(error),
+    }
+    if command.mode == ReadMode::Offline {
+        return preflight(ReadIssue::Offline);
+    }
+
+    let http = match Http::authenticated() {
+        Ok(http) => http,
+        Err(reason) => return preflight(reason),
+    };
+    let prepared = Client::read_with(&http, |mut client| {
+        let target = Target::inspect(&mut client, command)?;
+        let policy = target.reviewed_policy(&mut client, &command.sha)?;
+        Ok((target, policy))
+    });
+    let (target, policy) = match prepared {
+        Ok(pair) => pair,
+        Err(reason) => return preflight(reason),
+    };
+    let journal = match open_journal(&path) {
+        Ok(journal) => journal,
+        Err(error) => return journal_error(error),
+    };
+    let fresh = Client::read_with(&http, |mut client| Target::inspect(&mut client, command));
+    match fresh {
+        Ok(current) if target.same_as(&current) => {}
+        Ok(_) => return preflight(ReadIssue::Changed),
+        Err(reason) => return preflight(reason),
+    }
+
+    let (claim, wire) = match prepare_claim(id, command, &target, &policy) {
+        Ok(prepared) => prepared,
+        Err(error) => return Record::dispatch_refusal(id, error, None),
+    };
+    match claim.claim(&journal, id) {
+        Ok(Some(winner)) => return resume(id, command, &journal, &winner),
+        Ok(None) => {}
+        Err(error) => return journal_error(error),
+    }
+
+    let (reply, reason) = match http.post_json(&claim.dispatch_endpoint(), &wire) {
+        Ok(response) => (
+            Some(Response {
+                status: response.status,
+                body: response.body,
+            }),
+            response.issue,
+        ),
+        Err(reason) => (None, Some(reason)),
+    };
+    let (_, repo_id) = claim.repository();
+    match claim.acknowledge(&journal, reply) {
+        Ok(Submission::Bound(binding)) => status::bound(id, &claim, binding),
+        Ok(Submission::Uncertain) => Record::status_error(
+            id,
+            Some(repo_id.to_string()),
+            Error::SubmissionUncertain,
+            reason,
+        ),
+        Err(error) => Record::status_error(
+            id,
+            Some(repo_id.to_string()),
+            status::journal_error(error),
+            None,
+        ),
+    }
+    .as_dispatch()
+}
+
+fn open_journal(path: &Path) -> Result<Journal, ClaimError> {
+    use std::fs::{self, DirBuilder};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+
+    let base = path.parent().ok_or(ClaimError::UnreadableClaim)?;
+    DirBuilder::new().recursive(true).mode(0o700).create(base)?;
+    let metadata = fs::symlink_metadata(base)?;
+    if !metadata.is_dir()
+        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.mode() & 0o022 != 0
+    {
+        return Err(ClaimError::UnreadableClaim);
+    }
+    Journal::open(path)
+}
+
+fn resume(id: Id, command: &Command, journal: &Journal, claim: &Claim) -> Record {
+    if !claim.matches_command(command.repo.as_str(), command.sha.as_str(), &command.argv) {
+        return Record::status_error(id, None, Error::SubmissionConflict, None);
+    }
+    status::resolve(id, command.mode, journal, claim)
+}
+
+fn prepare_claim<'a>(
+    id: Id,
+    command: &Command,
+    target: &Target,
+    policy: &'a WorkflowPolicy,
+) -> Result<(Claim, super::Dispatch<'a>), Error> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| Error::DispatchClockUnavailable)?
+        .as_secs();
+    let intent_id = Id::generate().map_err(|_| Error::RequestIdUnavailable)?;
+    let public = PublicRequest {
+        id,
+        workflow_sha: target.head.as_str(),
+        source_sha: command.sha.as_str(),
+        issued_at: now,
+        expires_at: now
+            .checked_add(MAX_VALIDITY_SECONDS)
+            .ok_or(Error::DispatchClockUnavailable)?,
+        argv: &command.argv,
+    };
+    let intent = Intent::new(policy, target.workflow, intent_id, &public)
+        .map_err(|_| Error::DispatchClockUnavailable)?
+        .with_command(&command.argv);
+    let wire = policy
+        .encode_request(public, now)
+        .map_err(|_| Error::InvalidPublicCommand)?;
+    let claim = Claim::new(id, now, intent).map_err(|_| Error::DispatchClockUnavailable)?;
+    Ok((claim, wire))
+}
+
+impl Target {
+    fn inspect(client: &mut Client<'_>, command: &Command) -> Result<Self, ReadIssue> {
+        let actor = client.actor()?;
+        let project = client.project(&command.repo)?;
+        let metadata = &project.metadata;
+        if metadata.visibility != Visibility::Public
+            || metadata.archived
+            || metadata.fork
+            || !valid_branch(&metadata.default_branch)
+        {
+            return Err(ReadIssue::RepositoryIneligible);
+        }
+        if project.push != Some(true) {
+            return Err(ReadIssue::PushPermissionUnverified);
+        }
+        if !client.actions_enabled(&project)? {
+            return Err(ReadIssue::ActionsDisabled);
+        }
+        let workflow = client.workflow(&project)?;
+        if !matches!(workflow.state, WorkflowState::Active) {
+            return Err(ReadIssue::WorkflowInactive);
+        }
+        let workflow = workflow
+            .id
+            .parse()
+            .map_err(|_| ReadIssue::InvalidResponse)?;
+        client.exact_source(&project, &command.sha)?;
+        let head = client.default_head(&project)?;
+        Ok(Self {
+            project,
+            actor,
+            workflow,
+            head,
+        })
+    }
+
+    fn same_as(&self, current: &Self) -> bool {
+        let expected = &self.project.metadata;
+        let actual = &current.project.metadata;
+        self.actor == current.actor
+            && self.workflow == current.workflow
+            && self.head == current.head
+            && expected.id == actual.id
+            && expected.name == actual.name
+            && expected.default_branch == actual.default_branch
+    }
+
+    fn reviewed_policy(
+        &self,
+        client: &mut Client<'_>,
+        source: &CommitSha,
+    ) -> Result<WorkflowPolicy, ReadIssue> {
+        let blob = match client.workflow_file(&self.project, &self.head)? {
+            WorkflowFile::Blob(blob) => blob,
+            WorkflowFile::Conflict => return Err(ReadIssue::WorkflowDrift),
+            WorkflowFile::Missing => return Err(ReadIssue::MissingOrInaccessible),
+        };
+        let contents = client.blob(&self.project, &blob)?;
+        let metadata = &self.project.metadata;
+        let render = |source| {
+            WorkflowPolicy::new(
+                &metadata.name,
+                metadata.id.nonzero(),
+                self.actor.nonzero(),
+                &metadata.default_branch,
+                source,
+            )
+            .map_err(|_| ReadIssue::WorkflowDrift)
+        };
+        if &self.head == source {
+            let policy = render(None)?;
+            if contents == policy.render().as_bytes() {
+                return Ok(policy);
+            }
+        }
+        let policy = render(Some(source.as_str()))?;
+        if contents != policy.render().as_bytes() {
+            return Err(ReadIssue::WorkflowDrift);
+        }
+        Ok(policy)
+    }
+}
+
+#[cfg(test)]
+mod tests;

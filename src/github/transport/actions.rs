@@ -13,9 +13,15 @@ pub(crate) struct RunReader {
 impl RunReader {
     pub(crate) fn list(&mut self, query: &RunQuery, page: u32) -> Result<RunPage, ReadIssue> {
         if self.http.is_none() {
-            let credential =
-                Credential::from_environment().map_err(|_| ReadIssue::InvalidCredential)?;
-            self.http = Some(Http::new(credential));
+            #[cfg(test)]
+            {
+                self.http = super::fixture::http();
+            }
+            if self.http.is_none() {
+                let credential =
+                    Credential::from_environment().map_err(|_| ReadIssue::InvalidCredential)?;
+                self.http = Some(Http::new(credential));
+            }
         }
         let http = self.http.as_ref().expect("HTTP client was initialized");
         let mut response = http.get_response(&query.path(page), JSON)?;

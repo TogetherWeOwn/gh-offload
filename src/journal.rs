@@ -94,7 +94,7 @@ impl Journal {
     pub fn open_existing(path: &std::path::Path) -> Result<Option<Self>, ClaimError> {
         use std::fs;
         use std::io::ErrorKind;
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
         let root = std::path::absolute(path)?;
         let metadata = match fs::symlink_metadata(&root) {
@@ -102,7 +102,10 @@ impl Journal {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         };
-        if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
+        if !metadata.is_dir()
+            || metadata.uid() != unsafe { libc::geteuid() }
+            || metadata.permissions().mode() & 0o077 != 0
+        {
             return Err(ClaimError::UnreadableClaim);
         }
         Ok(Some(Self { root }))
@@ -183,4 +186,26 @@ impl Journal {
 #[cfg(unix)]
 pub(crate) fn claim_name(request_id: Id) -> String {
     format!("{request_id}.claim")
+}
+
+#[cfg(unix)]
+pub(crate) fn request_path() -> Result<std::path::PathBuf, ClaimError> {
+    use std::{env, path::PathBuf};
+
+    #[cfg(test)]
+    if let Some(path) = crate::github::transport::fixture::journal_path() {
+        return Ok(path);
+    }
+
+    let base = match env::var_os("GH_OFFLOAD_DATA_DIR") {
+        Some(path) => PathBuf::from(path),
+        None => directories::BaseDirs::new()
+            .ok_or(ClaimError::UnreadableClaim)?
+            .data_local_dir()
+            .join("gh-offload"),
+    };
+    if !base.is_absolute() {
+        return Err(ClaimError::UnreadableClaim);
+    }
+    Ok(base.join("journal-v1"))
 }

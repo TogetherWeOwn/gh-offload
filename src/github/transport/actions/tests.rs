@@ -252,8 +252,7 @@ fn recovers_after_dropped_reads_by_scanning_all_pages_once() {
 
 #[test]
 fn refuses_to_bind_ambiguous_limited_or_invalid_http_listings() {
-    let (_dir, journal, id) = claim();
-    let marker = format!("gh-offload {id}");
+    let marker = format!("gh-offload {ID}");
     let query = format!("?created={WINDOW}&per_page=100&page=2");
     let oversized = vec![b' '; PAGE_BYTES + 1];
     let mut cases = vec![
@@ -297,8 +296,9 @@ fn refuses_to_bind_ambiguous_limited_or_invalid_http_listings() {
             Some("invalid_pagination"),
         ));
     }
-    let claim = Record::read(&journal, id).unwrap().unwrap();
     for (reply, expected) in cases {
+        let (_dir, journal, id) = claim();
+        let claim = Record::read(&journal, id).unwrap().unwrap();
         let (mut reader, fixture) = reader([reply]);
         let result = claim
             .resolve(&journal, |query, page| reader.list(query, page))

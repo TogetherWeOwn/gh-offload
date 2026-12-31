@@ -334,11 +334,6 @@ fn recovery_scans_page_two_and_persists_the_same_first_attempt() {
 
 #[test]
 fn a_marker_requires_every_identity_and_the_creation_window() {
-    let dir = tempfile::tempdir().unwrap();
-    let journal = Journal::open(&dir.path().join("journal")).unwrap();
-    let mut endpoint = Endpoint::default();
-    assert_eq!(start(&journal, &mut endpoint), Submission::Uncertain);
-
     for (field, forged) in [
         (
             "display_title",
@@ -363,6 +358,10 @@ fn a_marker_requires_every_identity_and_the_creation_window() {
         ("triggering_actor", json!({"id": 23})),
         ("run_attempt", json!(2)),
     ] {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Journal::open(&dir.path().join("journal")).unwrap();
+        let mut endpoint = Endpoint::default();
+        assert_eq!(start(&journal, &mut endpoint), Submission::Uncertain);
         let mut changed = candidate();
         changed[field] = forged;
         endpoint.pages = [page(1, vec![changed], None)].into();
@@ -371,17 +370,12 @@ fn a_marker_requires_every_identity_and_the_creation_window() {
             Submission::Uncertain,
             "accepted a forged {field}"
         );
+        assert_eq!(endpoint.posts, 1);
     }
-    assert_eq!(endpoint.posts, 1);
 }
 
 #[test]
 fn no_binding_is_saved_from_ambiguous_or_incomplete_scans() {
-    let dir = tempfile::tempdir().unwrap();
-    let journal = Journal::open(&dir.path().join("journal")).unwrap();
-    let mut endpoint = Endpoint::default();
-    assert_eq!(start(&journal, &mut endpoint), Submission::Uncertain);
-
     let mut first = filler();
     first[0] = candidate();
     let mut duplicate_marker = candidate();
@@ -413,14 +407,23 @@ fn no_binding_is_saved_from_ambiguous_or_incomplete_scans() {
             next_page: None,
         }],
     ] {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Journal::open(&dir.path().join("journal")).unwrap();
+        let mut endpoint = Endpoint::default();
+        assert_eq!(start(&journal, &mut endpoint), Submission::Uncertain);
         endpoint.pages = pages.into();
         assert_eq!(
             recover(&journal, id(), &mut endpoint).unwrap(),
             Submission::Uncertain
         );
+        assert_eq!(endpoint.posts, 1);
+        assert!(
+            !dir.path()
+                .join("journal")
+                .join(format!("{REQUEST}.run"))
+                .exists()
+        );
     }
-    assert_eq!(endpoint.posts, 1);
-    assert_eq!(fs::read_dir(dir.path().join("journal")).unwrap().count(), 1);
 }
 
 #[test]

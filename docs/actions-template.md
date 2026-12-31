@@ -14,7 +14,7 @@ cargo run --locked --example actions_template -- request
 
 [The library](../src/actions/workflow.rs) exposes `WorkflowPolicy::new`, `render`, and `encode_request`. Give the policy the canonical GitHub repository name, its numeric ID, one allowed actor ID, and the default branch. The policy can pin a separately reviewed public source commit. A policy without that pin accepts the default branch commit that ran the workflow as the source. It refuses other source commits.
 
-A future dispatch client must authenticate the caller, confirm that GitHub reports the repository as public, and verify that the default branch contains the approved rendered workflow at the resolved commit. It must also confirm that the selected source is public in that repository. Treat a moved ref or changed policy as a refusal. The encoder checks the request against the supplied policy. The client owns remote verification and approval to publish.
+The [public dispatch CLI](cli.md#submit-a-disposable-public-check) authenticates the caller and checks the public repository, the active workflow, the selected source, and the exact installed bytes at the resolved default branch commit. It repeats mutable checks before claiming and sending the request. The encoder checks the request against the supplied policy. GitHub accepts a branch name for dispatch, so the ref can still move between the last check and the POST. The reviewed workflow checks its own SHA before launching the command.
 
 ## Dispatch body
 
@@ -38,7 +38,7 @@ The inner JSON has an 8,192-byte limit. Use a fresh request ID for each intended
 
 ## Submission and recovery library
 
-`actions::submit` uses the caller's verified policy, numeric workflow ID, and opaque intent ID. Mint a new intent ID if any part of the approval changes, including the command. The library stores both IDs and the expected run metadata in a private journal. It retains neither the dispatch body nor a digest of the command. It compares all stored intent fields when a caller reuses a request ID.
+`actions::submit` uses the caller's verified policy, numeric workflow ID, and opaque intent ID. Mint a new intent ID if any part of the approval changes, including the command. The library stores both IDs and the expected run metadata in a private journal. The CLI also stores a salted command fingerprint to detect different arguments on reuse. The journal omits the raw dispatch body.
 
 Use the same journal across local processes. It must reside on a caller-controlled Unix filesystem with durable file and directory sync and atomic no-clobber publication. Keep the directory, its ancestors, and its records under the caller's control. The journal cannot protect against a writer who can replace its records, or coordinate submissions across different journals or machines.
 
@@ -46,9 +46,9 @@ Use the same journal across local processes. It must reside on a caller-controll
 
 If a concurrent lookup and the dispatch acknowledgement identify different runs, the journal retains both observations. Later calls report a conflict, even after a restart. Inspect the runs in GitHub before deciding how to proceed. Neither submission nor recovery chooses between conflicting run IDs.
 
-Recovery scans the workflow listing for runs created between claim time and expiry. It requires a consistent count below GitHub's 1,000-result search cap and exactly one matching title and run identity across all pages. The search assumes a synchronized local clock and that GitHub has made the run visible. A listing is not a snapshot. Later reads can resolve delayed visibility, and an empty or ambiguous scan leaves the claim uncertain. The head SHA and run metadata identify the dispatch candidate. Execution and the checked-out source require separate evidence.
+Recovery scans the workflow listing for runs created between claim time and expiry. It requires a consistent count below GitHub's 1,000-result search cap and exactly one matching title and run identity across all pages. The search assumes a synchronized local clock and that GitHub has made the run visible. Later reads can resolve delayed visibility after an empty scan. A conflicting marker or run identity holds the claim for inspection. The head SHA and run metadata identify the dispatch candidate. Execution and the checked-out source require separate evidence.
 
-The transport is injectable and has no live implementation. Its contract pins REST version `2026-03-10`. An adapter must verify the authenticated endpoint and pagination links and disable redirects and implicit POST retries. The synthetic tests exercise process exit, persistent recovery, and concurrent claims without contacting GitHub. See the [REST dispatch contract](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event) and the [workflow listing contract](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow).
+The CLI sends an authenticated JSON POST directly to GitHub's pinned REST endpoint with version `2026-03-10`. The client disables redirects and makes no automatic POST retries. Recovery verifies pagination links before following a page. Synthetic tests exercise the HTTPS transport, process exit, persistent recovery, and concurrent claims. [REST dispatch contract](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event) and [workflow listing contract](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow).
 
 ## Runner behavior
 

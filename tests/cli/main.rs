@@ -454,3 +454,42 @@ fn non_utf8_command_args_are_treated_as_opaque_bytes() {
     let value = record(&output, 0);
     assert_eq!(value["plan"]["task"]["command"]["argument_count"], 1);
 }
+
+#[test]
+#[cfg(unix)]
+fn detached_binary_keeps_progress_on_stderr_and_offline_refusal_on_stdout() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = "fedcba9876543210fedcba9876543210";
+    let output = Command::new(env!("CARGO_BIN_EXE_gh-offload"))
+        .env_clear()
+        .env("GH_OFFLOAD_DATA_DIR", dir.path())
+        .env("GH_OFFLOAD_GITHUB_TOKEN", "deliberately invalid fixture")
+        .args([
+            "run",
+            "--public",
+            "--disposable",
+            "--detach",
+            "--offline",
+            "--repo",
+            REPO,
+            "--sha",
+            SHA,
+            "--request-id",
+            id,
+            "--json",
+            "--",
+            "printf",
+            MARKER,
+            "",
+        ])
+        .output()
+        .unwrap();
+    let result = record(&output, 2);
+    assert_eq!(result["error"]["reason"], "offline");
+    assert_eq!(result["request_id"], format!("req_{id}"));
+    assert_eq!(
+        output.stderr,
+        format!("Submission request req_{id}\n").as_bytes()
+    );
+    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+}

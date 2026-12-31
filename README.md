@@ -2,7 +2,7 @@
 
 Preview a development task against an exact commit on GitHub.com. The standalone Rust CLI reports the source, potential runner charges, who could see a future run, and which prerequisites still need verification.
 
-**Combined CLI preview.** Install from source with stable Rust. Preview workflow setup, save local snapshots, and inspect recorded submissions on Unix. GitHub writes and job dispatch are disabled. The P0 live dispatch, recovery, storage, and subscription isolation proofs are pending. Landing this preview requires P0 readiness and owner review.
+**Public dispatch preview.** Install from source with stable Rust. On Unix, you can explicitly submit a disposable public check to a repository with the reviewed workflow already installed. Setup writes are disabled. The live dispatch, recovery, storage, and subscription isolation trials are pending. Landing requires P0 readiness and owner review.
 
 ## Install and preview
 
@@ -20,7 +20,7 @@ Anonymous GitHub reads cover public repositories. Use an explicitly approved Git
 
 Use `snapshot create` to save a local setup. Select an alias or exact digest with `run --dry-run --snapshot`. [Read the local snapshot reference](docs/snapshots.md).
 
-On Unix, `status REQUEST_ID` can look up an existing submission claim. It can identify a run and attempt, while the task result stays unknown. [Find an interrupted submission](docs/cli.md#find-an-interrupted-submission).
+On Unix, use `run --public --disposable --detach` to submit an approved public check and `status REQUEST_ID` to look it up. A binding can identify the GitHub run and attempt. The task result stays unknown. [Submit a disposable public check](docs/cli.md#submit-a-disposable-public-check).
 
 ## Planned execution
 

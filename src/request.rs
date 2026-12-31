@@ -150,6 +150,14 @@ impl Argv {
             argument_count: self.0.len() - 1,
         }
     }
+
+    #[cfg(unix)]
+    pub(crate) fn into_utf8(self) -> Option<Vec<String>> {
+        self.0
+            .into_iter()
+            .map(|arg| arg.into_string().ok())
+            .collect()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]

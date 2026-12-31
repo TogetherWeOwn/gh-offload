@@ -1,4 +1,4 @@
-# Standalone CLI preview
+# Standalone CLI reference
 
 Install with `cargo install --locked --path .` from the source directory. Use the resulting `gh-offload` binary from any directory.
 
@@ -15,7 +15,7 @@ gh-offload agent --provider codex --offline --repo TogetherWeOwn/gh-offload
 - `run --dry-run` requires one GitHub.com `OWNER/PROJECT`, a full 40-character commit SHA, and a nonempty executable after `--`. Quote arguments as needed for your shell. The CLI treats the resulting argument vector literally. It reports the argument count and redacts all elements, including the executable.
 - `--offline` skips network and credential reads. The result marks GitHub metadata unknown. A syntactically valid offline preview can still return exit 0.
 - `snapshot create|list|show|remove` manages local snapshots on Linux, macOS, and Windows. Select a saved alias or exact digest with `run --dry-run --snapshot NAME|sha256:DIGEST` to preview it offline. [Read the snapshot commands and recipe reference](snapshots.md).
-- `--public` records a publication acknowledgement for the proposed request. Public Actions metadata can be seen by anyone. The acknowledgement grants no authority to publish task data.
+- `--public` acknowledges publication of the command, arguments, run metadata, and output. In a dry run it records the acknowledgement for the preview.
 - `agent --provider codex|claude-code|antigravity` uses known visibility to explain the applicable refusal. The optional `--prompt-stdin` flag is recognized so callers can inspect the refusal without the CLI consuming their input.
 - `--help` and `--version` describe the local binary. Job operations such as `wait` and `cancel` return a refusal.
 
@@ -25,11 +25,11 @@ gh-offload agent --provider codex --offline --repo TogetherWeOwn/gh-offload
 2. To see the exact file when it is missing, use an approved GitHub user token through `GH_OFFLOAD_GITHUB_TOKEN`. The preview identifies the actor the workflow would allow and pins the default branch commit you reviewed. The workflow accepts only checks with public inputs and output. [Read the workflow policy](actions-template.md).
 3. If a setup pull request already exists, follow its review link. The lookup checks the same repository's `gh-offload/setup` branch and verifies that the change adds only the setup workflow. If setup is missing, share the proposed file and base commit with a maintainer.
 
-Private, internal, archived, and fork repositories are outside the setup policy. GitHub may require repository Administration read access to report Actions settings. An active workflow with matching bytes can report ready while the repository-wide setting is unknown. Dispatch remains disabled.
+Private, internal, archived, and fork repositories are outside the setup policy. GitHub may require repository Administration read access to report Actions settings. An active workflow with matching bytes can report ready while the repository-wide setting is unknown. Live dispatch requires verified enabled Actions and repository push access.
 
 ### Inspect the setup request path
 
-`--open-pr` checks for an existing setup pull request or shows the approval required for a proposed change. GitHub writes are disabled in this preview, including with a valid approval.
+`--open-pr` checks for an existing setup pull request or shows the approval required for a proposed change. Setup writes are disabled, including with a valid approval.
 
 ```sh
 gh-offload init --repo OWNER/PROJECT --open-pr --approve APPROVAL
@@ -44,13 +44,30 @@ In `--json` or `--jsonl`, read the file and approval from `setup.state.preview.c
 
 ## Metadata and prerequisites
 
-The online path uses HTTPS GET requests to `api.github.com` with REST version `2026-03-10`. It connects directly using bundled trust roots. Proxies and redirects are disabled. The CLI reads the repository, asks GitHub for the SHA of the named commit, and checks for `.github/workflows/gh-offload.yml`. A returned SHA confirms what the endpoint served. Ref reachability and approval require separate verification, especially for forks. A visible, active workflow supplies no proof of an approved policy revision. Offline mode uses no cached approvals. [Repositories](https://docs.github.com/en/rest/repos/repos?apiVersion=2026-03-10#get-a-repository), [commits](https://docs.github.com/en/rest/commits/commits?apiVersion=2026-03-10#get-a-commit), and [workflows](https://docs.github.com/en/rest/actions/workflows?apiVersion=2026-03-10#get-a-workflow).
+The CLI uses direct HTTPS to `api.github.com` with bundled trust roots and REST version `2026-03-10`. Proxies and redirects are disabled. Read-only commands use GET. Preview checks the repository, the requested SHA, and whether GitHub lists `.github/workflows/gh-offload.yml`. Live dispatch also checks the exact workflow bytes and current ref. Offline mode uses no cached approvals. [Repositories](https://docs.github.com/en/rest/repos/repos?apiVersion=2026-03-10#get-a-repository), [commits](https://docs.github.com/en/rest/commits/commits?apiVersion=2026-03-10#get-a-commit), and [workflows](https://docs.github.com/en/rest/actions/workflows?apiVersion=2026-03-10#get-a-workflow).
 
 Online mode reads only `GH_OFFLOAD_GITHUB_TOKEN` for authentication. Set it in the process environment through your approved secret manager. Use a short-lived GitHub user token or installation token limited to the intended repositories. Private previews need read access to repository metadata, contents for the SHA, and Actions for the workflow check. GitHub may hide an inaccessible resource behind a 404 and may omit a resolvable user ID for an installation credential. The CLI reports those observations as unknown. Unset the variable to use anonymous public reads. [Authenticated user](https://docs.github.com/en/rest/users/users?apiVersion=2026-03-10#get-the-authenticated-user).
 
 The preview suggests a standard Linux runner for `linux/amd64` snapshots and requests without a snapshot. For other snapshot platforms, `plan.runner` is null. Runner availability, payer, workflow approval, permissions, private delivery, timeout, and retention can remain unknown.
 
-A dry run treats commands as data and leaves the submission journal untouched. The Unix journal supports reserving a request ID for a caller-bound intent before a future submission. A local claim coordinates callers who share the journal.
+A dry run treats commands as data and leaves the submission journal untouched.
+
+## Submit a disposable public check
+
+Use the Unix client with a public, unarchived, non-fork GitHub.com repository that already has the reviewed workflow on its default branch. The workflow uses the standard `ubuntu-24.04` runner. The source must be a full GitHub commit SHA approved by the installed workflow. Local files, Git changes, and environment variables are outside the request.
+
+Use `--public` when you approve publication of the executable, arguments, run metadata, and all output. Use `--disposable` to confirm that the check needs no secrets, lasting changes, or private recovery. Review the command, source, and likely outputs before submitting. The CLI treats the arguments literally and cannot determine what a program will do or disclose. Use an approved GitHub user token for the workflow's allowed actor. The CLI verifies repository push access and enabled Actions. GitHub enforces the token's Actions write permission when it receives the dispatch. [Create a workflow dispatch event](https://docs.github.com/en/rest/actions/workflows?apiVersion=2026-03-10#create-a-workflow-dispatch-event).
+
+```sh
+gh-offload run --public --disposable --detach --json --repo OWNER/PROJECT \
+  --sha FULL_COMMIT -- printf '%s\n' 'public readiness check' ''
+```
+
+The CLI flushes the request ID to stderr before sending. Stdout holds the final result. A `bound` result identifies a GitHub run and attempt. The task exit stays null. If the reply is lost, redirected, rate limited, or otherwise unverified, the result stays `unknown` unless the journal already has a verified binding. The CLI makes one POST attempt per new claim and sends zero POSTs during recovery.
+
+Use `--request-id REQUEST_ID` if you need to choose the ID before launching the CLI. Keep the same ID, repository, SHA, and arguments when recovering a submission through `run`. A repeated ID can only look up the original operation. Conflicting reuse is refused. Add `--offline` to recover from a saved binding without GitHub or credentials. A new offline run is refused. Use a fresh ID for a separate, explicitly authorized check.
+
+Local HTTPS tests cover submission and recovery. Live GitHub dispatch, execution, and recovery still require an approved P0 trial.
 
 ## Find an interrupted submission
 
@@ -59,13 +76,13 @@ gh-offload status req_0123456789abcdef0123456789abcdef --json
 gh-offload status req_0123456789abcdef0123456789abcdef --offline
 ```
 
-Use the original 32-digit hexadecimal request ID. The `req_` prefix is optional. A preview never creates a submission claim. CLI dispatch is disabled.
+Use the original 32-digit hexadecimal request ID. The `req_` prefix is optional. A preview never creates a submission claim.
 
 On Unix, status looks for `journal-v1` under the same per-user data directory used for snapshots. Set `GH_OFFLOAD_DATA_DIR` to an absolute path to override it. The usual base directory is `$XDG_DATA_HOME/gh-offload` or `~/.local/share/gh-offload` on Linux and `~/Library/Application Support/gh-offload` on macOS. Use a private, local journal owned by your user. Looking up an absent request creates no directory or record. Windows returns `journal_unsupported`.
 
 Status uses the repository recorded in the claim. It returns a saved run and attempt without network access. Otherwise it searches the original submission window with bounded GitHub Actions HTTPS GET requests. It saves a binding only after checking the matching run and all pages. Public runs can be read anonymously. For private runs, provide an approved credential with Actions read access through `GH_OFFLOAD_GITHUB_TOKEN`. Offline status skips both network and credential reads. [List workflow runs for a workflow](https://docs.github.com/en/rest/actions/workflow-runs?apiVersion=2026-03-10#list-workflow-runs-for-a-workflow).
 
-Status returns `bound` with `remote.run_id`, `remote.attempt`, and `remote.url` when it identifies the original attempt. The task exit remains unknown. Exit 3 means the submission is unresolved. Use `error.code` to distinguish a missing claim, conflicting evidence, and an uncertain submission. For uncertain submissions, `error.reason` describes limits such as delayed visibility, inaccessible runs, incomplete pages, or rate limiting. An empty listing leaves submission uncertain. Repeat status with the original ID to check for delayed visibility.
+Status returns `bound` with `remote.run_id`, `remote.attempt`, and `remote.url` when it identifies the original attempt. The task exit remains unknown. Exit 3 means the submission is unresolved. Use `error.code` to distinguish a missing claim, conflicting evidence, and an uncertain submission. For uncertain submissions, `error.reason` describes limits such as delayed visibility, inaccessible runs, incomplete pages, or rate limiting. An empty listing leaves submission uncertain. Repeat status with the original ID to check for delayed visibility. A conflicting match stays on hold in the journal.
 
 ## Result contract
 

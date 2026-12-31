@@ -1,5 +1,5 @@
 pub(crate) mod setup;
-mod transport;
+pub(crate) mod transport;
 
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +10,13 @@ use crate::actions::WORKFLOW_PATH;
 
 #[cfg(unix)]
 pub(crate) use transport::{API_VERSION, RunReader};
+
+#[cfg(unix)]
+pub(crate) struct PostResponse {
+    pub(crate) status: u16,
+    pub(crate) body: Vec<u8>,
+    pub(crate) issue: Option<ReadIssue>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -36,6 +43,16 @@ pub(crate) enum ReadIssue {
     SearchLimit,
     #[cfg(unix)]
     NoMatchingRun,
+    #[cfg(unix)]
+    RepositoryIneligible,
+    #[cfg(unix)]
+    PushPermissionUnverified,
+    #[cfg(unix)]
+    ActionsDisabled,
+    #[cfg(unix)]
+    WorkflowInactive,
+    #[cfg(unix)]
+    WorkflowDrift,
     Changed,
 }
 
@@ -45,7 +62,7 @@ impl ReadIssue {
             Self::Offline => "Offline mode skipped this check.",
             Self::NotRequested => "This check was outside the selected preview.",
             Self::RepositoryUnresolved => "Resolve the repository before checking this metadata.",
-            Self::TransportFailure => "The direct HTTPS read from GitHub failed.",
+            Self::TransportFailure => "The direct HTTPS request to GitHub failed.",
             Self::Redirected => "GitHub returned a redirect. Verify the canonical OWNER/PROJECT.",
             Self::AuthenticationRequired => {
                 "GitHub rejected the credential or requires authentication."
@@ -76,6 +93,22 @@ impl ReadIssue {
             Self::SearchLimit => "The workflow run search reached GitHub's 1,000-result limit.",
             #[cfg(unix)]
             Self::NoMatchingRun => "No matching run was visible in the submission window.",
+            #[cfg(unix)]
+            Self::RepositoryIneligible => {
+                "Use a public, unarchived, non-fork repository with a supported default branch."
+            }
+            #[cfg(unix)]
+            Self::PushPermissionUnverified => {
+                "GitHub did not confirm repository push permission for this caller."
+            }
+            #[cfg(unix)]
+            Self::ActionsDisabled => "GitHub Actions is disabled for this repository.",
+            #[cfg(unix)]
+            Self::WorkflowInactive => "The gh-offload workflow is inactive.",
+            #[cfg(unix)]
+            Self::WorkflowDrift => {
+                "The installed workflow differs from the exact policy for this repository, actor, ref, and source."
+            }
             Self::Changed => "GitHub metadata changed during inspection. Repeat the preview.",
         }
     }

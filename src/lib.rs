@@ -12,6 +12,14 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 
 pub fn run(args: impl IntoIterator<Item = OsString>, stdout: &mut impl Write) -> io::Result<u8> {
+    run_with_progress(args, stdout, &mut io::stderr().lock())
+}
+
+fn run_with_progress(
+    args: impl IntoIterator<Item = OsString>,
+    stdout: &mut impl Write,
+    _progress: &mut impl Write,
+) -> io::Result<u8> {
     let (format, invocation) = cli::parse(args.into_iter().collect());
     let record = match invocation {
         Ok(cli::Invocation::Inspect(request)) => match policy::prepare(request) {
@@ -19,6 +27,8 @@ pub fn run(args: impl IntoIterator<Item = OsString>, stdout: &mut impl Write) ->
             Err(error) => output::Record::error(error),
         },
         Ok(cli::Invocation::Status { request_id, mode }) => status::inspect(request_id, mode),
+        #[cfg(unix)]
+        Ok(cli::Invocation::Dispatch(request)) => actions::public_run::run(request, _progress)?,
         Ok(cli::Invocation::Init(request)) => match actions::init::inspect(request) {
             Ok(report) => output::Record::setup(report),
             Err(error) => output::Record::error(error),

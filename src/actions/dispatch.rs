@@ -78,7 +78,6 @@ pub fn submit(
 ) -> Result<Submission, SubmissionError> {
     let request_id = request.id;
     let intent = Intent::new(policy, workflow_id, intent_id, &request)?;
-    let name = claim_name(request_id);
     if let Some(record) = Record::read(journal, request_id)? {
         return record.resume(journal, &intent);
     }
@@ -86,27 +85,14 @@ pub fn submit(
     let body = policy
         .encode_request(request, now)
         .map_err(SubmissionError::Request)?;
-    let record = Record {
-        version: RECORD_VERSION,
-        request_id: request_id.to_string(),
-        claimed_at: now,
-        intent,
-    };
-    if reconcile::timestamp(record.intent.expires_at).is_none() {
-        return Err(SubmissionError::Request(WorkflowError::Deadline));
+    let record = Record::new(request_id, now, intent).map_err(SubmissionError::Request)?;
+    match record.claim(journal, request_id)? {
+        Some(winner) => winner.resume(journal, &record.intent),
+        None => Ok(record.acknowledge(
+            journal,
+            transport.post_dispatch(API_VERSION, &record.dispatch_endpoint(), &body),
+        )?),
     }
-    if journal.read(&record.binding_name())?.is_some()
-        || journal.publish(&name, &encode_record(&record))? == ClaimStatus::Existing
-    {
-        let winner = Record::read(journal, request_id)?.ok_or(ClaimError::UnreadableClaim)?;
-        return winner.resume(journal, &record.intent);
-    }
-
-    let path = format!("{}/dispatches", record.workflow_endpoint());
-    let binding = transport
-        .post_dispatch(API_VERSION, &path, &body)
-        .and_then(|reply| parse_acknowledgement(&record, reply));
-    Ok(record.finish(journal, binding)?)
 }
 
 /// Recover a previously claimed request using only the private journal and reads.
@@ -141,6 +127,8 @@ pub(crate) struct Record {
 #[serde(deny_unknown_fields)]
 pub(super) struct Intent {
     intent_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    command_fingerprint: Option<String>,
     pub(super) repository: String,
     pub(super) repository_id: NonZeroU64,
     pub(super) workflow_id: NonZeroU64,
@@ -153,7 +141,7 @@ pub(super) struct Intent {
 }
 
 impl Intent {
-    fn new(
+    pub(super) fn new(
         policy: &WorkflowPolicy,
         workflow_id: NonZeroU64,
         intent_id: Id,
@@ -166,6 +154,7 @@ impl Intent {
         };
         Ok(Self {
             intent_id: intent_id.to_string(),
+            command_fingerprint: None,
             repository: policy.repository.as_str().to_owned(),
             repository_id: policy.repository_id,
             workflow_id,
@@ -176,6 +165,25 @@ impl Intent {
             issued_at: request.issued_at,
             expires_at: request.expires_at,
         })
+    }
+
+    pub(super) fn with_command(mut self, argv: &[String]) -> Self {
+        self.command_fingerprint = Some(self.fingerprint(argv));
+        self
+    }
+
+    fn fingerprint(&self, argv: &[String]) -> String {
+        use ring::digest::{Context, SHA256};
+        use std::fmt::Write;
+
+        let mut digest = Context::new(&SHA256);
+        digest.update(self.intent_id.as_bytes());
+        digest.update(&serde_json::to_vec(argv).expect("command contains only strings"));
+        let mut hex = String::with_capacity(64);
+        for byte in digest.finish().as_ref() {
+            write!(hex, "{byte:02x}").expect("write to string");
+        }
+        hex
     }
 }
 
@@ -190,6 +198,44 @@ struct BindingRecord {
 }
 
 impl Record {
+    pub(super) fn new(
+        request_id: Id,
+        claimed_at: u64,
+        intent: Intent,
+    ) -> Result<Self, WorkflowError> {
+        if reconcile::timestamp(intent.expires_at).is_none() {
+            return Err(WorkflowError::Deadline);
+        }
+        Ok(Self {
+            version: RECORD_VERSION,
+            request_id: request_id.to_string(),
+            claimed_at,
+            intent,
+        })
+    }
+
+    pub(super) fn claim(
+        &self,
+        journal: &Journal,
+        request_id: Id,
+    ) -> Result<Option<Self>, ClaimError> {
+        if journal.read(&self.binding_name())?.is_some()
+            || journal.publish(&claim_name(request_id), &encode_record(self))?
+                == ClaimStatus::Existing
+        {
+            return Self::read(journal, request_id)?
+                .ok_or(ClaimError::UnreadableClaim)
+                .map(Some);
+        }
+        Ok(None)
+    }
+
+    pub(super) fn matches_command(&self, repo: &str, sha: &str, argv: &[String]) -> bool {
+        self.intent.repository.eq_ignore_ascii_case(repo)
+            && self.intent.source_sha == sha
+            && self.intent.command_fingerprint.as_deref() == Some(&self.intent.fingerprint(argv))
+    }
+
     pub(crate) fn read(journal: &Journal, request_id: Id) -> Result<Option<Self>, ClaimError> {
         check_conflict(journal, &request_id.to_string())?;
         let Some(record) = read_record::<Self>(journal, &claim_name(request_id))? else {
@@ -202,6 +248,13 @@ impl Record {
                 .intent_id
                 .parse::<Id>()
                 .is_ok_and(|id| id.to_string() == intent.intent_id)
+            || intent
+                .command_fingerprint
+                .as_ref()
+                .is_some_and(|fingerprint| {
+                    fingerprint.len() != 64
+                        || !fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
             || WorkflowPolicy::new(
                 &intent.repository,
                 intent.repository_id,
@@ -243,7 +296,13 @@ impl Record {
         }
         let resolution = reconcile::scan(self, list).unwrap_or_else(Resolution::Uncertain);
         match resolution {
-            Resolution::Conflict => Ok(resolution),
+            Resolution::Conflict => {
+                journal.publish(
+                    &format!("{}.conflict", self.request_id),
+                    b"conflicting run listing\n",
+                )?;
+                Ok(resolution)
+            }
             Resolution::Uncertain(_) => {
                 Ok(self.binding(journal)?.map_or(resolution, Resolution::Bound))
             }
@@ -258,6 +317,21 @@ impl Record {
         format!(
             "/repos/{}/actions/workflows/{}",
             self.intent.repository, self.intent.workflow_id
+        )
+    }
+
+    pub(super) fn dispatch_endpoint(&self) -> String {
+        format!("{}/dispatches", self.workflow_endpoint())
+    }
+
+    pub(super) fn acknowledge(
+        &self,
+        journal: &Journal,
+        reply: Option<Response>,
+    ) -> Result<Submission, ClaimError> {
+        self.finish(
+            journal,
+            reply.and_then(|reply| parse_acknowledgement(self, reply)),
         )
     }
 
@@ -298,6 +372,7 @@ impl Record {
             claimed_at: self.claimed_at,
             binding,
         });
+        check_conflict(journal, &self.request_id)?;
         if journal.publish(&self.binding_name(), &bytes)? == ClaimStatus::Existing
             && self.binding(journal)? != Some(binding)
         {
@@ -305,6 +380,7 @@ impl Record {
             journal.publish(&format!("{}.conflict", self.request_id), &bytes)?;
             return Err(ClaimError::Conflict);
         }
+        check_conflict(journal, &self.request_id)?;
         Ok(Submission::Bound(binding))
     }
 }
