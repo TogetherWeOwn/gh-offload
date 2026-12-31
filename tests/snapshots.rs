@@ -180,6 +180,30 @@ fn scoped_aliases_and_previews_retain_exact_revisions() {
 }
 
 #[test]
+fn preview_proposes_a_runner_only_for_a_matching_snapshot_platform() {
+    let user = User::new();
+    for platform in [
+        "windows/amd64",
+        "windows/arm64",
+        "macos/amd64",
+        "macos/arm64",
+        "linux/arm64",
+        "linux/amd64",
+    ] {
+        let path = user.write("job.toml", ROOT.replace("linux/amd64", platform));
+        user.save("job", &path, None, 0);
+        let preview = user.preview("job", REPO_A, 0);
+        let runner = preview["plan"].get("runner").unwrap();
+        if platform == "linux/amd64" {
+            assert_eq!(runner, "ubuntu-latest");
+        } else {
+            assert_eq!(runner, &Value::Null, "{platform}");
+        }
+        assert_eq!(preview["snapshot"]["platform"], platform);
+    }
+}
+
+#[test]
 fn published_examples_resolve_in_two_clean_user_directories() {
     let a = User::new();
     let b = User::new();
