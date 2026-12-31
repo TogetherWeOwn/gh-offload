@@ -34,7 +34,6 @@ pub(crate) enum ReadIssue {
     IdentityMismatch,
     #[cfg(unix)]
     InvalidCredential,
-    #[cfg(unix)]
     InvalidPagination,
     #[cfg(unix)]
     IncompleteListing,
@@ -90,7 +89,6 @@ impl ReadIssue {
             }
             #[cfg(unix)]
             Self::InvalidCredential => "GH_OFFLOAD_GITHUB_TOKEN contains an invalid bearer token.",
-            #[cfg(unix)]
             Self::InvalidPagination => "GitHub returned an invalid pagination link.",
             #[cfg(unix)]
             Self::IncompleteListing => {

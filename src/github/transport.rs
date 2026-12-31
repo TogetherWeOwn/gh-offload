@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::env;
 use std::time::Duration;
 
@@ -14,6 +15,7 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[cfg(unix)]
 mod actions;
+pub(crate) mod artifacts;
 #[cfg(unix)]
 pub(crate) mod observe;
 #[cfg(unix)]
@@ -135,15 +137,22 @@ impl Http {
         read_body(&mut response, 256 * 1024)
     }
 
-    fn get_response(
-        &self,
-        path: &str,
-        media_type: &str,
-    ) -> Result<Response<ureq::Body>, ReadIssue> {
+    fn get_response(&self, path: &str, media_type: &str) -> Result<Response<ureq::Body>, ReadIssue> {
         self.get_response_with_budget(path, media_type, None)
     }
 
     fn get_response_with_budget(
+        &self,
+        path: &str,
+        media_type: &str,
+        budget: Option<Duration>,
+    ) -> Result<Response<ureq::Body>, ReadIssue> {
+        let response = self.request_get(path, media_type, budget)?;
+        check_status(response.status(), response.headers())?;
+        Ok(response)
+    }
+
+    fn request_get(
         &self,
         path: &str,
         media_type: &str,
@@ -165,9 +174,7 @@ impl Http {
                 .timeout_global(Some(budget.min(HTTP_TIMEOUT)))
                 .build();
         }
-        let response = request.call().map_err(|_| ReadIssue::TransportFailure)?;
-        check_status(response.status(), response.headers())?;
-        Ok(response)
+        request.call().map_err(|_| ReadIssue::TransportFailure)
     }
 }
 
@@ -197,6 +204,58 @@ fn check_status(status: StatusCode, headers: &HeaderMap) -> Result<(), ReadIssue
         429 => Err(ReadIssue::RateLimited),
         _ => Err(ReadIssue::UnexpectedStatus),
     }
+}
+
+#[derive(Default)]
+pub(crate) struct PageLinks {
+    pub(crate) next: Option<u32>,
+    pub(crate) last: Option<u32>,
+}
+
+fn page_links(
+    headers: &HeaderMap,
+    current: u32,
+    link_page: impl Fn(&str) -> Option<u32>,
+) -> Result<PageLinks, ReadIssue> {
+    let mut relations = HashSet::new();
+    let mut links = PageLinks::default();
+    for header in headers.get_all("link") {
+        for link in header
+            .to_str()
+            .map_err(|_| ReadIssue::InvalidPagination)?
+            .split(',')
+        {
+            let (target, relation) = link
+                .trim()
+                .strip_prefix('<')
+                .and_then(|link| link.split_once('>'))
+                .ok_or(ReadIssue::InvalidPagination)?;
+            let relation = relation
+                .trim()
+                .strip_prefix(';')
+                .and_then(|value| value.trim().strip_prefix("rel=\""))
+                .and_then(|value| value.strip_suffix('"'))
+                .ok_or(ReadIssue::InvalidPagination)?;
+            let page = link_page(target).ok_or(ReadIssue::InvalidPagination)?;
+            let valid = match relation {
+                "first" => page == 1,
+                "prev" => page.checked_add(1) == Some(current),
+                "last" => {
+                    links.last = Some(page);
+                    page >= current
+                }
+                "next" => {
+                    links.next = Some(page);
+                    current.checked_add(1) == Some(page)
+                }
+                _ => false,
+            };
+            if !valid || !relations.insert(relation) {
+                return Err(ReadIssue::InvalidPagination);
+            }
+        }
+    }
+    Ok(links)
 }
 
 #[cfg(test)]
