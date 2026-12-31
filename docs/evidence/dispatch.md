@@ -49,13 +49,15 @@ a competing marker may be outside the returned results.
 
 ## Reproduce
 
-Run from the repository root with this experiment's pull request number.
+Run from the repository root. The task number refers to [PR #2][pr].
 
 ```sh
-t3-route run dispatch-replay --task PR_NUMBER --public -- cargo test --locked --manifest-path experiments/dispatch/Cargo.toml
+t3-route run dispatch-replay --task 2 --public -- cargo test --locked --manifest-path experiments/dispatch/Cargo.toml
 ```
 
-Router result is pending.
+The router ran locally at `70c9371dbc58b518e9a92ae89625e8ced26feccc` and exited 0.
+All six integration tests passed. The router log is `8080e7c33ec64d6f.log` on
+`paperclip-rbx1`.
 
 ## Evidence still needed
 
@@ -73,3 +75,4 @@ remain unverified. The base commit has no dispatch implementation to benchmark.
 
 [schema]: https://github.com/github/rest-api-description/blob/f6e4f83cce295bae027f1e53bb6d36c97c945f5e/descriptions/api.github.com/api.github.com.2026-03-10.json
 [runs]: https://docs.github.com/en/rest/actions/workflow-runs?apiVersion=2026-03-10
+[pr]: https://github.com/TogetherWeOwn/gh-offload/pull/2
