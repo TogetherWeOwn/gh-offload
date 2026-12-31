@@ -36,6 +36,11 @@ if args[3:]:
 if MODE == "bad-json":
     print(MARKER)
     sys.exit(1)
+if MODE == "empty-output":
+    sys.exit(1)
+if MODE == "oversized":
+    print(MARKER * 1024)
+    sys.exit(1)
 
 print(json.dumps({
     "loggedIn": MODE == "unexpected-login",
@@ -83,6 +88,8 @@ class ProofTest(unittest.TestCase):
     def test_signed_out_requires_valid_json_and_expected_exit(self):
         for mode, status in (
             ("bad-json", "invalid-auth-json"),
+            ("empty-output", "auth-error-without-json"),
+            ("oversized", "oversized-output"),
             ("wrong-exit", "unexpected-exit"),
             ("unexpected-login", "unexpected-login-state"),
         ):
