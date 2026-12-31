@@ -336,6 +336,7 @@ impl Target<'_> {
             &workflow_commit,
             &source,
             self.claim.expects_public_outputs(),
+            false, // Existing runs remain cancellable on earlier approved templates.
         )?;
         Ok(())
     }

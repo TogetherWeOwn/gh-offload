@@ -42,7 +42,7 @@ Use only data you intend to save locally. The schema accepts no environment impo
 
 ## Reuse a snapshot on a public runner
 
-On Unix, a disposable public check can reuse a **native `linux/amd64`** revision. The project needs the same reviewed public workflow, authorized actor and full source SHA as a plain public check. The CLI refuses other platforms, container images, services and agents before submission.
+On Unix, a disposable public check can reuse a **`linux/amd64`** revision with native setup or a [digest-pinned container](container.md). The project needs the same reviewed public workflow, authorized actor and full source SHA as a plain public check. The CLI refuses other platforms, services and agents before submission.
 
 For example, save this recipe as `check.toml` beside a Rust project's `Cargo.toml` and `Cargo.lock`. Both files must have the same paths and bytes at the chosen GitHub commit.
 

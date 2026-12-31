@@ -12,7 +12,7 @@ Read only the guides needed for the request. For an existing job, follow the gui
 - **Test a private command** only in an explicitly authorized synthetic fixture. Read [Private trials](references/private.md). Never route private tasks through public dispatch.
 - **Run a command** such as a build, lint, or test suite. Read [Public checks](references/checks.md) for workflow setup, preview, dispatch, status, logs, cancellation, and selected files.
 - **Schedule independent public checks** with a concurrency ceiling. Read [Public checks](references/checks.md) and [Batches](references/batch.md).
-- **Save or reuse a local setup.** Read [Snapshots](references/snapshots.md) to create, inspect, preview, or run an approved native recipe. For dispatch, also follow the public checks guide.
+- **Save or reuse a local setup.** Read [Snapshots](references/snapshots.md) to create, inspect, preview, or run an approved native or container recipe. For dispatch, also follow the public checks guide.
 - **Have Codex work on a GitHub runner** or retrieve its reply and patch. Read [Codex](references/codex.md) for prompts, model and effort, and the `gh-offload-codex` helper.
 
 If asked to run Claude Code, Antigravity, or another unsupported agent on the runner, explain that only Codex can run there through this CLI today. Never substitute a different agent without permission.
