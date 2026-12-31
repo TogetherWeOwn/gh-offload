@@ -1024,11 +1024,28 @@ impl Record {
     ) -> Self {
         self.github_quota = monitor.quota();
         if let Some(error) = &mut self.error
+            && self.phase == "dispatch"
+            && matches!(error.code, Error::AgentPreflight)
+            && matches!(
+                error.reason,
+                Some(ReadIssue::WaitTimedOut | ReadIssue::WaitInterrupted)
+            )
+        {
+            error.message = "Codex preflight stopped before submission.";
+            self.next_action = Some("No job was submitted. Start a new request when ready.".into());
+            self.outcome = if error.reason == Some(ReadIssue::WaitInterrupted) {
+                Outcome::Cancelled
+            } else {
+                Outcome::TimedOut
+            };
+        }
+        if let Some(error) = &mut self.error
             && (error.reason == Some(ReadIssue::RateLimited)
                 || matches!(error.code, Error::Fetch(FetchFailure::OutputRateLimited)))
         {
             error.retry_after_seconds = monitor.delay(self.phase == "dispatch");
             if self.phase == "dispatch" && matches!(error.code, Error::AgentPreflight) {
+                error.message = "GitHub API capacity is temporarily unavailable.";
                 self.next_action =
                     Some("Wait for GitHub quota before starting a new dispatch.".into());
             }

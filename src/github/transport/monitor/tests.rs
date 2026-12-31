@@ -214,3 +214,95 @@ fn missing_and_unmatched_events_fall_back_unless_dispatch_budget_is_low() {
         assert_eq!(clock.now() - start, Duration::from_secs(elapsed));
     }
 }
+
+#[test]
+fn suspended_writer_cannot_block_a_local_cooldown_or_its_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = fixture(dir.path());
+    let held = shared.lock("quota.lock").unwrap();
+    held.lock().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let writer = std::thread::spawn(move || {
+        let monitor = Monitor {
+            active: true,
+            shared: Some(shared),
+            ..Monitor::default()
+        };
+        monitor.observe(StatusCode::TOO_MANY_REQUESTS, &HeaderMap::new(), false);
+        tx.send(monitor.check(false)).ok();
+    });
+    let outcome = rx.recv_timeout(Duration::from_secs(2));
+    drop(held);
+    writer.join().unwrap();
+    assert_eq!(outcome, Ok(Err(ReadIssue::RateLimited)));
+}
+
+#[test]
+fn secondary_limits_escalate_then_stop_and_never_shorten_a_server_delay() {
+    let monitor = Monitor {
+        active: true,
+        ..Monitor::default()
+    };
+    for delay in [60, 120, 240, 480] {
+        let before = now();
+        monitor.observe(StatusCode::FORBIDDEN, &HeaderMap::new(), true);
+        assert!(monitor.quota().unwrap().retry_at.unwrap() >= before + delay);
+    }
+    let clock = Timer {
+        instant: Cell::new(Instant::now()),
+        interrupt_after: None,
+    };
+    assert_eq!(
+        monitor.retry(&Timing::new(&clock, Duration::from_secs(3600)), false),
+        Ok(false)
+    );
+    let mut headers = HeaderMap::new();
+    headers.insert("retry-after", "800".parse().unwrap());
+    monitor.observe(StatusCode::TOO_MANY_REQUESTS, &headers, false);
+    assert!(monitor.delay(false).unwrap() >= 800);
+}
+
+#[test]
+fn eventually_consistent_completion_gets_one_extra_read_at_low_budget() {
+    use std::num::NonZeroU64;
+    let dir = tempfile::tempdir().unwrap();
+    let shared = fixture(dir.path());
+    shared
+        .save(
+            "feed.json",
+            &json!({
+                "events":[{"id":42,"repo":11,"run":421}], "refresh_at":now()+60,"unavailable":false
+            }),
+        )
+        .unwrap();
+    shared
+        .record(Quota {
+            remaining: Some(64),
+            reset_at: Some(now() + 600),
+            ..Default::default()
+        })
+        .unwrap();
+    let monitor = Monitor {
+        active: true,
+        shared: Some(shared),
+        ..Monitor::default()
+    };
+    let start = Instant::now();
+    let clock = Timer {
+        instant: Cell::new(start),
+        interrupt_after: None,
+    };
+    let timing = Timing::new(&clock, Duration::from_secs(300));
+    let wait = || {
+        monitor.wait_for_hint(
+            NonZeroU64::new(11).unwrap(),
+            NonZeroU64::new(421).unwrap(),
+            &timing,
+        )
+    };
+    assert_eq!(wait(), Ok(()));
+    assert_eq!(clock.now() - start, Duration::from_secs(5));
+    assert_eq!(wait(), Ok(()));
+    assert_eq!(clock.now() - start, Duration::from_secs(15));
+    assert_eq!(wait(), Err(ReadIssue::WaitTimedOut));
+}

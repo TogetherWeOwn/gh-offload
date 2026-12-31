@@ -943,3 +943,50 @@ fn attached_codex_rechecks_preflight_but_never_retries_a_throttled_post() {
         },
     );
 }
+
+#[test]
+fn codex_distinguishes_permission_failures_from_headerless_secondary_throttling() {
+    for (message, expected) in [
+        (
+            "You have exceeded a secondary rate limit. Please wait a few minutes before you try again.",
+            "rate_limited",
+        ),
+        ("Resource not accessible by integration", "forbidden"),
+        (
+            &format!(
+                "You have exceeded a secondary rate limit. {}",
+                "x".repeat(8192)
+            ),
+            "forbidden",
+        ),
+    ] {
+        for on_submit in [false, true] {
+            loopback_with_post(
+                POST,
+                || true,
+                |_, path, count, _| {
+                    assert_eq!(count, 1);
+                    if on_submit && path != POST {
+                        return ready(path);
+                    }
+                    ApiReply::Http(
+                        403,
+                        "X-RateLimit-Remaining: 150\r\n".into(),
+                        serde_json::to_vec(&json!({"message":message})).unwrap(),
+                    )
+                },
+                |endpoint| {
+                    let (code, record) = stdin_dispatch(endpoint, PROMPT.as_bytes());
+                    assert_eq!(code, 2);
+                    assert_eq!(record["error"]["reason"], expected);
+                    assert_eq!(record["github_quota"]["remaining"], 150);
+                    assert_eq!(
+                        record["error"]["retry_after_seconds"].is_number(),
+                        expected == "rate_limited"
+                    );
+                    assert!(!record.to_string().contains(message));
+                },
+            );
+        }
+    }
+}

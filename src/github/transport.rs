@@ -98,11 +98,11 @@ impl Http {
         Ok(resume)
     }
 
-    fn note_quota(&self, status: StatusCode, headers: &HeaderMap) {
+    fn note_quota(&self, status: StatusCode, headers: &HeaderMap, secondary: bool) {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        self.monitor.observe(status, headers);
+        self.monitor.observe(status, headers, secondary);
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        let _ = status;
+        let _ = (status, secondary);
         if exhausted(headers) {
             self.exhausted.set(true);
         }
@@ -198,11 +198,22 @@ impl Http {
             .header("Authorization", credential.0.clone())
             .send(body.as_slice())
             .map_err(|_| ReadIssue::TransportFailure)?;
-        self.note_quota(response.status(), response.headers());
+        let body = read_body(&mut response, MAX_JSON);
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let secondary = false;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let secondary = self.monitor.active
+            && response.status() == StatusCode::FORBIDDEN
+            && body.as_ref().is_ok_and(|bytes| secondary_limit(bytes));
+        self.note_quota(response.status(), response.headers(), secondary);
         Ok(super::PostResponse {
-            issue: check_status(response.status(), response.headers()).err(),
+            issue: if secondary {
+                Some(ReadIssue::RateLimited)
+            } else {
+                check_status(response.status(), response.headers()).err()
+            },
             status: response.status().as_u16(),
-            body: read_body(&mut response, MAX_JSON)?,
+            body: body?,
         })
     }
 
@@ -271,7 +282,18 @@ impl Http {
                 .build();
         }
         let response = request.call().map_err(|_| ReadIssue::TransportFailure)?;
-        self.note_quota(response.status(), response.headers());
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let mut response = response;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if self.monitor.active
+            && response.status() == StatusCode::FORBIDDEN
+            && !backoff_requested(response.status(), response.headers())
+            && read_body(&mut response, 8192).is_ok_and(|body| secondary_limit(&body))
+        {
+            self.note_quota(response.status(), response.headers(), true);
+            return Err(ReadIssue::RateLimited);
+        }
+        self.note_quota(response.status(), response.headers(), false);
         Ok(response)
     }
 }
@@ -283,6 +305,20 @@ fn read_body(response: &mut Response<ureq::Body>, limit: usize) -> Result<Vec<u8
         .limit(limit as u64)
         .read_to_vec()
         .map_err(|_| ReadIssue::InvalidResponse)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn secondary_limit(bytes: &[u8]) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Message {
+        message: String,
+    }
+    bytes.len() <= 8192
+        && serde_json::from_slice::<Message>(bytes).is_ok_and(|m| {
+            m.message
+                .to_ascii_lowercase()
+                .starts_with("you have exceeded a secondary rate limit")
+        })
 }
 
 fn exhausted(headers: &HeaderMap) -> bool {

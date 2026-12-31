@@ -128,6 +128,11 @@ impl Monitor {
         else {
             return timing.pause();
         };
+        // GitHub may lag a signed event. Verify once more on a pending response,
+        // even at low quota. The regular cooldown check still precedes every read.
+        if self.follow_up.replace(false) {
+            return timing.pause_for(Duration::from_secs(10));
+        }
         let started = timing.remaining()?;
         loop {
             timing.pause_for(Duration::from_secs(5))?;
@@ -144,6 +149,7 @@ impl Monitor {
             {
                 // A stale event must not keep waking this job if GitHub still reports pending.
                 self.last_hint.set(hint.id.get());
+                self.follow_up.set(true);
                 return Ok(());
             }
             let fallback = if cache.is_ok_and(|c| !c.unavailable) {

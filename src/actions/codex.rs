@@ -148,14 +148,18 @@ fn prepare(
             .map(|s| Timing::new(s, Duration::from_secs(300)));
         loop {
             let checked = http.monitor.check(true).and_then(|_| {
-                Client::read_with(http, |mut client| {
-                    let project = client.project(&request.repo)?;
-                    if project.metadata.visibility != Visibility::Public {
-                        return Err(ReadIssue::AgentTargetNotPublic);
-                    }
-                    client.verify_codex_workflow(&project, request.fast)?;
-                    Ok(project.metadata)
-                })
+                Client::read_with_budget(
+                    http,
+                    || timing.as_ref().map(Timing::remaining).transpose(),
+                    |mut client| {
+                        let project = client.project(&request.repo)?;
+                        if project.metadata.visibility != Visibility::Public {
+                            return Err(ReadIssue::AgentTargetNotPublic);
+                        }
+                        client.verify_codex_workflow(&project, request.fast)?;
+                        Ok(project.metadata)
+                    },
+                )
             });
             if let Some(timing) = &timing {
                 timing.remaining().map_err(preflight)?;

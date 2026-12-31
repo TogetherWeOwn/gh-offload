@@ -19,8 +19,10 @@ pub(crate) use quota::Quota;
 
 #[derive(Default)]
 pub(crate) struct Monitor {
-    active: bool,
+    pub(super) active: bool,
     last_hint: Cell<u64>,
+    follow_up: Cell<bool>,
+    secondary_limits: Cell<u8>,
     shared: Option<Shared>,
     quota: Cell<Option<Quota>>,
 }
@@ -91,11 +93,28 @@ impl Monitor {
         }
     }
 
-    pub(crate) fn observe(&self, status: StatusCode, headers: &HeaderMap) {
-        if self.active
-            && let Some(sample) = Quota::sample(status, headers, now())
+    pub(super) fn observe(&self, status: StatusCode, headers: &HeaderMap, secondary: bool) {
+        if !self.active {
+            return;
+        }
+        let time = now();
+        let mut sample = Quota::sample(status, headers, time);
+        if secondary
+            || (matches!(status.as_u16(), 403 | 429)
+                && super::backoff_requested(status, headers)
+                && !super::exhausted(headers))
         {
-            self.quota.set(Some(sample.merge(self.quota.get(), now())));
+            let count = self.secondary_limits.get().saturating_add(1);
+            self.secondary_limits.set(count);
+            let quota = sample.get_or_insert_with(Quota::default);
+            // Preserve a longer server delay. With no guidance, start at a minute.
+            if count > 1 || quota.retry_at.is_none() {
+                let seconds = 60_u64 << (count - 1).min(3);
+                quota.retry_at = quota.retry_at.max(Some(time + seconds + 1));
+            }
+        }
+        if let Some(sample) = sample {
+            self.quota.set(Some(sample.merge(self.quota.get(), time)));
             if let Some(shared) = &self.shared {
                 let _ = shared.record(sample);
             }
@@ -134,6 +153,9 @@ impl Monitor {
         timing: &Timing<'_, impl Clock>,
         dispatch: bool,
     ) -> Result<bool, ReadIssue> {
+        if self.secondary_limits.get() > 3 {
+            return Ok(false);
+        }
         let Some(seconds) = self.delay(dispatch) else {
             return Ok(false);
         };

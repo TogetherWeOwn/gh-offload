@@ -77,7 +77,10 @@ impl Quota {
 impl Shared {
     pub(super) fn record(&self, sample: Quota) -> std::io::Result<()> {
         let lock = self.lock("quota.lock")?;
-        lock.lock()?;
+        // This cache is advisory. A suspended writer must never block the caller.
+        if lock.try_lock().is_err() {
+            return Ok(());
+        }
         let merged = sample.merge(self.load("quota.json").unwrap_or_default(), now());
         self.save("quota.json", &merged)
     }
