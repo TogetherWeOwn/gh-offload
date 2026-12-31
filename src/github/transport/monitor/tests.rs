@@ -513,3 +513,50 @@ fn resetless_preflight_rechecks_after_a_secondary_cooldown() {
         assert_eq!(monitor.check(4), Ok(()));
     }
 }
+
+#[test]
+fn secondary_cooldown_does_not_discard_a_partial_primary_budget() {
+    for locked in [false, true] {
+        for left in [0, 2, 64, 65] {
+            let dir = tempfile::tempdir().unwrap();
+            let shared = fixture(dir.path());
+            let start = now();
+            let primary = Quota {
+                remaining: Some(100),
+                reset_at: Some(start + 600),
+                ..Default::default()
+            };
+            shared.record(primary).unwrap();
+            let lock = shared.lock("quota.lock").unwrap();
+            if locked {
+                lock.lock().unwrap();
+            }
+            let monitor = Monitor {
+                active: true,
+                shared: Some(shared),
+                ..Monitor::default()
+            };
+            let mut headers = HeaderMap::new();
+            headers.insert("retry-after", "1".parse().unwrap());
+            headers.insert("x-ratelimit-remaining", left.to_string().parse().unwrap());
+            monitor.observe(StatusCode::TOO_MANY_REQUESTS, &headers, false);
+            let local = monitor.quota().unwrap();
+            let after = local.retry_at.unwrap() + 1;
+            assert_eq!(local.delay(after, false), 0);
+            let published: Quota = monitor.shared.as_ref().unwrap().load("quota.json").unwrap();
+            assert_eq!(
+                published.remaining,
+                Some(if locked || left == 0 { 100 } else { left })
+            );
+            for sample in [
+                local.merge(Some(published), after),
+                published.merge(Some(local), after),
+            ] {
+                assert_eq!(sample.remaining, Some(if left == 0 { 100 } else { left }));
+                assert_eq!(sample.preserve_dispatches(after), left == 2 || left == 64);
+                assert_eq!(sample.delay(after, true) > 0, left == 2);
+                assert!(!sample.preserve_dispatches(start + 600));
+            }
+        }
+    }
+}

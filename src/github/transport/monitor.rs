@@ -115,6 +115,8 @@ impl Monitor {
             }
         }
         if let Some(sample) = sample {
+            // A sibling may have learned the reset while this read was in flight.
+            self.refresh_quota();
             self.quota.set(Some(sample.merge(self.quota.get(), time)));
             if let Some(shared) = &self.shared {
                 let _ = shared.record(sample);
@@ -126,13 +128,17 @@ impl Monitor {
         self.quota.get()
     }
 
-    pub(crate) fn check(&self, cost: u64) -> Result<(), ReadIssue> {
+    fn refresh_quota(&self) {
         if let Some(shared) = &self.shared {
             // The cache is advisory. Retain the process' own cooldown if it is unavailable.
             if let Ok(Some(recent)) = shared.load::<Option<Quota>>("quota.json") {
                 self.quota.set(Some(recent.merge(self.quota.get(), now())));
             }
         }
+    }
+
+    pub(crate) fn check(&self, cost: u64) -> Result<(), ReadIssue> {
+        self.refresh_quota();
         let time = now();
         if self.quota.get().is_some_and(|q| {
             q.delay(time, false) > 0

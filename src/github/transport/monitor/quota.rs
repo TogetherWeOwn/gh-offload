@@ -60,9 +60,10 @@ impl Quota {
                     (Some(a), Some(b)) if b < a => prior,
                     _ => self,
                 };
-                // A resetless throttle expires at its own retry time. Borrowing
-                // another sample's reset could extend a short delay by an hour.
-                if live.retry_at.is_none() {
+                // A resetless zero is exhausted only through the cooldown.
+                // A positive reading still counts in the active primary window,
+                // independently of a shorter secondary cooldown.
+                if live.remaining != Some(0) || live.retry_at.is_none() {
                     live.reset_at = live.reset_at.or(self.reset_at).or(prior.reset_at);
                 }
                 live.limit = live.limit.or(self.limit).or(prior.limit);
@@ -93,12 +94,9 @@ impl Quota {
 
 impl Shared {
     pub(super) fn record(&self, mut sample: Quota) -> std::io::Result<()> {
-        // A count without a reset time is useful in this preflight only. Never
-        // persist it as a permanent veto for future submissions.
-        if sample.reset_at.is_none() {
-            if sample.retry_at.is_none() {
-                return Ok(());
-            }
+        // Keep the existing primary window during a resetless exhaustion.
+        // The retry time alone enforces that temporary stop.
+        if sample.reset_at.is_none() && sample.remaining == Some(0) {
             sample.remaining = None;
         }
         let lock = self.lock("quota.lock")?;
@@ -106,7 +104,15 @@ impl Shared {
         if lock.try_lock().is_err() {
             return Ok(());
         }
-        let merged = sample.merge(self.load("quota.json").unwrap_or_default(), now());
+        let mut merged = sample.merge(self.load("quota.json").unwrap_or_default(), now());
+        // Only publish counts for a known window. Otherwise a single
+        // incomplete response could permanently block future submissions.
+        if merged.reset_at.is_none() {
+            if merged.retry_at.is_none() {
+                return Ok(());
+            }
+            merged.remaining = None;
+        }
         self.save("quota.json", &merged)
     }
 }
