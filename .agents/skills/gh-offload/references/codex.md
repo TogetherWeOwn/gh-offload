@@ -25,7 +25,11 @@ set -eu
 head=FULL_HEAD_SHA
 other=FULL_COMPARISON_SHA
 fetch=no
-test "$(git rev-parse --verify HEAD)" = "$head"
+actual=$(git rev-parse --verify HEAD)
+if [ "$actual" != "$head" ]; then
+    printf 'Expected HEAD %s, found %s\n' "$head" "$actual" >&2
+    exit 1
+fi
 if [ "$fetch" = yes ]; then
     git fetch --depth=1 --no-tags --no-recurse-submodules origin "$other"
 fi
@@ -36,7 +40,9 @@ printf 'Compared %s to %s\n' "$other" "$head"
 
 Ask Codex to report both SHAs and the diff result for each pair. Mark any failed, skipped or unverified comparison **incomplete**, even with exit 0 and an empty patch.
 
-Check `reply.md` and `transcript.txt` for that evidence. The receipt's `base_sha` identifies the starting checkout, which here is the PR head. Recheck both PR tips before relying on the review.
+Verify the claims in `reply.md` against the command output. Check `stderr.txt` as well as `transcript.txt`. Codex can write the commands and results to stderr while stdout repeats the reply.
+
+The receipt's `base_sha` identifies the starting checkout, which here is the PR head. Recheck both PR tips before relying on the review.
 
 ## Start a job with the Rust CLI
 
