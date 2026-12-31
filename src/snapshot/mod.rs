@@ -52,7 +52,7 @@ impl Error {
             }
             #[cfg(unix)]
             Self::UnsupportedLiveSnapshot => {
-                "Public runs require a native linux/amd64 snapshot without images, services or agents."
+                "Public runs require a linux/amd64 snapshot without services or agents. Use native setup or a digest-pinned container with python3."
             }
             Self::SnapshotNotFound => {
                 "No snapshot matches that name or revision in the local store."

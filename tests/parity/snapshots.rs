@@ -279,3 +279,43 @@ argv = ["sh","-c","(sleep 0.4 && echo late > late-marker) & touch ready; wait; e
         assert!(!root.join("late-marker").exists());
     }
 }
+
+#[test]
+fn container_runner_with_fake_docker() {
+    let dir = checkout();
+    let path = dir.path().join("recipe.toml");
+    fs::write(
+        &path,
+        format!(
+            "version=1\nruntime='container'\nplatform='linux/amd64'\nimage='example/tool@sha256:{}'",
+            "1".repeat(64)
+        ),
+    )
+    .unwrap();
+    let recipe = recipe::resolve(&path).unwrap();
+    let bytes = serde_json::to_vec(&recipe).unwrap();
+    let argv = bootstrap(&recipe, &Digest::of(&bytes)).unwrap();
+    assert_eq!(&argv[..3], ["python3", "-I", "-c"]);
+    let result = Command::new("python3")
+        .args(["-I", "tests/parity/test_container.py", "--bootstrap"])
+        .args(&argv[3..])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+
+    // Bypass TOML resolution to exercise revalidation of a stored revision.
+    let mut stored: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    for image in [
+        "example/tool:latest",
+        "--privileged",
+        "example/tool@sha256:abc",
+    ] {
+        stored["image"] = image.into();
+        let invalid: Resolved = serde_json::from_value(stored.clone()).unwrap();
+        let digest = Digest::of(&serde_json::to_vec(&invalid).unwrap());
+        assert!(matches!(
+            bootstrap(&invalid, &digest),
+            Err(Error::InvalidRecipePin)
+        ));
+    }
+}

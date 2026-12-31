@@ -40,7 +40,7 @@ struct Component {
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Runtime {
+pub(super) enum Runtime {
     Native,
     Container,
 }
@@ -173,17 +173,20 @@ pub(crate) struct Resolved {
 
 impl Resolved {
     #[cfg(unix)]
-    pub(super) fn validate_live(&self) -> Result<(), Error> {
+    pub(super) fn validate_live(&self) -> Result<Runtime, Error> {
         if self.version != 1
-            || self.runtime != Runtime::Native
             || self.platform != Platform::LinuxAmd64
-            || self.image.is_some()
             || self.agent.is_some()
             || !self.services.is_empty()
         {
             return Err(Error::UnsupportedLiveSnapshot);
         }
         // Deserializing a saved revision does not run the TOML validators.
+        match (self.runtime, self.image.as_deref()) {
+            (Runtime::Native, None) => {}
+            (Runtime::Container, Some(image)) => validate_image(image)?,
+            _ => return Err(Error::UnsupportedLiveSnapshot),
+        }
         for tool in &self.tools {
             if !slug(&tool.name) || !exact_version(&tool.version) {
                 return Err(Error::InvalidRecipePin);
@@ -201,7 +204,7 @@ impl Resolved {
                 return Err(Error::SnapshotStoreCorrupt);
             }
         }
-        Ok(())
+        Ok(self.runtime)
     }
 
     pub(super) fn terminal(&self, out: &mut impl Write) -> io::Result<()> {

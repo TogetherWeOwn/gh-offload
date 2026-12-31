@@ -24,7 +24,7 @@ Omit `--repo` on `snapshot create` to share an alias across repositories. Save t
 
 ## Run a reviewed setup
 
-Use the [public checks guide](checks.md) first. Live snapshots require native Linux x64, with no services or agent. Inspect the resolved recipe and every setup command, tool and check. Confirm the whole recipe and command can be public and that the exact digest is approved. A changed alias requires fresh review. Never copy a digest directly from a changed recipe into an approved command.
+Use the [public checks guide](checks.md) first. Live snapshots require Linux x64 with no services or agent. For a container, read the [container guide](https://github.com/TogetherWeOwn/gh-offload/blob/main/docs/container.md). Verify the image is publicly available, trusted, pinned by SHA-256 and includes Python 3 for the runner user. Inspect the resolved recipe and every setup command, tool and check. Confirm the whole recipe and command can be public and that the exact digest is approved. A changed alias requires fresh review. Never copy a digest directly from a changed recipe into an approved command.
 
 ```sh
 gh-offload run --public --disposable --detach --repo OWNER/NAME \

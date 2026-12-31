@@ -4,6 +4,14 @@ use super::*;
 
 const NATIVE: &str = "version = 1\nruntime = 'native'\nplatform = 'linux/amd64'\n";
 
+fn container() -> String {
+    format!(
+        "{}image = 'example/tool@sha256:{}'\n",
+        NATIVE.replace("native", "container"),
+        "1".repeat(64)
+    )
+}
+
 fn fixture(dir: &Path) -> Endpoint {
     Endpoint {
         address: "127.0.0.1:0".parse().unwrap(),
@@ -101,15 +109,24 @@ fn live_snapshots_require_exact_publication_approval_and_a_supported_recipe() {
         request("build", &format!("sha256:{}", "0".repeat(64))),
         "snapshot_approval_required",
     );
-    let image = format!("example/tool@sha256:{}", "1".repeat(64));
+    let container = container();
+    let pinned = save(&endpoint, &container);
+    let (_, offline) = run_cli(&endpoint, request("build", &pinned));
+    assert_eq!(offline["error"]["reason"], "offline");
+    assert_eq!(offline["snapshot_digest"], pinned);
+    refused(request("build", &digest), "snapshot_approval_required");
+    let service = format!(
+        "[[services]]\nname='db'\nimage='example/db@sha256:{}'\nreadiness={{argv=['true'],timeout_seconds=5}}",
+        "1".repeat(64)
+    );
     for recipe in [
         NATIVE.replace("linux/amd64", "linux/arm64"),
         NATIVE.replace("linux/amd64", "macos/amd64"),
         format!("{NATIVE}agent = 'codex'"),
-        format!("{}image = '{image}'", NATIVE.replace("native", "container")),
-        format!(
-            "{NATIVE}[[services]]\nname='db'\nimage='{image}'\nreadiness={{argv=['true'],timeout_seconds=5}}"
-        ),
+        format!("{NATIVE}{service}"),
+        container.replace("linux/amd64", "linux/arm64"),
+        format!("{container}agent = 'codex'"),
+        format!("{container}{service}"),
     ] {
         let revision = save(&endpoint, &recipe);
         refused(request("build", &revision), "unsupported_live_snapshot");
@@ -122,6 +139,9 @@ fn live_snapshots_require_exact_publication_approval_and_a_supported_recipe() {
         ),
     );
     refused(request("build", &huge), "invalid_public_command");
+    let mut oversized = request(&pinned, &pinned);
+    oversized.push("x".repeat(2048));
+    refused(oversized, "invalid_public_command");
     for extra in [
         vec!["x".repeat(4097)],
         vec!["x".repeat(3000); 2],
@@ -140,6 +160,11 @@ fn live_snapshots_require_exact_publication_approval_and_a_supported_recipe() {
 
 #[test]
 fn snapshot_wire_and_saved_claim_bind_only_the_approved_revision() {
+    check_snapshot_wire(NATIVE, 4);
+    check_snapshot_wire(&container(), 5);
+}
+
+fn check_snapshot_wire(header: &str, digest_index: usize) {
     let tmp = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir()
@@ -149,7 +174,7 @@ fn snapshot_wire_and_saved_claim_bind_only_the_approved_revision() {
     let digest = save(
         &endpoint,
         &format!(
-            "{NATIVE}files=['input.txt']\n[[setup]]\nargv=['echo','setup marker']\ntimeout_seconds=2"
+            "{header}files=['input.txt']\n[[setup]]\nargv=['echo','setup marker']\ntimeout_seconds=2"
         ),
     );
     let mut command = Command::new(
@@ -200,10 +225,14 @@ fn snapshot_wire_and_saved_claim_bind_only_the_approved_revision() {
     let body: Value = serde_json::from_str(&wire.inputs.request).unwrap();
     let argv: Vec<String> = serde_json::from_value(body["argv"].clone()).unwrap();
     assert_eq!(&argv[..3], ["python3", "-I", "-c"]);
-    assert!(!argv[3].contains("setup marker"));
-    assert_eq!(argv[4], digest);
-    assert!(argv[5].contains("setup marker"));
-    assert_eq!(&argv[6..], [COMMAND, ARGUMENT, ""]);
+    assert!(
+        argv[3..digest_index]
+            .iter()
+            .all(|arg| !arg.contains("setup marker"))
+    );
+    assert_eq!(argv[digest_index], digest);
+    assert!(argv[digest_index + 1].contains("setup marker"));
+    assert_eq!(&argv[digest_index + 2..], [COMMAND, ARGUMENT, ""]);
     assert_eq!(body["public_outputs"], json!(["report.txt"]));
     let journal = open_journal(&endpoint.journal).unwrap();
     assert!(claim.claim(&journal, id).unwrap().is_none());
