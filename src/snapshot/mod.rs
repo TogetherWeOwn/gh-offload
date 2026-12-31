@@ -1,4 +1,6 @@
 mod recipe;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) use recipe::{read as read_input, validate_path};
 mod store;
 
 use std::fmt::{self, Write};

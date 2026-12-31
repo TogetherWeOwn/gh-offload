@@ -30,6 +30,10 @@ fn run_with_progress(
 ) -> io::Result<u8> {
     let (format, invocation) = cli::parse(args.into_iter().collect());
     let record = match invocation {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Ok(cli::Invocation::Protected(command)) => {
+            return actions::protected::run(command, io::stdin().lock(), stdout, _progress, format);
+        }
         Ok(cli::Invocation::Inspect(request)) => match policy::prepare(request) {
             Ok(prepared) => output::Record::prepared(prepared),
             Err(error) => output::Record::error(error),

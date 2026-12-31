@@ -9,6 +9,7 @@ description: Use when a task calls for offloading work to GitHub machines or run
 
 Read only the guides needed for the request. For an existing job, follow the guide for the client that submitted it.
 
+- **Test a private command** only in an explicitly authorized synthetic fixture. Read [Private trials](references/private.md). Never route private tasks through public dispatch.
 - **Run a command** such as a build, lint, or test suite. Read [Public checks](references/checks.md) for workflow setup, preview, dispatch, status, logs, cancellation, and selected files.
 - **Save or reuse a local setup.** Read [Snapshots](references/snapshots.md) to create, inspect, or preview a recipe. Live dispatch cannot use snapshots yet.
 - **Have Codex work on a GitHub runner** or retrieve its reply and patch. Read [Codex](references/codex.md) for prompts, model and effort, and the `gh-offload-codex` helper.
@@ -21,7 +22,7 @@ Use `gh-offload doctor --offline` to check the local CLI without contacting GitH
 
 Confirm authorization for the public run and any cost. Check the target repository, revision, and workflow. The runner starts from a clean GitHub checkout. Local changes stay local.
 
-Live jobs require a public repository. Treat commands, prompts, logs, and returned files as public. Stop before dispatch if the task needs secrets, private code, or confidential results. A preview never authorizes a submission.
+Standard checks and Codex jobs require a public repository. Treat commands, prompts, logs, and returned files as public. Stop before dispatch if the task needs secrets, private code, or confidential results. A preview never authorizes a submission.
 
 ## Reconnect without duplicating work
 

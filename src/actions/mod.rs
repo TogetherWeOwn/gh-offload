@@ -15,6 +15,8 @@ pub(crate) mod init;
 pub(crate) mod logs;
 #[cfg(unix)]
 pub(crate) mod observe;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod protected;
 mod public_outputs;
 #[cfg(unix)]
 pub(crate) mod public_run;

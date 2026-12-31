@@ -1,0 +1,425 @@
+"""Run one owner-bound, trusted task on a GitHub-hosted Linux runner."""
+
+import base64
+import codecs
+import hashlib
+import http.client
+import json
+import os
+import re
+import selectors
+import signal
+import stat
+import subprocess
+import tempfile
+import time
+from contextlib import ExitStack, closing, contextmanager, suppress
+from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlsplit
+
+MAX_RECOVERY = 64 * 1024 * 1024
+MAX_RESPONSE = 1024 * 1024 + 1024  # Worker input plus the claim envelope
+DIRECTORY = os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def require(condition):
+    if not condition:
+        raise ValueError()
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def request(url, token, method, body=None):
+    target = urlsplit(url)
+    require(
+        target.scheme == "https"
+        and target.hostname
+        and target.username is None
+        and not target.fragment
+        and token
+        and not re.search(r"\s", token)
+    )
+    path = target.path + ("?" + target.query if target.query else "")
+    headers = {"Authorization": "Bearer " + token}
+    if isinstance(body, dict):
+        headers["Content-Type"] = "application/json"
+        body = encode(body)
+    elif body is not None:
+        headers["Content-Type"] = "application/octet-stream"
+    # Direct HTTPS only. Never follow a redirect with credentials or a private body.
+    with closing(http.client.HTTPSConnection(target.hostname, target.port, timeout=15)) as conn:
+        conn.request(method, path, body=body, headers=headers)
+        response = conn.getresponse()
+        data = response.read(MAX_RESPONSE + 1)
+        require(len(data) <= MAX_RESPONSE)
+        return response.status, json.loads(data.decode())
+
+
+class Job:
+    def __init__(self, request_id):
+        origin = urlsplit(os.environ["GH_OFFLOAD_STORAGE_URL"])
+        require(
+            origin.scheme == "https"
+            and origin.hostname
+            and origin.username is None
+            and origin.path in ("", "/")
+            and not origin.query
+            and not origin.fragment
+        )
+        self.request_id = request_id
+        self.url = f"https://{origin.netloc}/v1/jobs/{request_id}/"
+        self.refresh_at = 0
+
+    def send(self, method, path, body=None):
+        if time.monotonic() >= self.refresh_at:
+            oidc = urlsplit(os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"])
+            query = dict(parse_qsl(oidc.query))
+            query["audience"] = "gh-offload-storage"
+            status, result = request(
+                oidc._replace(query=urlencode(query)).geturl(),
+                os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"],
+                "GET",
+            )
+            require(status == 200 and isinstance(result["value"], str))
+            self.token = result["value"]
+            self.refresh_at = time.monotonic() + 120
+        return request(self.url + path, self.token, method, body)
+
+    def claim(self):
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            status, result = self.send("POST", "claim")
+            if status == 200:
+                return result["input"]
+            require(status == 409 and result == {"error": "binding_conflict"})
+            time.sleep(max(0, min(2, deadline - time.monotonic())))
+        raise TimeoutError()
+
+    def put(self, path, body):
+        status, result = self.send("PUT", path, body)
+        require(status == 200 and result.get("stored") is True)
+
+    def complete(self, code):
+        state = "failed" if code else "succeeded"
+        status, result = self.send("POST", "complete", {"state": state, "exit_code": code})
+        require(status == 200 and result == {"state": state})
+
+
+def validate_context():
+    env = os.environ
+    expected = (
+        f"{env['GITHUB_REPOSITORY']}/.github/workflows/gh-offload-private.yml@{env['GITHUB_REF']}"
+    )
+    require(
+        env["GITHUB_SERVER_URL"] == "https://github.com"
+        and env["RUNNER_ENVIRONMENT"] == "github-hosted"
+        and env["RUNNER_OS"] == "Linux"
+        and env["GITHUB_EVENT_NAME"] == "workflow_dispatch"
+        and env["GITHUB_RUN_ATTEMPT"] == "1"
+        and env["GITHUB_REF"].startswith("refs/heads/")
+        and env["GITHUB_WORKFLOW_REF"] == expected
+        and env["GITHUB_WORKFLOW_SHA"] == env["GITHUB_SHA"]
+        and re.fullmatch("[0-9a-f]{40}", env["GITHUB_SHA"])
+    )
+    require(
+        all(
+            env.get(name, "").lower() in ("", "0", "false")
+            for name in ("RUNNER_DEBUG", "ACTIONS_STEP_DEBUG", "ACTIONS_RUNNER_DEBUG")
+        )
+    )
+    request_id = env["GH_OFFLOAD_REQUEST_ID"]
+    require(re.fullmatch("[0-9a-f]{32}", request_id))
+    return request_id
+
+
+def validate_path(path, existing):
+    require(isinstance(path, str) and path.isascii() and 1 <= len(path) <= 240)
+    path = path.lower()
+    parts = path.split("/")
+    require(parts[0] not in ("receipt.json", "changes.patch"))
+    for part in parts:
+        require(re.fullmatch("[a-z0-9_-][a-z0-9_.-]*", part) and not part.endswith("."))
+        require(not re.fullmatch(r"con|prn|aux|nul|com[0-9]|lpt[0-9]", part.split(".")[0]))
+        require(
+            part
+            not in (
+                "credentials",
+                "credentials.json",
+                "credentials.toml",
+                "secrets",
+                "secrets.toml",
+            )
+        )
+    for name in existing:
+        name = name.lower()
+        require(
+            path != name and not path.startswith(name + "/") and not name.startswith(path + "/")
+        )
+
+
+def validate_task(task, sha):
+    require(
+        isinstance(task, dict)
+        and task.keys() == {"version", "repo", "sha", "argv", "files", "outputs", "timeout_seconds"}
+        and type(task["version"]) is int
+        and task["version"] == 1
+        and task["repo"] == os.environ["GITHUB_REPOSITORY"]
+        and task["sha"] == sha
+        and type(task["timeout_seconds"]) is int
+        and 1 <= task["timeout_seconds"] <= 900
+    )
+    argv = task["argv"]
+    require(
+        isinstance(argv, list)
+        and argv
+        and argv[0]
+        and all(
+            isinstance(arg, str) and "\0" not in arg and len(arg.encode()) <= 131071 for arg in argv
+        )
+    )
+    require(
+        isinstance(task["files"], list)
+        and len(task["files"]) <= 8
+        and isinstance(task["outputs"], list)
+        and len(task["outputs"]) <= 8
+    )
+    overlays = {}
+    for item in task["files"]:
+        require(isinstance(item, dict) and item.keys() == {"path", "data"})
+        path, data = item["path"], item["data"]
+        validate_path(path, overlays)
+        require(isinstance(data, str))
+        raw = base64.b64decode(data, validate=True)
+        require(base64.b64encode(raw).decode() == data)
+        overlays[path] = raw
+    for index, path in enumerate(task["outputs"]):
+        validate_path(path, task["outputs"][:index])
+    return overlays
+
+
+def mount(fd):
+    with open(f"/proc/self/fdinfo/{fd}", encoding="ascii") as info:
+        return next(line for line in info if line.startswith("mnt_id:"))
+
+
+@contextmanager
+def regular_file(root, path, *, create=False):
+    with ExitStack() as opened:
+        directory = root
+        *parents, leaf = path.split("/")
+        for part in parents:
+            if create:
+                with suppress(FileExistsError):
+                    os.mkdir(part, dir_fd=directory)
+            directory = os.open(part, DIRECTORY, dir_fd=directory)
+            opened.callback(os.close, directory)
+            require(mount(directory) == mount(root))
+        try:
+            fd = os.open(leaf, os.O_PATH | os.O_NOFOLLOW, dir_fd=directory)
+        except FileNotFoundError:
+            if not create:
+                raise
+            fd = os.open(
+                leaf,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                mode=0o600,
+                dir_fd=directory,
+            )
+        opened.callback(os.close, fd)
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and mount(fd) == mount(root))
+        # Reopen the checked inode, never a path that could have changed since validation.
+        with open(f"/proc/self/fd/{fd}", "wb" if create else "rb") as file:
+            yield file
+
+
+def checkout(work, env, sha):
+    source = os.environ["GITHUB_WORKSPACE"]
+    git = ["git", "-c", "core.hooksPath=/dev/null"]
+    options = {"env": env, "stdin": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "timeout": 90}
+    head = subprocess.check_output(git + ["rev-parse", "--verify", "HEAD"], cwd=source, **options)
+    require(head == sha.encode() + b"\n")
+    subprocess.check_call(
+        git + ["clone", "--no-checkout", "--no-hardlinks", "--", source, work],
+        stdout=subprocess.DEVNULL,
+        **options,
+    )
+    subprocess.check_call(
+        git + ["checkout", "--detach", sha], cwd=work, stdout=subprocess.DEVNULL, **options
+    )
+
+
+def run_task(job, task, work, env):
+    try:
+        child = subprocess.Popen(
+            task["argv"],
+            cwd=work,
+            env=env,
+            start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            bufsize=0,
+        )
+    except OSError:
+        return "start_failed", 127
+
+    interrupted = 0
+
+    def stop():
+        with suppress(ProcessLookupError):
+            os.killpg(child.pid, signal.SIGKILL)
+
+    def interrupt(number, frame):
+        nonlocal interrupted
+        interrupted = 124 if number == signal.SIGALRM else 128 + number
+        stop()
+
+    with child, selectors.DefaultSelector() as streams:
+        handlers = {
+            sig: signal.signal(sig, interrupt)
+            for sig in (signal.SIGALRM, signal.SIGINT, signal.SIGTERM)
+        }
+        try:
+            signal.alarm(task["timeout_seconds"])
+            seq = 0
+            for name in ("stdout", "stderr"):
+                decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+                streams.register(getattr(child, name), selectors.EVENT_READ, (name, decoder))
+            while streams.get_map() and not interrupted:
+                for key, _ in streams.select(timeout=0.5):
+                    name, decoder = key.data
+                    block = os.read(key.fd, 32 * 1024)
+                    text = decoder.decode(block, final=not block)
+                    if text:
+                        seq += 1
+                        job.put(f"events/{seq}", {"stream": name, "data": text})
+                    if not block:
+                        streams.unregister(key.fileobj)
+            code = child.wait()
+            if interrupted:
+                return ("timed_out" if interrupted == 124 else "interrupted"), interrupted
+            if code < 0:
+                return "signaled", 128 - code
+            return "exited", code
+        finally:
+            signal.alarm(0)
+            stop()
+            for sig, previous in handlers.items():
+                signal.signal(sig, previous)
+
+
+def changes(work, env, sha):
+    argv = ["git", "diff", "--binary", "--full-index", "--no-ext-diff", "--no-textconv", sha, "--"]
+    with subprocess.Popen(
+        argv,
+        cwd=work,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    ) as diff:
+        try:
+            data = diff.stdout.read(MAX_RECOVERY + 1)
+            require(len(data) <= MAX_RECOVERY and diff.wait() == 0)
+            return data
+        finally:
+            diff.kill()
+
+
+def collect(job, task, result, root, work, env):
+    kind, code = result
+    files = []
+
+    def upload(name, path, data):
+        job.put("outputs/" + name, data)
+        files.append(
+            {
+                "name": name,
+                "path": path,
+                "size": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+            }
+        )
+
+    try:
+        require(os.path.samestat(os.fstat(root), os.stat(work, follow_symlinks=False)))
+        patch = changes(work, env, task["sha"])
+    except (ValueError, OSError):
+        job.complete(code or 74)
+        return code or 74
+    remaining = MAX_RECOVERY - len(patch)
+    for index, path in enumerate(task["outputs"], 1):
+        try:
+            with regular_file(root, path) as file:
+                info = os.fstat(file.fileno())
+                require(info.st_size <= remaining)
+                data = file.read(info.st_size + 1)
+                require(
+                    len(data) == info.st_size
+                    and os.fstat(file.fileno()).st_ctime_ns == info.st_ctime_ns
+                )
+        except (ValueError, OSError):
+            code = code or 74
+            continue
+        upload(f"file-{index}", path, data)
+        remaining -= len(data)
+    upload("changes.patch", "changes.patch", patch)
+    receipt = {
+        "version": 1,
+        "request_id": job.request_id,
+        "sha": task["sha"],
+        "exit_code": code,
+        "process": {"kind": kind, "code": result[1]},
+        "files": files,
+    }
+    body = encode(receipt)
+    require(len(body) <= 16 * 1024)
+    job.put("outputs/receipt.json", body)
+    job.complete(code)
+    return code
+
+
+def main():
+    request_id = validate_context()
+    job = Job(request_id)
+    task = job.claim()
+    temp = Path(os.environ["RUNNER_TEMP"])
+    # The Worker allows the same run to reclaim after a lost response. Never run it twice here.
+    (temp / ("gh-offload-" + request_id)).touch(exist_ok=False)
+    with tempfile.TemporaryDirectory(dir=temp) as home, ExitStack() as opened:
+        work = Path(home) / "work"
+        env = {
+            "PATH": os.environ["PATH"],
+            "HOME": home,
+            "LANG": "C.UTF-8",
+            "CI": "true",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_TERMINAL_PROMPT": "0",
+        }
+        try:
+            sha = os.environ["GITHUB_SHA"]
+            overlays = validate_task(task, sha)
+            checkout(work, env, sha)
+            root = os.open(work, DIRECTORY)
+            opened.callback(os.close, root)
+            for path, data in overlays.items():
+                with regular_file(root, path, create=True) as file:
+                    file.write(data)
+        except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError):
+            job.complete(78)
+            return 78
+        result = run_task(job, task, work, env)
+        return collect(job, task, result, root, work, env)
+
+
+if __name__ == "__main__":
+    try:
+        result = main()
+    except Exception:  # noqa: BLE001
+        # Keep transport errors, paths, command arguments and tracebacks off the public runner.
+        result = 1
+    raise SystemExit(1 if result else 0)

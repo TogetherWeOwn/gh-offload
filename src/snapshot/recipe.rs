@@ -416,7 +416,7 @@ fn literal(text: &str) -> bool {
             })
 }
 
-fn validate_path(path: &str) -> Result<(), Error> {
+pub(crate) fn validate_path(path: &str) -> Result<(), Error> {
     let valid = !path.is_empty()
         && path.len() <= 240
         && path.split('/').all(|part| {
@@ -544,7 +544,7 @@ fn match_pin(pin: Option<&Digest>, actual: &Digest) -> Result<(), Error> {
     }
 }
 
-fn read(root: &Dir, path: &str, remaining: &mut usize) -> Result<Vec<u8>, Error> {
+pub(crate) fn read(root: &Dir, path: &str, remaining: &mut usize) -> Result<Vec<u8>, Error> {
     validate_path(path)?;
     let mut dir = root.try_clone().map_err(|_| Error::RecipeInputUnreadable)?;
     let mut parts = path.split('/').peekable();

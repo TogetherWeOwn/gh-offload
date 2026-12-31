@@ -9,6 +9,7 @@ gh-offload run --dry-run --offline --jsonl --repo TogetherWeOwn/gh-offload \
   --sha a400234dcb6b577818ac2bb612d376fb6b25a0b5 -- cargo test --locked
 ```
 
+- [`private`](protected.md) previews, submits, and recovers a synthetic private command on Linux and macOS. This path requires separate storage setup and has no public fallback.
 - `doctor` can check the metadata credential alone. Add `--repo OWNER/PROJECT` to check a repository and its expected workflow. Add `--sha FULL_COMMIT` to check a specific commit.
 - `init --repo OWNER/PROJECT` checks the workflow setup for a public GitHub.com project. See [Preview repository setup](#preview-repository-setup).
 - `run --dry-run` requires one GitHub.com `OWNER/PROJECT`, a full 40-character commit SHA, and a nonempty executable after `--`. Quote arguments as needed for your shell. The CLI treats the resulting argument vector literally. It reports the argument count and redacts all elements, including the executable.
