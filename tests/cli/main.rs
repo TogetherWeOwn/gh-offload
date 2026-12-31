@@ -294,6 +294,7 @@ fn init_rejects_an_ambiguous_request_before_reading_credentials() {
         vec!["--open-pr", "--setup-status"],
         vec!["--approve", "v1-ignored-without-open-pr"],
         vec!["--sha", SHA],
+        vec!["--snapshot", "build"],
         vec!["--public"],
         vec!["--", "program"],
     ] {
@@ -330,8 +331,87 @@ fn status_rejects_invalid_ids_and_repository_overrides() {
     }
 
     let id = "0123456789abcdef0123456789abcdef";
-    let value = record(&invoke(&["status", id, "--repo", REPO, "--json"]), 2);
-    assert_eq!(value["error"]["code"], "invalid_option");
+    for (flag, value) in [("--repo", REPO), ("--snapshot", "build")] {
+        let value = record(&invoke(&["status", id, flag, value, "--json"]), 2);
+        assert_eq!(value["error"]["code"], "invalid_option");
+    }
+}
+
+#[test]
+fn saved_snapshot_previews_can_coexist_with_setup_and_status() {
+    let user = tempfile::tempdir().unwrap();
+    let cwd = user.path().join("empty");
+    let data = user.path().join("data");
+    let recipe = user.path().join("recipe.toml");
+    std::fs::create_dir(&cwd).unwrap();
+    std::fs::write(
+        &recipe,
+        "version = 1\nruntime = 'native'\nplatform = 'windows/arm64'\n",
+    )
+    .unwrap();
+    let run = |args: &[&str], code| {
+        let output = Command::new(env!("CARGO_BIN_EXE_gh-offload"))
+            .env_clear()
+            .env("GH_OFFLOAD_DATA_DIR", &data)
+            .current_dir(&cwd)
+            .stdin(Stdio::null())
+            .arg("--json")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.stderr.is_empty());
+        record(&output, code)
+    };
+
+    let saved = run(
+        &[
+            "snapshot",
+            "create",
+            "build",
+            "--from",
+            recipe.to_str().unwrap(),
+            "--repo",
+            REPO,
+        ],
+        0,
+    );
+    let setup = run(&["init", "--repo", REPO, "--offline"], 0);
+    assert_eq!(setup["setup"]["state"]["reason"], "offline");
+    assert!(setup.get("snapshot").is_none());
+    assert!(setup["snapshot_digest"].is_null());
+
+    let preview = run(
+        &[
+            "run",
+            "--dry-run",
+            "--snapshot",
+            "build",
+            "--repo",
+            REPO,
+            "--sha",
+            SHA,
+            "--",
+            "fixture-command",
+        ],
+        0,
+    );
+    assert_eq!(preview["snapshot_digest"], saved["snapshot_digest"]);
+    assert_eq!(preview["snapshot"]["platform"], "windows/arm64");
+    assert_eq!(preview["plan"]["mode"], "offline");
+    assert!(preview["plan"]["runner"].is_null());
+    assert!(preview.get("setup").is_none());
+
+    let id = preview["request_id"].as_str().unwrap();
+    let (exit, reason) = if cfg!(unix) {
+        (3, "submission_missing")
+    } else {
+        (2, "journal_unsupported")
+    };
+    let status = run(&["status", id, "--offline"], exit);
+    assert_eq!(status["error"]["code"], reason);
+    assert!(status["snapshot_digest"].is_null());
+    assert!(!data.join("journal-v1").exists());
+    assert!(cwd.read_dir().unwrap().next().is_none());
 }
 
 #[cfg(not(unix))]

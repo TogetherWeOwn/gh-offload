@@ -1,4 +1,4 @@
-# Standalone preview and submission status
+# Standalone CLI preview
 
 Install with `cargo install --locked --path .` from the source directory. Use the resulting `gh-offload` binary from any directory.
 
@@ -14,7 +14,7 @@ gh-offload agent --provider codex --offline --repo TogetherWeOwn/gh-offload
 - `init --repo OWNER/PROJECT` checks the workflow setup for a public GitHub.com project. See [Preview repository setup](#preview-repository-setup).
 - `run --dry-run` requires one GitHub.com `OWNER/PROJECT`, a full 40-character commit SHA, and a nonempty executable after `--`. Quote arguments as needed for your shell. The CLI treats the resulting argument vector literally. It reports the argument count and redacts all elements, including the executable.
 - `--offline` skips network and credential reads. The result marks GitHub metadata unknown. A syntactically valid offline preview can still return exit 0.
-- `run --dry-run --snapshot NAME` adds a saved setup revision and uses offline mode. [Read the snapshot commands and recipe reference](snapshots.md).
+- `snapshot create|list|show|remove` manages local snapshots on Linux, macOS, and Windows. Select a saved alias or exact digest with `run --dry-run --snapshot NAME|sha256:DIGEST` to preview it offline. [Read the snapshot commands and recipe reference](snapshots.md).
 - `--public` records a publication acknowledgement for the proposed request. Public Actions metadata can be seen by anyone. The acknowledgement grants no authority to publish task data.
 - `agent --provider codex|claude-code|antigravity` uses known visibility to explain the applicable refusal. The optional `--prompt-stdin` flag is recognized so callers can inspect the refusal without the CLI consuming their input.
 - `--help` and `--version` describe the local binary. Job operations such as `wait` and `cancel` return a refusal.
@@ -27,22 +27,18 @@ gh-offload agent --provider codex --offline --repo TogetherWeOwn/gh-offload
 
 Private, internal, archived, and fork repositories are outside the setup policy. GitHub may require repository Administration read access to report Actions settings. An active workflow with matching bytes can report ready while the repository-wide setting is unknown. Dispatch remains disabled.
 
-### Request a draft pull request
+### Inspect the setup request path
 
-The request path is available for preview. GitHub writes are disconnected in this build. If the preview shows an approval value, copy it after reviewing the file and base commit.
+`--open-pr` checks for an existing setup pull request or shows the approval required for a proposed change. GitHub writes are disabled in this preview, including with a valid approval.
 
 ```sh
 gh-offload init --repo OWNER/PROJECT --open-pr --approve APPROVAL
 gh-offload init --repo OWNER/PROJECT --setup-status
 ```
 
-The approval covers the repository name and ID, actor ID, default branch, base SHA, file path, and exact file bytes. A setup branch and draft PR create public metadata and may trigger ordinary repository CI. A maintainer can review the draft in GitHub.
+The approval covers the repository name and ID, actor ID, default branch, base SHA, file path, and exact file bytes. A future setup branch and draft PR would create public metadata and could trigger ordinary repository CI. The planned write path requires verified push access and enabled Actions. Repository rules and token permissions can still refuse a write.
 
-The submission protocol creates one commit on the reviewed base, then creates the setup ref. The preflight requires verified push access and enabled Actions. A push role alone cannot establish token access. Fine-grained credentials may need Contents and Workflows write access for the ref and Pull requests write access for the PR. Rulesets and organization policy can still refuse the operation. [Git refs](https://docs.github.com/en/rest/git/refs?apiVersion=2026-03-10#create-a-reference), [pull requests](https://docs.github.com/en/rest/pulls/pulls?apiVersion=2026-03-10#create-a-pull-request).
-
-Before any write, the protocol records one attempt per repository in a private local directory on Unix. The record contains identifiers and a digest of the proposed file. `--setup-status` reads the record and checks GitHub, and a repeat of the same approval uses that lookup too. An empty lookup after an interruption leaves the result unknown. Keep the record for reconciliation.
-
-GitHub creates PRs using branch names. Either branch can move between checks. If the refs, repository identity, or PR diff fail verification, a PR may already exist and the result is unresolved. Local records coordinate callers who share the same state directory. GitHub's create-only branch operation protects the fixed branch from overwrite across devices.
+On Unix, `--setup-status` reads an existing attempt from the private `~/.gh-offload-setup-v1` directory and checks GitHub. This is separate from the task submission journal. A repeat of the same approval uses that lookup too. If the refs, repository identity, or PR diff cannot be verified after an interruption, the result stays unresolved. Keep the record for reconciliation. `--setup-status` requires online mode.
 
 In `--json` or `--jsonl`, read the file and approval from `setup.state.preview.contents` and `setup.state.preview.approval`. An explicit request or status check can return `setup.attempt` with a reason or a verified review URL.
 
@@ -54,7 +50,7 @@ Online mode reads only `GH_OFFLOAD_GITHUB_TOKEN` for authentication. Set it in t
 
 The preview suggests a standard Linux runner for `linux/amd64` snapshots and requests without a snapshot. For other snapshot platforms, `plan.runner` is null. Runner availability, payer, workflow approval, permissions, private delivery, timeout, and retention can remain unknown.
 
-The CLI does not start commands, run hooks, launch providers, send task data, or write a journal entry. The separate Unix journal primitive reserves a request ID for a caller-bound opaque intent before a future mutation. Existing claims require reconciliation. A local claim cannot coordinate submissions across devices.
+A dry run treats commands as data and leaves the submission journal untouched. The Unix journal supports reserving a request ID for a caller-bound intent before a future submission. A local claim coordinates callers who share the journal.
 
 ## Find an interrupted submission
 
@@ -65,7 +61,7 @@ gh-offload status req_0123456789abcdef0123456789abcdef --offline
 
 Use the original 32-digit hexadecimal request ID. The `req_` prefix is optional. A preview never creates a submission claim. CLI dispatch is disabled.
 
-On Unix, status looks for `journal-v1` under the same per-user data directory used for local setup, or under the absolute directory set in `GH_OFFLOAD_DATA_DIR`. The usual base directory is `$XDG_DATA_HOME/gh-offload` or `~/.local/share/gh-offload` on Linux and `~/Library/Application Support/gh-offload` on macOS. Use a private, local journal owned by your user. Looking up an absent request creates no directory or record.
+On Unix, status looks for `journal-v1` under the same per-user data directory used for snapshots. Set `GH_OFFLOAD_DATA_DIR` to an absolute path to override it. The usual base directory is `$XDG_DATA_HOME/gh-offload` or `~/.local/share/gh-offload` on Linux and `~/Library/Application Support/gh-offload` on macOS. Use a private, local journal owned by your user. Looking up an absent request creates no directory or record. Windows returns `journal_unsupported`.
 
 Status uses the repository recorded in the claim. It returns a saved run and attempt without network access. Otherwise it searches the original submission window with bounded GitHub Actions HTTPS GET requests. It saves a binding only after checking the matching run and all pages. Public runs can be read anonymously. For private runs, provide an approved credential with Actions read access through `GH_OFFLOAD_GITHUB_TOKEN`. Offline status skips both network and credential reads. [List workflow runs for a workflow](https://docs.github.com/en/rest/actions/workflow-runs?apiVersion=2026-03-10#list-workflow-runs-for-a-workflow).
 

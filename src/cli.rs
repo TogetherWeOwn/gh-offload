@@ -43,7 +43,10 @@ All other operations require a future release.";
 pub(crate) enum Invocation {
     Inspect(Request),
     Init(init::Request),
-    Status { request_id: Id, mode: ReadMode },
+    Status {
+        request_id: Id,
+        mode: ReadMode,
+    },
     Snapshot {
         operation: snapshot::Operation,
         repo: Option<Repository>,
@@ -149,7 +152,8 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
             "doctor" | "init" | "run" | "agent" | "status" if command.is_none() => {
                 command = Some(arg);
             }
-            "snapshot" | "checkpoint" | "wait" | "logs" | "fetch" | "cancel" | "recover" | "batch"
+            "snapshot" | "checkpoint" | "wait" | "logs" | "fetch" | "cancel" | "recover"
+            | "batch"
                 if command.is_none() =>
             {
                 return Err(Error::Unavailable);
