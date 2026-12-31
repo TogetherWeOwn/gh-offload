@@ -511,6 +511,25 @@ fn creation_inspection_and_preview_do_not_execute_recipe_commands() {
 }
 
 #[test]
+fn open_snapshot_reader_keeps_the_old_revision_during_an_update() {
+    let user = User::new();
+    let initial = user.write("initial.toml", ROOT);
+    let updated = user.write("updated.toml", format!("{ROOT}{}", tool("1.92.0")));
+    let old = user.save("stable", &initial, None, 0)["snapshot_digest"].clone();
+    let alias = user.home.path().join("snapshots-v1/shared/alias-stable.ref");
+    let reader = fs::File::open(alias).unwrap();
+
+    let new = user.save("stable", &updated, None, 0)["snapshot_digest"].clone();
+    assert_ne!(old, new);
+    assert_eq!(std::io::read_to_string(reader).unwrap(), old);
+    assert_eq!(user.preview("stable", REPO_A, 0)["snapshot_digest"], new);
+    assert_eq!(
+        user.preview(old.as_str().unwrap(), REPO_A, 0)["snapshot_digest"],
+        old
+    );
+}
+
+#[test]
 fn simultaneous_alias_updates_publish_complete_revisions() {
     let user = User::new();
     let initial = user.write("initial.toml", ROOT);
