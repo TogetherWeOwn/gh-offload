@@ -143,10 +143,13 @@ exit "$STUB_EXIT"
             fs::create_dir(root.join(".switcher")).unwrap();
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let address = listener.local_addr().unwrap();
-            setup = step("Prepare Codex isolation").replace(
-                "server switcher 127.0.0.1:8787",
-                &format!("server switcher {address}"),
-            );
+            // Only the synthetic fixture can report the launcher's raw diagnostics.
+            setup = step("Prepare Codex isolation")
+                .replace(
+                    "server switcher 127.0.0.1:8787",
+                    &format!("server switcher {address}"),
+                )
+                .replace(r#"2>"$gate/launcher.err""#, "");
             assert!(setup.contains(&format!("server switcher {address}")));
             if code == 0 {
                 std::thread::spawn(move || {
