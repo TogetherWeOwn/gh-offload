@@ -57,7 +57,11 @@ permissions:
   contents: read
 
 env:
-  SWITCHER_HOST: 100.110.61.134
+  # Set as repository variables, so moving the NetBird
+  # server or the Switcher host needs no code change. The defaults are the
+  # NetBird cloud network.
+  NETBIRD_MANAGEMENT_URL: ${{ vars.NETBIRD_MANAGEMENT_URL || 'https://api.netbird.io:443' }}
+  SWITCHER_HOST: ${{ vars.SWITCHER_HOST || '100.110.61.134' }}
   NETBIRD_VERSION: 0.86.1
   NETBIRD_SHA256: c9a4aa27aaa67e0a01f0c2f09f9e6936256860a0c2d829c979424f5af7a36180
   SWITCHER_VERSION: 1.55.0
@@ -141,7 +145,8 @@ jobs:
           unset NETBIRD_SETUP_KEY
           sudo "$TOOLS/netbird" service install > /dev/null
           sudo "$TOOLS/netbird" service start > /dev/null
-          sudo "$TOOLS/netbird" up --setup-key-file "$key" --disable-dns \
+          sudo "$TOOLS/netbird" up --management-url "$NETBIRD_MANAGEMENT_URL" \
+            --setup-key-file "$key" --disable-dns \
             --hostname "gh-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" > /dev/null
           shred -u "$key"
           for _ in $(seq 1 90); do
@@ -163,7 +168,9 @@ jobs:
           [[ -n "${SWITCHER_CLIENT_JSON:-}" ]] || { echo "::error::SWITCHER_CLIENT_JSON is missing."; exit 1; }
           umask 077
           mkdir -p "$HOME/.switcher/remote"
-          printf '%s' "$SWITCHER_CLIENT_JSON" | base64 --decode > "$HOME/.switcher/remote/client.json"
+          # Reach the host at its current NetBird address.
+          printf '%s' "$SWITCHER_CLIENT_JSON" | base64 --decode |
+            jq --arg host "$SWITCHER_HOST" '.addresses = [$host]' > "$HOME/.switcher/remote/client.json"
           unset SWITCHER_CLIENT_JSON
           token=$(jq -r '.token // empty' "$HOME/.switcher/remote/client.json")
           [[ -n "$token" ]] || { echo "::error::SWITCHER_CLIENT_JSON has no pairing token."; exit 1; }
