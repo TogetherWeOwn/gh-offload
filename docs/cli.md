@@ -32,9 +32,7 @@ Both commands run offline. The dry run exits 2 with `claude_smoke_blocked`. The 
 
 The template targets a first-attempt manual run on the protected default branch of `TogetherWeOwn/gh-offload`. It selects the source from PR #30 by full commit SHA. On GitHub-hosted Linux, the pinned official Anthropic action would install and run Claude Code for a single task that reads the public README. The template accepts zero dispatch inputs. The project-owned reporting step discards the temporary prompt and execution files and emits only `succeeded` or `failed`. The template has no artifact or private result delivery step.
 
-The proposed setup requires a GitHub environment named `claude-smoke`, restricted to `main`, with required independent reviewers and bypass disabled. The OAuth token belongs only in that environment under `CLAUDE_CODE_OAUTH_TOKEN`. Reviewers must verify that the same name is absent from repository and organization secrets. The official action receives the token through its dedicated OAuth input. The workflow supplies the read-only GitHub token separately and configures no alternative model provider. [Anthropic's Pro and Max setup guide](https://github.com/anthropics/claude-code-action/blob/bbf0250c9672175517039bce8e01e0ec1dfc7b23/docs/setup.md) and [GitHub environment protection](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments).
-
-Keep the job disabled. Live environment gating, subscription billing and the action's GitHub-visible output need separate owner-approved validation. The action has its own logging, including in normal mode. The local status tests cover only the reporting step. Private prompts and results require the planned private delivery path before use.
+Keep the template disabled. Its OAuth input goes to the action and the action can log outside the project-owned reporting step. The local status tests cover only that reporting step. The separate [signed-out Claude Code experiment](evidence/claude-cli-signed-out.md) exercises the official CLI directly and through Harness Switch with a clean home and no network access.
 
 ## Preview repository setup
 
