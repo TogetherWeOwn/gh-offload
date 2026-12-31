@@ -267,13 +267,16 @@ def run_task(job, task, work, env):
         return "start_failed", 127
 
     interrupted = 0
+    drain_until = None
 
     def stop():
         with suppress(ProcessLookupError):
             os.killpg(child.pid, signal.SIGKILL)
 
     def interrupt(number, frame):
-        nonlocal interrupted
+        nonlocal interrupted, drain_until
+        if drain_until is None:
+            drain_until = time.monotonic() + 2
         # Delivery may still be in progress after the command has exited.
         if child.poll() is None and not interrupted:
             interrupted = 124 if number == signal.SIGALRM else 128 + number
@@ -290,13 +293,20 @@ def run_task(job, task, work, env):
             for name in ("stdout", "stderr"):
                 decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
                 streams.register(getattr(child, name), selectors.EVENT_READ, (name, decoder))
+            # A selector wait can end just as termination starts. Allow time for
+            # pipes to close and drain buffered bytes, even after a slow upload.
+            drained = 0
             while streams.get_map():
-                ready = streams.select(timeout=0.5)
-                if not ready and interrupted:
-                    raise TimeoutError("incomplete stream after termination")
+                expired = drain_until is not None and time.monotonic() >= drain_until
+                ready = streams.select(timeout=0 if expired else 0.5)
+                if expired and (not ready or drained >= 512 * 1024):
+                    job.put(f"events/{seq + 1}", {"stream": "system", "data": "output_incomplete"})
+                    break
                 for key, _ in ready:
                     name, decoder = key.data
                     block = os.read(key.fd, 32 * 1024)
+                    if expired:
+                        drained += len(block)
                     text = decoder.decode(block, final=not block)
                     if text:
                         seq += 1

@@ -53,7 +53,7 @@ gh-offload private recover REQUEST_ID --output saved-result
 ```
 
 - If GitHub acknowledged the run but binding failed, retry `gh-offload private bind REQUEST_ID` promptly. The runner waits up to two minutes for binding. A lost dispatch acknowledgement leaves the input sealed. Never pick a run by title or issue a new submission to retry an uncertain request.
-- Continue event pages with `page.next_after`. Report sequence gaps. An incomplete page can mean the task is still running.
+- Continue event pages with `page.next_after`. Report sequence gaps and any `system` event with `output_incomplete`. That event means a writer held the streams open past the shutdown window. An incomplete page can mean the task is still running.
 - Recover after completion. The client verifies the receipt against the saved request and output selection. It checks file sizes and hashes before publishing the directory. Repeating recovery verifies existing contents. It refuses to overwrite different files.
 - Inspect `receipt.json`, `changes.patch`, and the selected files. The patch contains tracked changes against the original commit. Select new, untracked files explicitly. Inspect the patch before applying it to a clean checkout.
 - For `command_exited`, the CLI returns the child's exit code. For a launch failure, timeout, signal, or missing output, check `process` and `outcome`. The CLI exits 3 for incomplete recovery or an unknown result. A workflow conclusion alone cannot prove success.

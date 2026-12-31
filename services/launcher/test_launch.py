@@ -308,6 +308,40 @@ raise SystemExit(9)
             [{"stream": "stdout", "data": "first"}, {"stream": "stderr", "data": "second"}],
         )
 
+    def test_timeout_keeps_checkpoint_while_large_child_closes_pipes(self):
+        for close in (False, True):
+            with self.subTest(close=close):
+                self.task.update(
+                    timeout_seconds=1,
+                    argv=["python3", "-c", f"""
+import os, pathlib, signal
+data = bytearray(128 * 1024 * 1024)
+pathlib.Path("tracked").write_text("before timeout")
+if {close}:
+    os.close(1)
+    os.close(2)
+signal.pause()
+"""],
+                )
+                self.launch()
+                receipt = json.loads(self.outputs["receipt.json"])
+                self.assertEqual(receipt["process"], {"kind": "timed_out", "code": 124})
+                self.assertIn(b"before timeout", self.outputs["changes.patch"])
+
+    def test_detached_writer_cannot_hold_an_exited_child_open(self):
+        self.task.update(
+            timeout_seconds=1,
+            argv=["python3", "-c", """
+import subprocess
+subprocess.Popen(["sleep", "5"], start_new_session=True)
+raise SystemExit(17)
+"""],
+        )
+        self.launch()
+        receipt = json.loads(self.outputs["receipt.json"])
+        self.assertEqual(receipt["process"], {"kind": "exited", "code": 17})
+        self.assertEqual(self.events, [{"stream": "system", "data": "output_incomplete"}])
+
     def test_handle_termination_and_timeout_before_checkpointing(self):
         for signal_number, code in ((15, 143), (2, 130), (0, 124)):
             with self.subTest(signal=signal_number):
