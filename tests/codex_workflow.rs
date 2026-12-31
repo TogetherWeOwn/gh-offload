@@ -91,7 +91,10 @@ if [[ $ISOLATE == true ]]; then
     [[ ! -e "$HOME/.switcher" && ! -v GITHUB_OUTPUT && ! -v RUNNER_TEMP && ! -v PROMPT ]]
     [[ ! -w .git && -w /tmp ]]
     grep -q '^NoNewPrivs:[[:space:]]*1$' /proc/self/status
-    grep -q '^CapEff:[[:space:]]*0*$' /proc/self/status
+    [[ $(id -G) == "$(id -g)" && $(id -g) != 0 ]]
+    for mask in CapInh CapPrm CapEff CapBnd CapAmb; do
+        grep -q "^$mask:[[:space:]]*0\+$" /proc/self/status
+    done
     [[ $(wc -l < /proc/net/route) == 1 ]]
     git status --short
     if [[ $STUB_EXIT == 0 ]]; then
