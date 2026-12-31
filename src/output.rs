@@ -1029,6 +1029,31 @@ impl Record {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn codex_fetch_error(self, terminal: Terminal, failure: FetchFailure) -> Self {
+        let mut record = self.fetch_error(Error::Fetch(failure), None, None);
+        if matches!(
+            failure,
+            FetchFailure::InvalidOutputArtifact | FetchFailure::OutputArtifactMissing
+        ) && let Some(error) = &mut record.error
+        {
+            error.message = match terminal {
+                Terminal::Cancelled => {
+                    "The GitHub Actions run was cancelled. No Codex result could be verified."
+                }
+                Terminal::TimedOut => {
+                    "The GitHub Actions run timed out. No Codex result could be verified."
+                }
+                Terminal::Completed => return record,
+            };
+            record.next_action = Some(
+                "Treat the task as incomplete. Check the original run before starting a new job."
+                    .into(),
+            );
+        }
+        record
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn codex_available(mut self) -> Self {
         self.outcome = Outcome::Finished;
         if let Some(id) = &self.request_id {

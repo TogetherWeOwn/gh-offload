@@ -193,7 +193,14 @@ fn one_post_after_durable_claim_then_only_reads_for_zero_one_or_two_matches() {
     }
 }
 
-fn archive(job: &str, escape: bool) -> Vec<u8> {
+#[derive(Clone, Copy, PartialEq)]
+enum Archive {
+    Valid,
+    EscapingPath,
+    Partial,
+}
+
+fn archive(job: &str, kind: Archive) -> Vec<u8> {
     let result =
         json!({"job_id":job, "repo":REPO, "run_id":"421", "base_sha":SOURCE_SHA, "codex_exit":17})
             .to_string();
@@ -205,20 +212,64 @@ fn archive(job: &str, escape: bool) -> Vec<u8> {
         ("changes.patch", "diff"),
         ("transcript.txt", "transcript"),
         (
-            if escape { "../escaped" } else { "stderr.txt" },
+            if kind == Archive::EscapingPath {
+                "../escaped"
+            } else {
+                "stderr.txt"
+            },
             "ERROR: rate limit exceeded: try again in 25s. synthetic-private-detail",
         ),
     ] {
+        if kind == Archive::Partial && matches!(name, "result.json" | "changes.patch") {
+            continue;
+        }
         writer.start_file(name, options).unwrap();
         writer.write_all(value.as_bytes()).unwrap();
     }
     writer.finish().unwrap().into_inner()
 }
 
+fn assert_unverified(result: &Value, conclusion: &str, code: &str) {
+    assert_eq!(result["error"]["code"], code);
+    assert_eq!(result["outcome"], "unknown");
+    assert_eq!(result["provider"]["conclusion"], conclusion);
+    assert!(result["exit_code"].is_null());
+    assert_eq!(result["outputs"], json!([]));
+    let message = result["error"]["message"].as_str().unwrap();
+    let expected = match conclusion {
+        "cancelled" => "cancelled",
+        "timed_out" => "timed out",
+        _ if code == "invalid_output_artifact" => "failed validation",
+        _ => "did not return",
+    };
+    assert!(message.contains(expected), "{message}");
+    if matches!(conclusion, "cancelled" | "timed_out") {
+        assert!(
+            result["next_action"]
+                .as_str()
+                .unwrap()
+                .contains("incomplete")
+        );
+    }
+}
+
 #[test]
 fn attached_and_detached_runs_verify_the_archive_before_returning_codex_exit() {
-    for (attached, escape) in [(true, false), (false, false), (false, true)] {
+    for (attached, kind, conclusion) in [
+        (true, Archive::Valid, "failure"),
+        (false, Archive::Valid, "failure"),
+        (false, Archive::EscapingPath, "failure"),
+        (false, Archive::Partial, "success"),
+        (false, Archive::Valid, "cancelled"),
+        (false, Archive::Partial, "cancelled"),
+        (true, Archive::Partial, "timed_out"),
+    ] {
         let job = Mutex::new(String::new());
+        let completed = || {
+            let mut run = workflow_run(&job.lock().unwrap(), 421, "completed");
+            run["conclusion"] = json!(conclusion);
+            run
+        };
         loopback_with_post(
             POST,
             || true,
@@ -236,11 +287,11 @@ fn attached_and_detached_runs_verify_the_archive_before_returning_codex_exit() {
                     *job.lock().unwrap() = id.to_owned();
                     ApiReply::Http(204, String::new(), vec![])
                 }
-                LIST => listing(vec![workflow_run(&job.lock().unwrap(), 421, "completed")]),
-                RUN_URL => ApiReply::json(workflow_run(&job.lock().unwrap(), 421, "completed")),
+                LIST => listing(vec![completed()]),
+                RUN_URL => ApiReply::json(completed()),
                 ARTIFACTS => {
                     let job = job.lock().unwrap();
-                    let zip = archive(&job, escape);
+                    let zip = archive(&job, kind);
                     ApiReply::json(json!({"total_count":1,"artifacts":[{
                         "id":732,"name":format!("codex-result-{job}"),"expired":false,
                         "expires_at":"2099-01-01T00:00:00Z","size_in_bytes":zip.len(),
@@ -282,22 +333,29 @@ fn attached_and_detached_runs_verify_the_archive_before_returning_codex_exit() {
                     let result = cli(endpoint, None, &["wait", &id, "--json"], 0);
                     assert_eq!(
                         serde_json::from_str::<Value>(&result).unwrap()["provider"]["conclusion"],
-                        "failure"
+                        conclusion
                     );
                     args = vec!["fetch", &id, "--output", "retrieved"];
-                    if escape {
+                    if kind != Archive::Valid {
                         args.push("--json");
                     }
                 }
                 serve_download(
-                    || Reply::new(STORAGE, 200, "", archive(&job.lock().unwrap(), escape)),
+                    || Reply::new(STORAGE, 200, "", archive(&job.lock().unwrap(), kind)),
                     |storage| {
-                        let code = if escape { 3 } else { 17 };
+                        let code = if kind == Archive::Valid { 17 } else { 3 };
                         let output = cli(endpoint, Some(storage), &args, code);
-                        if escape {
-                            assert_eq!(
-                                serde_json::from_str::<Value>(&output).unwrap()["error"]["code"],
-                                "invalid_output_artifact"
+                        if kind != Archive::Valid {
+                            let result: Value =
+                                serde_json::from_str(output.lines().last().unwrap()).unwrap();
+                            assert_unverified(&result, conclusion, "invalid_output_artifact");
+                            assert!(!output.contains("synthetic-private-detail"));
+                            assert!(
+                                !endpoint
+                                    .setup_home
+                                    .join("gh-offload-results")
+                                    .join(&*job.lock().unwrap())
+                                    .exists()
                             );
                             assert!(!endpoint.setup_home.join("retrieved").exists());
                             assert!(!endpoint.setup_home.join("escaped").exists());
@@ -345,6 +403,12 @@ fn attached_and_detached_runs_verify_the_archive_before_returning_codex_exit() {
 
 #[test]
 fn completed_workflow_without_a_result_never_claims_success() {
+    for conclusion in ["success", "cancelled", "timed_out"] {
+        check_missing_result(conclusion);
+    }
+}
+
+fn check_missing_result(conclusion: &str) {
     let job = Mutex::new(String::new());
     loopback_with_post(
         POST,
@@ -360,7 +424,7 @@ fn completed_workflow_without_a_result_never_claims_success() {
             }
             RUN_URL => {
                 let mut run = workflow_run(&job.lock().unwrap(), 421, "completed");
-                run["conclusion"] = json!("success");
+                run["conclusion"] = json!(conclusion);
                 ApiReply::json(run)
             }
             ARTIFACTS => ApiReply::json(json!({"total_count":0,"artifacts":[]})),
@@ -384,10 +448,7 @@ fn completed_workflow_without_a_result_never_claims_success() {
                 let result: Value =
                     serde_json::from_str(&cli(endpoint, None, &[cmd, id, "--json"], 3)).unwrap();
                 assert_eq!(result["phase"], cmd);
-                assert_eq!(result["provider"]["conclusion"], "success");
-                assert_eq!(result["outcome"], "unknown");
-                assert_eq!(result["error"]["code"], "output_artifact_missing");
-                assert!(result["exit_code"].is_null());
+                assert_unverified(&result, conclusion, "output_artifact_missing");
             }
         },
     );
