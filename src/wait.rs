@@ -38,30 +38,20 @@ pub(crate) fn run_with_clock(
     progress: &mut impl Write,
     clock: &impl Clock,
 ) -> io::Result<u8> {
-    let mut sequence = 1;
-    let record = observe(
-        id,
-        timeout,
-        clock,
-        || status::load(id),
-        |record, initial| match format {
-            Format::Terminal => {
-                output::wait_progress(progress, record)?;
-                progress.flush()
-            }
-            Format::Jsonl if !initial => {
-                output::event(stdout, sequence, "progress", record)?;
-                sequence += 1;
-                stdout.flush()
-            }
-            _ => Ok(()),
-        },
-    )?;
-    match format {
-        Format::Jsonl => output::event(stdout, sequence, "result", &record)?,
-        _ => output::write(stdout, format, &record)?,
-    }
-    Ok(record.code())
+    report(format, stdout, progress, |update| {
+        observe(
+            id,
+            timeout,
+            clock,
+            || status::load(id),
+            |record, initial| {
+                if initial && !matches!(format, Format::Terminal) {
+                    return Ok(());
+                }
+                update(record)
+            },
+        )
+    })
 }
 
 pub(crate) fn for_agent(
@@ -83,10 +73,7 @@ fn observe(
     load: impl FnOnce() -> Result<(Journal, Claim), Error>,
     mut progress: impl FnMut(&Record, bool) -> io::Result<()>,
 ) -> io::Result<Record> {
-    let timing = Timing {
-        clock,
-        deadline: clock.now() + timeout,
-    };
+    let timing = Timing::new(clock, timeout);
     let record = match load() {
         Ok((journal, claim)) => match status::saved_binding(&journal, &claim) {
             Ok(binding) => {
@@ -143,6 +130,32 @@ fn observe(
     Ok(record)
 }
 
+pub(crate) fn report(
+    format: Format,
+    stdout: &mut impl Write,
+    progress: &mut impl Write,
+    follow: impl FnOnce(&mut dyn FnMut(&Record) -> io::Result<()>) -> io::Result<Record>,
+) -> io::Result<u8> {
+    let mut sequence = 1;
+    let record = follow(&mut |record| match format {
+        Format::Terminal => {
+            output::wait_progress(progress, record)?;
+            progress.flush()
+        }
+        Format::Json => Ok(()),
+        Format::Jsonl => {
+            output::event(stdout, sequence, "progress", record)?;
+            sequence += 1;
+            stdout.flush()
+        }
+    })?;
+    match format {
+        Format::Jsonl => output::event(stdout, sequence, "result", &record)?,
+        _ => output::write(stdout, format, &record)?,
+    }
+    Ok(record.code())
+}
+
 fn follow(
     observer: &Observer<'_>,
     timing: &Timing<'_, impl Clock>,
@@ -181,13 +194,20 @@ pub(crate) trait Clock {
     fn sleep(&self, delay: Duration);
 }
 
-struct Timing<'a, C> {
+pub(crate) struct Timing<'a, C> {
     clock: &'a C,
     deadline: Instant,
 }
 
-impl<C: Clock> Timing<'_, C> {
-    fn remaining(&self) -> Result<Duration, ReadIssue> {
+impl<'a, C: Clock> Timing<'a, C> {
+    pub(crate) fn new(clock: &'a C, timeout: Duration) -> Self {
+        Timing {
+            clock,
+            deadline: clock.now() + timeout,
+        }
+    }
+
+    pub(crate) fn remaining(&self) -> Result<Duration, ReadIssue> {
         if self.clock.interrupted() {
             return Err(ReadIssue::WaitInterrupted);
         }
@@ -198,11 +218,14 @@ impl<C: Clock> Timing<'_, C> {
         Ok(remaining)
     }
 
-    fn pause(&self) -> Result<(), ReadIssue> {
+    pub(crate) fn pause(&self) -> Result<(), ReadIssue> {
         let mut jitter = [0; 1];
         let _ = getrandom::fill(&mut jitter);
-        let next =
-            self.clock.now() + POLL_INTERVAL + Duration::from_millis(u64::from(jitter[0]) * 4);
+        self.pause_for(POLL_INTERVAL + Duration::from_millis(u64::from(jitter[0]) * 4))
+    }
+
+    pub(crate) fn pause_for(&self, delay: Duration) -> Result<(), ReadIssue> {
+        let next = self.clock.now() + delay;
         loop {
             let remaining = self.remaining()?;
             let until_poll = next.saturating_duration_since(self.clock.now());

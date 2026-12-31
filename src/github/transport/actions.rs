@@ -25,15 +25,28 @@ impl RunReader {
             }
         }
         let http = self.http.as_ref().expect("HTTP client was initialized");
-        let mut response = http.get_response_with_budget(&query.path(page), JSON, None)?;
-        let next_page = next_page(response.headers(), page, |target| link_page(target, query))?;
+        let (response, links) = http.run_page(query, page, None)?;
         Ok(RunPage {
-            response: Response {
-                status: response.status().as_u16(),
-                body: read_body(&mut response, PAGE_BYTES)?,
-            },
-            next_page,
+            response,
+            next_page: links.next,
         })
+    }
+}
+
+impl Http {
+    pub(crate) fn run_page(
+        &self,
+        query: &RunQuery,
+        page: u32,
+        budget: Option<std::time::Duration>,
+    ) -> Result<(Response, super::PageLinks), ReadIssue> {
+        let mut response = self.get_response_with_budget(&query.path(page), JSON, budget)?;
+        let links = super::page_links(response.headers(), page, |target| link_page(target, query))?;
+        let response = Response {
+            status: response.status().as_u16(),
+            body: read_body(&mut response, PAGE_BYTES)?,
+        };
+        Ok((response, links))
     }
 }
 
@@ -53,12 +66,14 @@ fn link_page(target: &str, query: &RunQuery) -> Option<u32> {
     {
         return None;
     }
-    let mut created = false;
+    let mut filtered = false;
     let mut per_page = false;
     let mut page = None;
     for (key, value) in form_urlencoded::parse(parameters.as_bytes()) {
         match key.as_ref() {
-            "created" if !created && value == query.created => created = true,
+            name if !filtered && name == query.filter.0 && value == query.filter.1 => {
+                filtered = true
+            }
             "per_page" if !per_page && value == PAGE_SIZE.to_string() => per_page = true,
             "page" if page.is_none() && value.bytes().all(|byte| byte.is_ascii_digit()) => {
                 page = Some(value.parse::<u32>().ok().filter(|page| *page > 0)?);
@@ -66,7 +81,7 @@ fn link_page(target: &str, query: &RunQuery) -> Option<u32> {
             _ => return None,
         }
     }
-    if created && per_page { page } else { None }
+    if filtered && per_page { page } else { None }
 }
 
 #[cfg(test)]

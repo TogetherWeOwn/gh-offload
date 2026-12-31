@@ -4,6 +4,8 @@ pub mod admission;
 pub mod artifacts;
 #[cfg(unix)]
 pub(crate) mod cancel;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod codex;
 #[cfg(unix)]
 pub(crate) mod collect;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

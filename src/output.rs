@@ -26,6 +26,7 @@ use crate::request::{CommitSha, Publication, ReadMode, Repository};
 use crate::result::TaskOutcome;
 use crate::snapshot;
 
+#[derive(Clone, Copy)]
 pub(crate) enum Format {
     Terminal,
     Json,
@@ -63,6 +64,19 @@ pub(crate) enum Error {
     AgentToolOptInRequired,
     #[cfg(unix)]
     AgentToolReadUnavailable,
+    #[serde(rename = "agent_unavailable")]
+    AgentOfflinePreview,
+    AgentPublicRequired,
+    AgentPromptRequired,
+    AgentOffline,
+    InvalidAgentTimeout,
+    InvalidAgentEffort,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    AgentPreflight,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    AgentInputsTooLarge,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    AgentRunPending,
     InvalidRequestId,
     InvalidWaitTimeout,
     #[cfg(unix)]
@@ -163,6 +177,31 @@ impl Error {
             Self::AgentToolReadUnavailable => {
                 "Could not verify access to the saved public repository."
             }
+            Self::AgentPublicRequired | Self::AgentOfflinePreview => {
+                "Use --public to acknowledge that the prompt, reply and patch are public in the dispatch repository's Actions run."
+            }
+            Self::AgentPromptRequired => {
+                "Provide one nonempty UTF-8 prompt with --prompt-stdin or after --. Use only one of these forms."
+            }
+            Self::AgentOffline => "Codex dispatch requires online GitHub access. Remove --offline.",
+            Self::InvalidAgentEffort => {
+                "Choose low, medium, high, xhigh, max, ultra or persistent for --effort."
+            }
+            Self::InvalidAgentTimeout => {
+                "Supply a whole number of minutes from 5 to 300 for Codex."
+            }
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::AgentPreflight => {
+                "Codex requires verified public target and dispatch repositories."
+            }
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::AgentInputsTooLarge => {
+                "The encoded workflow inputs exceed 65,535 bytes. Shorten the prompt or other inputs."
+            }
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::AgentRunPending => {
+                "The Codex workflow has not finished. Use wait with the same request ID."
+            }
             Self::InvalidRequestId => {
                 "Supply one request ID with 32 hexadecimal digits. The req_ prefix is optional."
             }
@@ -218,6 +257,11 @@ impl Error {
             Self::InvalidCredential => {
                 "Configure an approved GitHub read token or unset GH_OFFLOAD_GITHUB_TOKEN for public reads."
             }
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::AgentPreflight => {
+                "Check repository visibility and GH_OFFLOAD_GITHUB_TOKEN access to the workflow."
+            }
+            Self::AgentOfflinePreview => Self::AgentOffline.message(),
             Self::AgentUnavailable => {
                 "Run the official client locally. For Codex public checks, see agent --stdio in --help."
             }
@@ -292,6 +336,8 @@ enum Outcome {
     #[cfg(unix)]
     Bound,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Submitted,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     Fetched,
     #[cfg(unix)]
     CancellationReady,
@@ -354,7 +400,10 @@ pub(crate) struct Record {
     phase: &'static str,
     outcome: Outcome,
     exit_code: Option<i32>,
-    outputs: [(); 0],
+    outputs: Vec<String>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[serde(skip)]
+    reply: Option<String>,
     error: Option<Diagnostic>,
     next_action: Option<Cow<'static, str>>,
     authentication: Option<Authentication>,
@@ -404,7 +453,9 @@ impl Record {
             phase,
             outcome,
             exit_code: None,
-            outputs: [],
+            outputs: Vec::new(),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            reply: None,
             error: None,
             next_action: None,
             authentication: None,
@@ -435,6 +486,14 @@ impl Record {
     pub(crate) fn prepared(prepared: Preparation) -> Self {
         let reason = prepared.unresolved();
         let (phase, outcome, error) = match &prepared.plan.task {
+            Task::Agent {
+                provider: crate::request::Provider::Codex,
+                ..
+            } if prepared.plan.mode == ReadMode::Offline => (
+                "preview",
+                Outcome::Refused,
+                Some(Error::AgentOfflinePreview),
+            ),
             Task::Agent { .. } => ("preview", Outcome::Refused, Some(Error::AgentUnavailable)),
             Task::Doctor if reason.is_some() => {
                 ("doctor", Outcome::Unknown, Some(Error::MetadataUnresolved))
@@ -686,9 +745,10 @@ impl Record {
     #[cfg(unix)]
     fn add_attempt_url(&mut self) {
         if let Some(remote) = &mut self.remote {
-            remote
-                .url
-                .push_str(&format!("/attempts/{}", remote.attempt));
+            let suffix = format!("/attempts/{}", remote.attempt);
+            if !remote.url.ends_with(&suffix) {
+                remote.url.push_str(&suffix);
+            }
         }
     }
 
@@ -843,6 +903,53 @@ impl Record {
         self
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn submitted(id: Id, repo_id: String, remote: Option<RemoteRun>) -> Self {
+        let mut record = Self::new("dispatch", Outcome::Submitted);
+        record.request_id = Some(format!("req_{id}"));
+        record.repo_id = Some(repo_id);
+        record.remote = remote;
+        record.next_action = Some(format!("gh-offload wait req_{id}").into());
+        record
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn codex_reconnect(mut self) -> Self {
+        if matches!(
+            self.error.as_ref().and_then(|error| error.reason),
+            Some(
+                ReadIssue::AuthenticationRequired
+                    | ReadIssue::Forbidden
+                    | ReadIssue::InvalidCredential
+                    | ReadIssue::MissingOrInaccessible
+            )
+        ) {
+            self.next_action = Some(
+                "Check the dispatch repository and set GH_OFFLOAD_GITHUB_TOKEN to an approved token with Actions read access. Retry with the same request ID.".into(),
+            );
+        }
+        self
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn codex_available(mut self) -> Self {
+        self.outcome = Outcome::Finished;
+        if let Some(id) = &self.request_id {
+            self.next_action = Some(format!("gh-offload fetch {id}").into());
+        }
+        self
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn codex_finished(mut self, result: crate::actions::fetch::codex::Report) -> Self {
+        self.outputs = result.paths;
+        self.reply = Some(crate::actions::logs::display_text(&result.reply));
+        self.set_command(TaskOutcome::Exited {
+            exit_code: result.exit_code,
+        });
+        self
+    }
+
     pub(crate) fn help() -> Self {
         let mut record = Self::new("local", Outcome::Help);
         record.message = Some(HELP);
@@ -953,7 +1060,7 @@ fn target(out: &mut impl Write, remote: &RemoteRun) -> io::Result<()> {
 #[cfg(unix)]
 fn timeline(out: &mut impl Write, provider: &Timeline) -> io::Result<()> {
     writeln!(out, "GitHub Actions workflow {}", provider.run)?;
-    if provider.jobs.is_empty() {
+    if provider.jobs_loaded && provider.jobs.is_empty() {
         writeln!(out, "GitHub Actions returned no jobs for this attempt.")?;
     }
     for job in &provider.jobs {
@@ -977,6 +1084,10 @@ fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
         return writeln!(out, "{message}");
     }
     if let Some(id) = &record.request_id {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if matches!(record.outcome, Outcome::Submitted) {
+            return writeln!(out, "{id}");
+        }
         match record.phase {
             "status" => writeln!(out, "Submission status for {id}")?,
             "dispatch" => writeln!(out, "Submission request {id}")?,
@@ -1027,7 +1138,10 @@ fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
         #[cfg(unix)]
         if record.phase == "wait"
             && (record.collection.is_some()
-                || matches!(record.outcome, Outcome::Cancelled | Outcome::TimedOut))
+                || matches!(
+                    record.outcome,
+                    Outcome::Cancelled | Outcome::TimedOut | Outcome::Finished
+                ))
             && let Some(provider) = &record.provider
         {
             writeln!(out, "GitHub Actions workflow {}", provider.run)?;
@@ -1064,6 +1178,19 @@ fn terminal(out: &mut impl Write, record: &Record) -> io::Result<()> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if let Some(retrieval) = &record.retrieval {
         retrieval.summary(out)?;
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(reply) = &record.reply {
+        if !reply.is_empty() {
+            writeln!(out, "{reply}")?;
+        }
+        if let Some(patch) = record
+            .outputs
+            .iter()
+            .find(|p| p.ends_with("/changes.patch"))
+        {
+            writeln!(out, "Patch: {}", patch.escape_debug())?;
+        }
     }
     if let Some(plan) = &record.plan {
         match plan.task {

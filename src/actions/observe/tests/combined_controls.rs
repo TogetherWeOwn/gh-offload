@@ -54,7 +54,12 @@ fn json_record(output: &str) -> Value {
     serde_json::from_str(output).unwrap()
 }
 
-fn cli(endpoint: &Endpoint, storage: Option<SocketAddr>, args: &[&str], code: i32) -> String {
+pub(super) fn cli(
+    endpoint: &Endpoint,
+    storage: Option<SocketAddr>,
+    args: &[&str],
+    code: i32,
+) -> String {
     let output = cli_process(endpoint, storage, args).output().unwrap();
     check_output(output, args, code)
 }

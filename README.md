@@ -1,6 +1,6 @@
 # gh offload
 
-Preview a development task against an exact commit on GitHub.com. The standalone Rust CLI reports the source, potential runner charges, who could see a future run, and which prerequisites still need verification.
+Run Codex against a public GitHub repository or preview a development task against an exact commit. The standalone Rust CLI reports the source, potential runner charges, who could see a future run, and which prerequisites still need verification.
 
 **Public dispatch preview.** Install from source with stable Rust. On Unix, you can approve a draft setup pull request for an eligible public repository and submit a disposable public check after the reviewed workflow is installed. The live setup, dispatch, recovery, storage, and subscription isolation trials are pending. Landing requires P0 readiness and owner review.
 
@@ -14,7 +14,7 @@ gh-offload run --dry-run --offline --repo TogetherWeOwn/gh-offload \
   --sha a400234dcb6b577818ac2bb612d376fb6b25a0b5 -- cargo test --locked
 ```
 
-Run the installed command from any directory. The explicit repository and full SHA select the GitHub version regardless of local edits. Add `--offline` to skip GitHub and credential reads. Add `--json` for one versioned result, or `--jsonl` for a sequenced final event. Both report a null job exit code. The preview keeps the executable and arguments out of its output and metadata requests.
+Run the installed command from any directory. The explicit repository and full SHA select the GitHub version regardless of local edits. Add `--offline` to skip GitHub and credential reads. Add `--json` for one versioned result, or `--jsonl` for a sequenced final event. Both preview formats report a null job exit code. The preview keeps the executable and arguments out of its output and metadata requests.
 
 Anonymous GitHub reads cover public repositories. Use an explicitly approved GitHub token for private metadata. [Read the CLI reference](docs/cli.md).
 
@@ -24,17 +24,20 @@ On Unix, use `run --public --disposable --detach` to submit an approved public c
 
 Local Codex sessions can submit and verify one approved public check through `agent --provider codex --stdio`. [Use the agent's GitHub Actions tool with Harness Switch or T3 Code](docs/agent-actions.md).
 
-## Run Codex on a GitHub machine today
+## Run Codex on a GitHub machine
 
-`scripts/gh-offload-codex` is an interim tool until the Rust CLI covers it. It starts unmodified Codex on a GitHub-hosted runner against a public repository and waits for the result:
+On Linux or macOS, set `GH_OFFLOAD_GITHUB_TOKEN` to an approved token with Actions write access to the dispatch repository. Use a public target. **The prompt, reply, and patch are public** in the dispatch repository's Actions run.
 
 ```sh
-scripts/gh-offload-codex --repo OWNER/NAME "Fix the failing test in src/lib.rs and run cargo test"
-scripts/gh-offload-codex --repo OWNER/NAME --detach "..."   # prints a JOB_ID
-scripts/gh-offload-codex wait JOB_ID --apply                 # fetch the reply and apply the patch
+gh-offload agent --provider codex --repo OWNER/NAME --model gpt-6.2-sol --effort high --public -- \
+  "Fix the failing test in src/lib.rs and run cargo test"
 ```
 
-Codex uses the operator's ChatGPT subscriptions without any sign-in on the runner. The runner joins the operator's NetBird network as a temporary peer that can reach only Switcher's sharing port on the operator's server, and Codex's requests go through that [Switcher](https://github.com/00xmario/Switcher). Tokens and their refreshes stay on the server. The prompt, the reply and the patch are public, because they appear in this public repository's Actions run. Details are in [codex-agent.yml](.github/workflows/codex-agent.yml).
+The CLI waits for Codex, prints the reply, and saves the patch under `gh-offload-results/REQUEST_ID/`. Add `--detach` to get the request ID immediately. [Follow the run and fetch its files](docs/cli.md#run-codex-on-a-github-machine).
+
+`scripts/gh-offload-codex` remains available as a fallback.
+
+Codex uses the operator's ChatGPT subscriptions without any sign-in on the runner. The runner joins the operator's NetBird network as a temporary peer that can reach only Switcher's sharing port on the operator's server, and Codex's requests go through that [Switcher](https://github.com/00xmario/Switcher). Tokens and their refreshes stay on the server. Details are in [codex-agent.yml](.github/workflows/codex-agent.yml).
 
 ## Planned execution
 

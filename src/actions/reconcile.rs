@@ -10,7 +10,7 @@ use crate::github::ReadIssue;
 
 pub(crate) const PAGE_SIZE: usize = 100;
 pub(crate) const PAGE_BYTES: usize = 8 * 1024 * 1024;
-const SEARCH_CAP: usize = 1000;
+pub(super) const SEARCH_CAP: usize = 1000;
 
 pub(crate) enum Resolution {
     Bound(RunBinding),
@@ -21,14 +21,14 @@ pub(crate) enum Resolution {
 pub(crate) struct RunQuery {
     pub(crate) route: String,
     pub(crate) repository_id_route: String,
-    pub(crate) created: String,
+    pub(crate) filter: (&'static str, String),
 }
 
 impl RunQuery {
     pub(crate) fn path(&self, page: u32) -> String {
         format!(
-            "{}?created={}&per_page={PAGE_SIZE}&page={page}",
-            self.route, self.created
+            "{}?{}={}&per_page={PAGE_SIZE}&page={page}",
+            self.route, self.filter.0, self.filter.1
         )
     }
 }
@@ -53,7 +53,7 @@ pub(super) fn scan(
             "/repositories/{}/actions/workflows/{}/runs",
             record.intent.repository_id, record.intent.workflow_id
         ),
-        created: format!("{}..{}", rfc3339(start)?, rfc3339(end)?),
+        filter: ("created", format!("{}..{}", rfc3339(start)?, rfc3339(end)?)),
     };
     let title = format!("gh-offload {}", record.request_id);
     let mut total = None;

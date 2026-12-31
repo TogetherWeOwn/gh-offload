@@ -432,9 +432,9 @@ impl Record {
         reply: Option<Response>,
     ) -> Result<Submission, ClaimError> {
         let binding = if self.installation().is_none() {
-            reply
-                .as_ref()
-                .and_then(|reply| parse_acknowledgement(self, reply))
+            reply.as_ref().and_then(|reply| {
+                parse_acknowledgement(&self.intent.repository, reply.status, &reply.body)
+            })
         } else {
             None
         };
@@ -512,7 +512,7 @@ fn read_record<T: DeserializeOwned>(
         .transpose()
 }
 
-pub(super) fn parse_acknowledgement(record: &Record, reply: &Response) -> Option<RunBinding> {
+pub(super) fn parse_acknowledgement(repo: &str, status: u16, body: &[u8]) -> Option<RunBinding> {
     #[derive(Deserialize)]
     struct Acknowledgement {
         workflow_run_id: NonZeroU64,
@@ -520,11 +520,10 @@ pub(super) fn parse_acknowledgement(record: &Record, reply: &Response) -> Option
         html_url: String,
     }
 
-    if reply.status != 200 || reply.body.len() > 16 * 1024 {
+    if status != 200 || body.len() > 16 * 1024 {
         return None;
     }
-    let ack: Acknowledgement = serde_json::from_slice(&reply.body).ok()?;
-    let repo = &record.intent.repository;
+    let ack: Acknowledgement = serde_json::from_slice(body).ok()?;
     let run = ack.workflow_run_id;
     (ack.run_url == format!("https://api.github.com/repos/{repo}/actions/runs/{run}")
         && ack.html_url == format!("https://github.com/{repo}/actions/runs/{run}"))
