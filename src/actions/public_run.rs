@@ -250,7 +250,7 @@ pub(super) fn dispatch_with_budget(
         reason = Some(ReadIssue::InvalidResponse);
     }
     let (_, repo_id) = claim.repository();
-    match claim.acknowledge(&journal, reply) {
+    let mut record = match claim.acknowledge(&journal, reply) {
         Ok(Submission::Bound(binding)) => status::bound(id, &claim, binding),
         Ok(Submission::Uncertain) => Record::status_error(
             id,
@@ -266,7 +266,9 @@ pub(super) fn dispatch_with_budget(
         ),
     }
     .with_snapshot_digest(claim.snapshot_digest())
-    .into_dispatch()
+    .into_dispatch();
+    record.quota_exhausted = http.exhausted();
+    record
 }
 
 pub(super) fn open_journal(path: &Path) -> Result<Journal, ClaimError> {

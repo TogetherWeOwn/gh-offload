@@ -282,3 +282,76 @@ fn throttled_read_stops_the_queue_without_retrying_or_releasing_the_slot() {
         },
     );
 }
+
+#[test]
+fn exhausted_responses_stop_every_request_and_keep_verified_state() {
+    let jobs = jobs_path(1);
+    for (last, expected) in [
+        ("/user", "refused"),
+        (DISPATCH, "bound"),
+        (RUN, "unresolved"),
+        (jobs.as_str(), "completed"),
+    ] {
+        let exhausted = AtomicBool::new(false);
+        server(
+            |_, path, count, _| {
+                assert!(
+                    !exhausted.load(Ordering::Acquire),
+                    "extra request to {path}"
+                );
+                let mut reply = match path {
+                    DISPATCH => {
+                        assert_eq!(count, 1);
+                        ack(421)
+                    }
+                    RUN if last == RUN => ApiReply::Http(404, String::new(), vec![]),
+                    RUN => attempt(ID, 421, "completed", Some("cancelled")),
+                    p if p == jobs => ApiReply::json(json!({"total_count":0,"jobs":[]})),
+                    _ => metadata(path, true),
+                };
+                if path == last {
+                    let ApiReply::Http(_, headers, _) = &mut reply else {
+                        unreachable!()
+                    };
+                    headers
+                        .push_str("X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 1988150000\r\n");
+                    exhausted.store(true, Ordering::Release);
+                }
+                reply
+            },
+            |endpoint| {
+                let report = batch(endpoint, &[spec(ID), spec(SECOND)], 1, 3);
+                assert_eq!(report["stop_reason"], "rate_limited");
+                assert_eq!(report["tasks"][0]["state"], expected, "{last}");
+                assert_eq!(report["tasks"][1]["state"], "pending");
+            },
+        );
+    }
+}
+
+#[test]
+fn visibility_grace_ends_after_the_first_batch_timeline() {
+    server(
+        |_, path, count, _| match path {
+            DISPATCH => {
+                assert_eq!(count, 1);
+                ack(421)
+            }
+            RUN if count == 1 => attempt(ID, 421, "queued", None),
+            RUN => {
+                assert_eq!(count, 2);
+                ApiReply::Http(404, String::new(), vec![])
+            }
+            p if p == jobs_path(1) => ApiReply::json(json!({"total_count":0,"jobs":[]})),
+            _ => metadata(path, true),
+        },
+        |endpoint| {
+            let report = batch(endpoint, &[spec(ID), spec(SECOND)], 1, 3);
+            assert_eq!(
+                report["tasks"][0]["error"]["reason"],
+                "missing_or_inaccessible"
+            );
+            assert_eq!(report["tasks"][1]["state"], "pending");
+        },
+    );
+}

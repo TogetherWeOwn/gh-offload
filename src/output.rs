@@ -409,6 +409,9 @@ pub(crate) struct RemoteRun {
 
 #[derive(Serialize)]
 pub(crate) struct Record {
+    #[cfg(unix)]
+    #[serde(skip)]
+    pub(crate) quota_exhausted: bool,
     schema_version: u8,
     request_id: Option<String>,
     backend: &'static str,
@@ -463,6 +466,8 @@ pub(crate) struct Record {
 #[cfg(unix)]
 #[derive(Default, Serialize)]
 pub(crate) struct BatchResult {
+    #[serde(skip)]
+    quota_exhausted: bool,
     pub(crate) outcome: Option<Outcome>,
     pub(crate) exit_code: Option<i32>,
     pub(crate) collection: Option<Collection>,
@@ -486,7 +491,8 @@ impl BatchResult {
     }
 
     pub(crate) fn rate_limited(&self) -> bool {
-        self.error.as_ref().and_then(|error| error.reason) == Some(ReadIssue::RateLimited)
+        self.quota_exhausted
+            || self.error.as_ref().and_then(|error| error.reason) == Some(ReadIssue::RateLimited)
             || matches!(
                 self.collection,
                 Some(Collection::Failed {
@@ -500,6 +506,7 @@ impl Record {
     #[cfg(unix)]
     pub(crate) fn into_batch_result(self) -> BatchResult {
         BatchResult {
+            quota_exhausted: self.quota_exhausted,
             outcome: Some(self.outcome),
             exit_code: self.exit_code,
             collection: self.collection,
@@ -513,6 +520,8 @@ impl Record {
 
     fn new(phase: &'static str, outcome: Outcome) -> Self {
         Self {
+            #[cfg(unix)]
+            quota_exhausted: false,
             schema_version: 1,
             request_id: None,
             backend: "actions",

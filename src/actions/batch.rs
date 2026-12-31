@@ -212,7 +212,12 @@ pub(super) fn run_with_clock(
             schedule(&mut tasks, limit, &timing, progress)?;
         }
     }
-    let stopped = timing.remaining().err();
+    let stopped = timing.remaining().err().or_else(|| {
+        tasks
+            .iter()
+            .any(|task| task.result.rate_limited())
+            .then_some(ReadIssue::RateLimited)
+    });
     report(&request, &tasks, stopped, format, stdout)
 }
 
@@ -287,7 +292,7 @@ fn schedule(
             if timing.remaining().is_err() {
                 return Ok(());
             }
-            let record = wait::poll(task.id, timing, || task.load())?;
+            let record = wait::poll(task.id, timing, task.state == State::Bound, || task.load())?;
             task.update(record);
             if task.result.rate_limited() {
                 return Ok(());
@@ -356,6 +361,12 @@ fn report(
                 write!(stdout, " {message}")?;
             }
             writeln!(stdout)?;
+        }
+        if stopped == Some(ReadIssue::RateLimited) {
+            writeln!(
+                stdout,
+                "Wait for GitHub's rate limit to reset before reconnecting."
+            )?;
         }
         if code > 1 {
             writeln!(
