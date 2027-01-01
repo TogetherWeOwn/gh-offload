@@ -375,7 +375,7 @@ fn agent_decision(provider: Provider, visibility: Option<Visibility>) -> AgentDe
         ),
         (_, None) => (
             VisibilityUnverified,
-            "Repository visibility and subscription eligibility are unverified. Agent dispatch is blocked.",
+            "Repository visibility and subscription eligibility are unverified. Direct agent sign-in is unavailable.",
         ),
     };
     AgentDecision { status, message }

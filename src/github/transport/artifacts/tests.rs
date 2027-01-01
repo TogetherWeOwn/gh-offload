@@ -218,6 +218,35 @@ fn https_rejects_unsafe_redirects_and_never_follows_a_second_hop() {
 }
 
 #[test]
+fn http_dates_and_numeric_limits_honor_the_longest_delay() {
+    let now = 1_800_000_000;
+    let stamp = |seconds| {
+        httpdate::fmt_http_date(UNIX_EPOCH + Duration::from_secs(seconds))
+            .parse()
+            .unwrap()
+    };
+    let limit = |seconds| ArtifactError::RateLimited {
+        retry_after: Duration::from_secs(seconds),
+    };
+    let mut headers = HeaderMap::new();
+    headers.append(header::RETRY_AFTER, stamp(now + 600));
+    headers.append(header::RETRY_AFTER, "120".parse().unwrap());
+    assert_eq!(limit_error_at(&headers, now), limit(600));
+    headers.insert(header::DATE, stamp(now - 10));
+    assert_eq!(limit_error_at(&headers, now), limit(610));
+    headers.insert(
+        "x-ratelimit-reset",
+        (now + 720).to_string().parse().unwrap(),
+    );
+    assert_eq!(limit_error_at(&headers, now), limit(610));
+    headers.insert("x-ratelimit-remaining", "0".parse().unwrap());
+    assert_eq!(limit_error_at(&headers, now), limit(730));
+    headers.clear();
+    headers.insert(header::RETRY_AFTER, stamp(now - 90));
+    assert_eq!(limit_error_at(&headers, now), limit(0));
+}
+
+#[test]
 fn https_returns_backoff_and_consumes_only_one_download_location() {
     let throttled = Reply::new(&list_path(1), 403).with("Retry-After", "90");
     assert_eq!(
@@ -227,6 +256,21 @@ fn https_returns_backoff_and_consumes_only_one_download_location() {
         })
     );
     let zip = archive(&[("result.json", RESULT)]);
+    for (delay, seconds) in [("90", 90), ("invalid", 60)] {
+        assert_eq!(
+            read_fixture(
+                vec![
+                    listing(1, 1, vec![metadata(&zip)]),
+                    redirect().with("Retry-After", delay),
+                ],
+                vec![],
+            )
+            .err(),
+            Some(ArtifactError::RateLimited {
+                retry_after: Duration::from_secs(seconds),
+            }),
+        );
+    }
     for (status, error) in [
         (
             429,

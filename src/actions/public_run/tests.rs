@@ -14,6 +14,7 @@ use crate::github::transport::fixture::{self, Endpoint, TOKEN};
 
 #[cfg(target_os = "linux")]
 mod outputs;
+mod snapshots;
 
 pub(in crate::actions) const REPO: &str = "example/checks";
 pub(in crate::actions) const ID: &str = "5a000000000000000000000000000001";
@@ -55,6 +56,15 @@ pub(in crate::actions) fn loopback_with_auth(
     handler: impl Fn(&Endpoint, &str, usize, Value) -> Reply + Send + Sync,
     test: impl FnOnce(&Endpoint),
 ) {
+    loopback_with_post(POST, authenticated, handler, test);
+}
+
+pub(in crate::actions) fn loopback_with_post(
+    post: &str,
+    authenticated: impl Fn() -> bool + Sync,
+    handler: impl Fn(&Endpoint, &str, usize, Value) -> Reply + Send + Sync,
+    test: impl FnOnce(&Endpoint),
+) {
     let dir = tempfile::Builder::new()
         .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir()
@@ -79,7 +89,9 @@ pub(in crate::actions) fn loopback_with_auth(
                 if stop.load(Ordering::Acquire) {
                     break;
                 }
-                scope.spawn(move || serve(socket, tls, endpoint, paths, handler, authenticated));
+                scope.spawn(move || {
+                    serve(socket, tls, endpoint, paths, handler, authenticated, post)
+                });
             }
         });
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| test(endpoint)));
@@ -98,6 +110,7 @@ fn serve(
     paths: &Mutex<Vec<String>>,
     handler: &Handler<'_>,
     authenticated: &dyn Fn() -> bool,
+    post: &str,
 ) {
     socket
         .set_read_timeout(Some(Duration::from_secs(8)))
@@ -132,9 +145,11 @@ fn serve(
     assert!(!headers.contains_key("proxy-authorization"));
     let data = match method {
         "GET" => {
-            assert!(!matches!(path, POST | CANCEL));
+            assert!(path != post && path != CANCEL);
             assert_eq!(headers["cache-control"], "no-cache");
-            let accept = if path.contains("/git/blobs/") {
+            let accept = if path.contains("/git/blobs/")
+                || path.ends_with("/contents/.github/workflows/codex-agent.yml")
+            {
                 "application/vnd.github.raw+json"
             } else if path.contains("/commits/") && !path.contains("/git/") {
                 "application/vnd.github.sha"
@@ -151,7 +166,7 @@ fn serve(
                 assert!(!headers.contains_key("transfer-encoding"));
                 Value::Null
             } else {
-                assert_eq!(path, POST);
+                assert_eq!(path, post);
                 assert_eq!(headers["accept"], "application/vnd.github+json");
                 assert_eq!(headers["content-type"], "application/json");
                 let mut body = vec![0; headers["content-length"].parse().unwrap()];

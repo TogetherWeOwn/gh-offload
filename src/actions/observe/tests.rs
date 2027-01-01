@@ -17,6 +17,9 @@ use crate::github::transport::fixture::{self, Endpoint, TOKEN};
 use crate::github::transport::observe::JOBS_PER_PAGE;
 use crate::journal::{Id, Journal};
 
+mod batch;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod codex;
 mod combined_controls;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(in crate::actions) mod fetch;
@@ -146,6 +149,10 @@ fn with_storage(reply: Reply, test: impl FnOnce()) {
 }
 
 fn with_storage_endpoint(reply: Reply, test: impl FnOnce(SocketAddr)) {
+    serve_download(|| reply, test);
+}
+
+fn serve_download(reply: impl FnOnce() -> Reply + Send, test: impl FnOnce(SocketAddr)) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let done = AtomicBool::new(false);
@@ -157,7 +164,7 @@ fn with_storage_endpoint(reply: Reply, test: impl FnOnce(SocketAddr)) {
             serve(
                 socket,
                 Arc::new(fixture::storage_tls()),
-                reply,
+                reply(),
                 fixture::STORAGE_HOST,
                 None,
             );
