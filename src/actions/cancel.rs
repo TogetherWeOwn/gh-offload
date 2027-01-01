@@ -184,7 +184,10 @@ impl Target<'_> {
         report: &mut Report,
         progress: &mut impl Write,
     ) -> Result<(), Failure> {
-        if self.binding.attempt != 1 || !self.claim.intent.is_detached_command() {
+        if self.binding.attempt != 1
+            || !self.claim.intent.is_detached_command()
+            || self.claim.installation().is_some()
+        {
             return Err(Failure::Local(Error::CancelUnsupportedRequest));
         }
         let (repo, repo_id) = self.claim.repository();
@@ -333,6 +336,7 @@ impl Target<'_> {
             &workflow_commit,
             &source,
             self.claim.expects_public_outputs(),
+            false, // Existing runs remain cancellable on earlier approved templates.
         )?;
         Ok(())
     }

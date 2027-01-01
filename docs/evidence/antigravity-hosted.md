@@ -57,7 +57,7 @@ and checks the SHA-512 from Google's release manifest before reading the binary
 from the archive. The downloaded binary matched the installed binary byte for
 byte. If Bubblewrap is missing, the script unpacks Ubuntu's package into a
 temporary directory. The step runs on Linux x86-64 for same-repository pull
-requests from `agents/antigravity-hosted` to `p5/combined-downloads`.
+requests from `agents/antigravity-hosted` to `main`.
 [Google's Linux installer](https://antigravity.google/cli/install.sh),
 [Google's Linux x86-64 release manifest](https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json),
 [Cloud Storage object generations](https://cloud.google.com/storage/docs/object-versioning).

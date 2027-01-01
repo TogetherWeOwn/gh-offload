@@ -11,7 +11,7 @@ pub const WORKFLOW_PATH: &str = ".github/workflows/gh-offload.yml";
 
 const TEMPLATE: &str = include_str!("../../templates/actions/gh-offload.yml");
 const EMPTY_POLICY: &str = "          GH_OFFLOAD_POLICY: >-\n            {}";
-const MAX_REQUEST_BYTES: usize = 8192;
+pub(super) const MAX_REQUEST_BYTES: usize = 8192;
 const MAX_ARG_BYTES: usize = 4096;
 const MAX_ARGS: usize = 64;
 pub(super) const MAX_VALIDITY_SECONDS: u64 = 900;
@@ -142,7 +142,12 @@ impl WorkflowPolicy {
     }
 
     #[cfg(unix)]
-    pub(super) fn matches_installed(&self, bytes: &[u8], needs_outputs: bool) -> bool {
+    pub(super) fn matches_installed(
+        &self,
+        bytes: &[u8],
+        needs_outputs: bool,
+        needs_container: bool,
+    ) -> bool {
         use ring::digest::{SHA256, digest};
 
         // The exact receipt-only template shipped before public output selection.
@@ -155,7 +160,14 @@ impl WorkflowPolicy {
         if bytes == self.render().as_bytes() {
             return true;
         }
-        if needs_outputs {
+        // The last output-capable template had only two seconds to stop
+        // the launcher. Keep it usable for checks without a container.
+        const SHORT_GRACE_TEMPLATE_SHA256: [u8; 32] = [
+            0x1f, 0x13, 0x5f, 0xe2, 0xb8, 0x01, 0x19, 0xcf, 0xc0, 0x1b, 0x59, 0x2c, 0xd8, 0x27,
+            0x0e, 0x62, 0x35, 0x7b, 0xf7, 0x82, 0xea, 0x5c, 0xae, 0x5f, 0xd6, 0x9f, 0x03, 0x59,
+            0x11, 0x0f, 0xc4, 0x22,
+        ];
+        if needs_container {
             return false;
         }
         let Ok(text) = std::str::from_utf8(bytes) else {
@@ -166,7 +178,9 @@ impl WorkflowPolicy {
             return false;
         }
         let template = text.replacen(&policy, EMPTY_POLICY, 1);
-        digest(&SHA256, template.as_bytes()).as_ref() == RECEIPT_ONLY_TEMPLATE_SHA256
+        let hash = digest(&SHA256, template.as_bytes());
+        hash.as_ref() == SHORT_GRACE_TEMPLATE_SHA256
+            || (!needs_outputs && hash.as_ref() == RECEIPT_ONLY_TEMPLATE_SHA256)
     }
 
     /// Encode a request after verifying the reviewed remote workflow and public source.
@@ -190,14 +204,7 @@ impl WorkflowPolicy {
         {
             return Err(WorkflowError::Deadline);
         }
-        if !(1..=MAX_ARGS).contains(&request.argv.len())
-            || request.argv[0].is_empty()
-            || request.argv[0].starts_with('-')
-            || request
-                .argv
-                .iter()
-                .any(|arg| arg.len() > MAX_ARG_BYTES || arg.contains('\0'))
-        {
+        if !valid_argv(request.argv) {
             return Err(WorkflowError::Argv);
         }
         let marker = request.id.to_string();
@@ -227,6 +234,15 @@ impl WorkflowPolicy {
             },
         })
     }
+}
+
+pub(super) fn valid_argv(argv: &[String]) -> bool {
+    (1..=MAX_ARGS).contains(&argv.len())
+        && !argv[0].is_empty()
+        && !argv[0].starts_with('-')
+        && argv
+            .iter()
+            .all(|arg| arg.len() <= MAX_ARG_BYTES && !arg.contains('\0'))
 }
 
 pub(crate) fn valid_branch(branch: &str) -> bool {

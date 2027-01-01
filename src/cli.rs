@@ -16,22 +16,37 @@ pub(crate) const HELP: &str =
     "gh-offload previews and submits GitHub Actions requests and retrieves their results.
 
 Usage
+  gh-offload private preview < task.json
+  gh-offload private submit --approve APPROVAL < task.json
+  gh-offload private status REQUEST_ID
+  gh-offload private bind REQUEST_ID
+  gh-offload private events REQUEST_ID [--after SEQUENCE]
+  gh-offload private checkpoint REQUEST_ID --output DIRECTORY
+  gh-offload private recover REQUEST_ID --output DIRECTORY
   gh-offload doctor [--repo OWNER/PROJECT [--sha FULL_COMMIT]]
+  gh-offload source inspect --sha FULL_SHA [--json]  (offline, trusted Git worktree only)
   gh-offload init --repo OWNER/PROJECT [--dry-run | --open-pr [--approve APPROVAL] | --setup-status]
   gh-offload run --dry-run --repo OWNER/PROJECT --sha FULL_COMMIT [--public]
     [--public-output RELATIVE_FILE]... [--snapshot NAME|sha256:DIGEST] -- PROGRAM [ARG...]
   gh-offload run --public --disposable --detach --repo OWNER/PROJECT --sha FULL_COMMIT
-    [--public-output RELATIVE_FILE]... [--request-id REQUEST_ID] -- PROGRAM [ARG...]  (Unix)
+    [--snapshot NAME|sha256:DIGEST --approve-snapshot sha256:DIGEST]
+    [--public-output RELATIVE_FILE]... [--github-app-installation] [--request-id REQUEST_ID] -- PROGRAM [ARG...]  (Unix)
+  gh-offload batch --manifest FILE --public --disposable --ceiling N
+    [--headroom N] [--timeout SECONDS] [--dry-run] [--json]  (Unix)
   gh-offload snapshot create NAME --from FILE [--repo OWNER/PROJECT]
   gh-offload snapshot list [--repo OWNER/PROJECT]
   gh-offload snapshot show NAME|sha256:DIGEST [--repo OWNER/PROJECT]
   gh-offload snapshot remove NAME [--repo OWNER/PROJECT]
-  gh-offload agent --provider PROVIDER --repo OWNER/PROJECT [--sha FULL_COMMIT]
+  gh-offload agent --provider codex --stdio --repo OWNER/PROJECT --sha FULL_COMMIT
+    --public --disposable [--github-app-installation] --request-id REQUEST_ID -- PROGRAM [ARG...]  (Unix)
+  gh-offload agent --provider codex --repo OWNER/PROJECT --public [--sha FULL_COMMIT | --ref REF]
+    [--model MODEL] [--fast] [--effort LEVEL] [--timeout MINUTES] [--via OWNER/PROJECT] [--detach]
+    (--prompt-stdin | -- PROMPT WORDS...)  (Linux and macOS)
   gh-offload status REQUEST_ID [--offline | --refresh]  (Unix)
   gh-offload wait REQUEST_ID [--timeout SECONDS]  (Unix)
   gh-offload cancel REQUEST_ID [--ack-run-scope]  (Unix)
   gh-offload logs REQUEST_ID  (Unix, delayed public job logs)
-  gh-offload fetch REQUEST_ID --output DIRECTORY  (Linux and macOS)
+  gh-offload fetch REQUEST_ID [--output DIRECTORY]  (Linux and macOS)
 
 Options
   --offline          Skip GitHub and all credential reads
@@ -42,24 +57,43 @@ Options
   --json             Write one versioned result
   --jsonl            Write a result event and any wait progress
   --public           Approve publication of the command, arguments, and all task output
+  --approve-snapshot Approve publication and execution of this exact resolved recipe
   --public-output    Publish one exact checkout file's name and contents. Repeat up to 8 times.
   --disposable       Confirm the task needs no secrets, lasting changes, or private recovery
   --detach           Return the submission state without waiting for the task
+  --stdio            Serve a Codex GitHub Actions tool for one approved public command
+  --github-app-installation  Use a dedicated installation token and trusted launcher grant
   --request-id       Use a caller-supplied ID. An existing ID is only looked up.
-  --output           Publish selected public files to a fresh directory
-  --timeout          Wait locally for 1 to 3600 seconds (default 300)
+  --output           Choose a fresh directory. Required for disposable checks.
+  --timeout          wait and batch accept 1 to 3600 seconds (default 300). Codex accepts 5 to 300 minutes (default 60).
   --ack-run-scope    Authorize cancellation of the entire GitHub Actions run
+  --model MODEL      Select the Codex model for this task
+  --fast             Request Fast mode for this task with --model gpt-6.3-astra
+  --effort LEVEL     Codex reasoning effort: low, medium, high, xhigh, max, ultra, persistent
   --help             Show this help
   --version          Show the version
 
 Snapshot commands and previews that select a snapshot are offline.
-Agent providers are codex, claude-code, and antigravity. All agent jobs are blocked.
+Codex --stdio keeps control and sign-in local.
+Codex publishes the prompt, reply and patch in the target repository.
+--via overrides GH_OFFLOAD_AGENT_REPO. If specified, it must match --repo.
+Private commands are experimental on Linux and macOS. Use synthetic fixtures only.
+The claude-code and antigravity providers only explain refusals.
 All other operations require a future release.";
 
 pub(crate) enum Invocation {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Protected(crate::actions::protected::Command),
+    SourceInspect(CommitSha),
     Inspect(Request),
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Codex(crate::actions::codex::Request),
     #[cfg(unix)]
     Dispatch(public_run::Request),
+    #[cfg(unix)]
+    Batch(crate::actions::batch::Request),
+    #[cfg(unix)]
+    AgentTool(crate::agent::Task),
     Init(init::Request),
     Status {
         request_id: Id,
@@ -81,7 +115,7 @@ pub(crate) enum Invocation {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Fetch {
         request_id: Id,
-        output: PathBuf,
+        output: Option<PathBuf>,
     },
     Snapshot {
         operation: snapshot::Operation,
@@ -107,7 +141,12 @@ pub(crate) fn parse(mut args: Vec<OsString>) -> (Format, Result<Invocation, Erro
         return (format, Err(Error::OutputFormatConflict));
     }
     args.retain(|arg| arg != "--json" && arg != "--jsonl");
-    (format, parse_request(args, tail))
+    let request = parse_request(args, tail);
+    #[cfg(unix)]
+    if !matches!(format, Format::Terminal) && matches!(request, Ok(Invocation::AgentTool(_))) {
+        return (format, Err(Error::OutputFormatConflict));
+    }
+    (format, request)
 }
 
 #[derive(Default)]
@@ -116,6 +155,7 @@ struct Options {
     sha: Option<CommitSha>,
     provider: Option<Provider>,
     snapshot: Option<Selector>,
+    approve_snapshot: Option<snapshot::Digest>,
     offline: bool,
     refresh: bool,
     dry_run: bool,
@@ -128,7 +168,14 @@ struct Options {
     detach: bool,
     dispatch_id: Option<Id>,
     prompt_stdin: bool,
-    timeout: Option<u64>,
+    stdio: bool,
+    github_app: bool,
+    reference: Option<String>,
+    model: Option<String>,
+    fast: bool,
+    effort: Option<String>,
+    via: Option<Repository>,
+    timeout: Option<String>,
     ack_run_scope: bool,
     output: Option<PathBuf>,
 }
@@ -141,6 +188,16 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
     if args.iter().any(|arg| arg == "--version" || arg == "-V") {
         return Ok(Invocation::Version);
     }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if args.first().is_some_and(|arg| arg == "private") && tail.is_none() {
+        return crate::actions::protected::parse(&args[1..]).map(Invocation::Protected);
+    }
+    if args.first().is_some_and(|arg| arg == "source") {
+        if tail.is_some() {
+            return Err(Error::InvalidOption);
+        }
+        return crate::source::parse(&args[1..]).map(Invocation::SourceInspect);
+    }
     if let Some(index) = args.iter().position(|arg| arg != "--offline")
         && args[index] == "snapshot"
     {
@@ -151,6 +208,15 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
             return Err(Error::DuplicateOption);
         }
         return parse_snapshot(args.into_iter().skip(index + 1), index == 1);
+    }
+    #[cfg(unix)]
+    if let Some(index) = args.iter().position(|arg| arg != "--offline")
+        && args[index] == "batch"
+    {
+        if tail.is_some() || index > 1 {
+            return Err(Error::InvalidOption);
+        }
+        return parse_batch(args.into_iter().skip(index + 1), index == 1);
     }
     let mut options = Options::default();
     let mut command = None;
@@ -193,16 +259,31 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
                 options.output = Some(once(options.output, PathBuf::from(value))?);
             }
             "--timeout" => {
+                options.timeout = Some(once(options.timeout, inline_or_next(inline, &mut args)?)?)
+            }
+            "--ref" => {
+                options.reference =
+                    Some(once(options.reference, inline_or_next(inline, &mut args)?)?)
+            }
+            "--model" => {
+                options.model = Some(once(options.model, inline_or_next(inline, &mut args)?)?)
+            }
+            "--fast" => set_flag(&mut options.fast, inline)?,
+            "--effort" => {
                 let value = inline_or_next(inline, &mut args)?;
-                let seconds = value
-                    .parse::<u64>()
-                    .map_err(|_| Error::InvalidWaitTimeout)?;
-                if !value.bytes().all(|byte| byte.is_ascii_digit())
-                    || !(1..=3600).contains(&seconds)
-                {
-                    return Err(Error::InvalidWaitTimeout);
+                if !matches!(
+                    value.as_str(),
+                    "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent"
+                ) {
+                    return Err(Error::InvalidAgentEffort);
                 }
-                options.timeout = Some(once(options.timeout, seconds)?);
+                options.effort = Some(once(options.effort, value)?);
+            }
+            "--via" => {
+                options.via = Some(once(
+                    options.via,
+                    repository(&inline_or_next(inline, &mut args)?)?,
+                )?)
             }
             "--dry-run" => set_flag(&mut options.dry_run, inline)?,
             "--open-pr" => set_flag(&mut options.open_pr, inline)?,
@@ -222,9 +303,17 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
                 options.dispatch_id = Some(once(options.dispatch_id, parse_id(&value)?)?);
             }
             "--prompt-stdin" => set_flag(&mut options.prompt_stdin, inline)?,
+            "--stdio" => set_flag(&mut options.stdio, inline)?,
+            "--github-app-installation" => set_flag(&mut options.github_app, inline)?,
             "--snapshot" => {
                 let value = inline_or_next(inline, &mut args)?;
                 options.snapshot = Some(once(options.snapshot, Selector::parse(&value)?)?);
+            }
+            "--approve-snapshot" => {
+                let value = inline_or_next(inline, &mut args)?;
+                let digest = snapshot::Digest::parse(&value)
+                    .ok_or(snapshot::Error::InvalidSnapshotDigest)?;
+                options.approve_snapshot = Some(once(options.approve_snapshot, digest)?);
             }
             "--from-checkpoint" => return Err(Error::Unavailable),
             "doctor" | "init" | "run" | "agent" | "status" | "wait" | "cancel" | "logs"
@@ -259,8 +348,15 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
         Publication::Protected
     };
     let command = command.as_deref().and_then(OsStr::to_str);
+    if options.approve_snapshot.is_some()
+        && (command != Some("run") || options.snapshot.is_none() || !options.detach)
+    {
+        return Err(Error::InvalidOption);
+    }
     if !options.public_outputs.is_empty()
-        && (command != Some("run") || !options.public || options.snapshot.is_some())
+        && (command != Some("run")
+            || !options.public
+            || (options.snapshot.is_some() && !options.detach))
     {
         return Err(Error::PublicOutputOptInRequired);
     }
@@ -270,17 +366,38 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
     if options.output.is_some() && command != Some("fetch") {
         return Err(Error::InvalidOption);
     }
-    if options.timeout.is_some() && command != Some("wait") {
+    if command == Some("agent") && options.snapshot.is_some() {
+        return Err(Error::Unavailable);
+    }
+    if command == Some("agent") && options.provider == Some(Provider::Codex) && !options.stdio {
+        return parse_codex(options, tail);
+    }
+    if options.reference.is_some()
+        || options.model.is_some()
+        || options.fast
+        || options.effort.is_some()
+        || options.via.is_some()
+        || (options.timeout.is_some() && command != Some("wait"))
+    {
         return Err(Error::InvalidOption);
     }
     if options.ack_run_scope && command != Some("cancel") {
         return Err(Error::InvalidOption);
+    }
+    if options.stdio {
+        if command != Some("agent") {
+            return Err(Error::InvalidOption);
+        }
+        return parse_agent_tool(options, tail);
     }
     if options.detach || options.disposable || options.dispatch_id.is_some() {
         if command != Some("run") || options.dry_run {
             return Err(Error::InvalidOption);
         }
         return parse_dispatch(options, mode, tail);
+    }
+    if options.github_app {
+        return Err(Error::InvalidOption);
     }
     if command == Some("init") {
         return parse_init(options, mode, tail.is_none());
@@ -311,22 +428,29 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
                 }),
                 "logs" => Ok(Invocation::Logs { request_id }),
                 "fetch" => {
-                    let output = options.output.ok_or(Error::OptionValueRequired)?;
+                    let output = options.output;
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                     {
                         Ok(Invocation::Fetch { request_id, output })
                     }
                     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                     {
-                        let _ = output;
+                        output.ok_or(Error::OptionValueRequired)?;
                         Err(Error::Unavailable)
                     }
                 }
-                "wait" => Ok(Invocation::Wait {
-                    request_id,
-                    #[cfg(unix)]
-                    timeout: std::time::Duration::from_secs(options.timeout.unwrap_or(300)),
-                }),
+                "wait" => {
+                    let seconds =
+                        bounded_number(options.timeout.as_deref().unwrap_or("300"), 1..=3600)
+                            .ok_or(Error::InvalidWaitTimeout)?;
+                    #[cfg(not(unix))]
+                    let _ = seconds;
+                    Ok(Invocation::Wait {
+                        request_id,
+                        #[cfg(unix)]
+                        timeout: std::time::Duration::from_secs(seconds),
+                    })
+                }
                 _ => Ok(Invocation::Status {
                     request_id,
                     mode: if options.refresh {
@@ -364,7 +488,6 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
             snapshot: options.snapshot,
             public_outputs: parse_public_outputs(options.public_outputs)?,
         },
-        Some("agent") if options.snapshot.is_some() => return Err(Error::Unavailable),
         Some("agent") if tail.is_none() => Operation::Agent {
             provider: options.provider.ok_or(Error::ProviderRequired)?,
             target: Target {
@@ -378,6 +501,149 @@ fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Inv
     Ok(Invocation::Inspect(Request { mode, operation }))
 }
 
+fn parse_agent_tool(options: Options, tail: Option<Vec<OsString>>) -> Result<Invocation, Error> {
+    if options.provider != Some(Provider::Codex) {
+        return Err(Error::AgentToolProvider);
+    }
+    if !(options.public && options.disposable) {
+        return Err(Error::AgentToolOptInRequired);
+    }
+    if options.offline
+        || options.dry_run
+        || options.detach
+        || options.snapshot.is_some()
+        || options.prompt_stdin
+        || options.open_pr
+        || options.approve.is_some()
+        || options.setup_status
+    {
+        return Err(Error::InvalidOption);
+    }
+    let repo = options.repo.ok_or(Error::SourceDecisionRequired)?;
+    let sha = options.sha.ok_or(Error::FullCommitRequired)?;
+    let id = options.dispatch_id.ok_or(Error::InvalidRequestId)?;
+    let argv = tail.and_then(Argv::new).ok_or(Error::CommandRequired)?;
+    #[cfg(unix)]
+    return Ok(Invocation::AgentTool(crate::agent::Task::new(
+        id,
+        public_run::Command::new(repo, sha, argv, None, options.github_app)?,
+    )));
+    #[cfg(not(unix))]
+    {
+        let _ = (id, repo, sha, argv);
+        Err(Error::JournalUnsupported)
+    }
+}
+
+fn bounded_number(value: &str, range: std::ops::RangeInclusive<u64>) -> Option<u64> {
+    value
+        .parse()
+        .ok()
+        .filter(|n| range.contains(n) && value.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn parse_codex(options: Options, tail: Option<Vec<OsString>>) -> Result<Invocation, Error> {
+    if options.fast && options.model.as_deref() != Some("gpt-6.3-astra") {
+        return Err(Error::InvalidAgentFastModel);
+    }
+    if options.dry_run
+        || options.github_app
+        || options.disposable
+        || options.dispatch_id.is_some()
+        || options.open_pr
+        || options.approve.is_some()
+        || options.setup_status
+        || options.ack_run_scope
+        || (options.sha.is_some() && options.reference.is_some())
+        || options.reference.as_deref() == Some("")
+        || options.model.as_deref() == Some("")
+    {
+        return Err(Error::InvalidOption);
+    }
+    let repo = options.repo.ok_or(Error::SourceDecisionRequired)?;
+    if !options.public {
+        if options.offline {
+            return Ok(Invocation::Inspect(Request {
+                mode: ReadMode::Offline,
+                operation: Operation::Agent {
+                    provider: Provider::Codex,
+                    target: Target {
+                        repo,
+                        sha: options.sha,
+                    },
+                    publication: Publication::Protected,
+                },
+            }));
+        }
+        return Err(Error::AgentPublicRequired);
+    }
+    let minutes = bounded_number(options.timeout.as_deref().unwrap_or("60"), 5..=300)
+        .ok_or(Error::InvalidAgentTimeout)?;
+    let valid = |text: &str, limit, extra: &str| {
+        text.len() <= limit
+            && text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || extra.contains(c))
+    };
+    let reference = options
+        .sha
+        .map(|sha| sha.as_str().to_owned())
+        .or(options.reference)
+        .unwrap_or_default();
+    let model = options.model.unwrap_or_default();
+    if !valid(&reference, 200, "._/@-") || !valid(&model, 80, "._:-") {
+        return Err(Error::InvalidOption);
+    }
+    let prompt = match (options.prompt_stdin, tail) {
+        (true, None) => None,
+        (false, Some(words)) => {
+            let text = words
+                .into_iter()
+                .map(OsString::into_string)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| Error::AgentPromptRequired)?
+                .join(" ");
+            if text.trim().is_empty() {
+                return Err(Error::AgentPromptRequired);
+            }
+            Some(text)
+        }
+        _ => return Err(Error::AgentPromptRequired),
+    };
+    if options.offline {
+        return Err(Error::AgentOffline);
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let via = match options.via {
+            Some(repo) => Some(repo),
+            None => match std::env::var("GH_OFFLOAD_AGENT_REPO") {
+                Ok(value) => Some(repository(&value)?),
+                Err(std::env::VarError::NotPresent) => None,
+                Err(_) => return Err(Error::InvalidOption),
+            },
+        };
+        if via.is_some_and(|host| !host.matches(repo.as_str())) {
+            return Err(Error::AgentRepositoryMismatch);
+        }
+        Ok(Invocation::Codex(crate::actions::codex::Request {
+            repo,
+            reference,
+            model,
+            fast: options.fast,
+            effort: options.effort.unwrap_or_default(),
+            minutes,
+            prompt,
+            detach: options.detach,
+        }))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (repo, minutes, prompt);
+        Err(Error::Unavailable)
+    }
+}
+
 fn parse_dispatch(
     options: Options,
     mode: ReadMode,
@@ -387,7 +653,6 @@ fn parse_dispatch(
         return Err(Error::PublicDispatchOptInRequired);
     }
     if options.provider.is_some()
-        || options.snapshot.is_some()
         || options.prompt_stdin
         || options.open_pr
         || options.approve.is_some()
@@ -399,6 +664,15 @@ fn parse_dispatch(
     let sha = options.sha.ok_or(Error::FullCommitRequired)?;
     let argv = tail.and_then(Argv::new).ok_or(Error::CommandRequired)?;
     let public_outputs = parse_public_outputs(options.public_outputs)?;
+    let snapshot = match options.snapshot {
+        Some(selector) => Some((
+            selector,
+            options
+                .approve_snapshot
+                .ok_or(snapshot::Error::SnapshotApprovalRequired)?,
+        )),
+        None => None,
+    };
     #[cfg(unix)]
     return Ok(Invocation::Dispatch(public_run::Request {
         repo,
@@ -407,10 +681,12 @@ fn parse_dispatch(
         id: options.dispatch_id,
         mode,
         public_outputs,
+        snapshot,
+        github_app: options.github_app,
     }));
     #[cfg(not(unix))]
     {
-        let _ = (repo, sha, argv, mode, public_outputs);
+        let _ = (repo, sha, argv, mode, public_outputs, snapshot);
         Err(Error::JournalUnsupported)
     }
 }
@@ -424,7 +700,7 @@ fn parse_public_outputs(paths: Vec<String>) -> Result<Option<PublicOutputs>, Err
         .map_err(|_| Error::InvalidPublicOutput)
 }
 
-fn parse_id(text: &str) -> Result<Id, Error> {
+pub(crate) fn parse_id(text: &str) -> Result<Id, Error> {
     text.strip_prefix("req_")
         .unwrap_or(text)
         .parse()
@@ -467,6 +743,55 @@ fn repository(value: &str) -> Result<Repository, Error> {
         RepositoryError::UnsupportedHost => Error::UnsupportedHost,
         RepositoryError::InvalidName => Error::SourceDecisionRequired,
     })
+}
+
+#[cfg(unix)]
+fn parse_batch(
+    mut args: impl Iterator<Item = OsString>,
+    mut offline: bool,
+) -> Result<Invocation, Error> {
+    use crate::actions::batch::{MAX_TASKS, Request};
+
+    let (mut public, mut disposable, mut dry_run) = (false, false, false);
+    let (mut manifest, mut ceiling, mut headroom, mut seconds) = (None, None, None, None);
+    while let Some(arg) = args.next() {
+        let text = arg.to_str().ok_or(Error::InvalidOption)?;
+        let (flag, inline) = text
+            .split_once('=')
+            .map_or((text, None), |(k, v)| (k, Some(v)));
+        match flag {
+            "--public" => set_flag(&mut public, inline)?,
+            "--disposable" => set_flag(&mut disposable, inline)?,
+            "--dry-run" => set_flag(&mut dry_run, inline)?,
+            "--offline" => set_flag(&mut offline, inline)?,
+            "--manifest" => manifest = Some(once(manifest, inline_or_next(inline, &mut args)?)?),
+            "--ceiling" => ceiling = Some(once(ceiling, inline_or_next(inline, &mut args)?)?),
+            "--headroom" => headroom = Some(once(headroom, inline_or_next(inline, &mut args)?)?),
+            "--timeout" => seconds = Some(once(seconds, inline_or_next(inline, &mut args)?)?),
+            _ => return Err(Error::InvalidOption),
+        }
+    }
+    if !public || !disposable || (offline && !dry_run) {
+        return Err(Error::BatchOptInRequired);
+    }
+    let ceiling = ceiling
+        .as_deref()
+        .and_then(|n| bounded_number(n, 1..=MAX_TASKS as u64))
+        .ok_or(Error::InvalidBatchCapacity)?;
+    let headroom = bounded_number(headroom.as_deref().unwrap_or("0"), 0..=ceiling - 1)
+        .ok_or(Error::InvalidBatchCapacity)?;
+    let seconds = bounded_number(seconds.as_deref().unwrap_or("300"), 1..=3600)
+        .ok_or(Error::InvalidWaitTimeout)?;
+    Ok(Invocation::Batch(Request {
+        manifest: manifest
+            .filter(|path| !path.is_empty())
+            .ok_or(Error::OptionValueRequired)?
+            .into(),
+        ceiling: ceiling as usize,
+        headroom: headroom as usize,
+        timeout: std::time::Duration::from_secs(seconds),
+        dry_run,
+    }))
 }
 
 fn parse_snapshot(

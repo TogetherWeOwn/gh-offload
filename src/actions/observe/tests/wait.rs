@@ -409,3 +409,44 @@ fn wait_handles_sigint_in_a_subprocess() {
         assert!(stdout.contains(&format!("gh-offload wait req_{ID} to reconnect")));
     });
 }
+
+#[test]
+fn wait_allows_bounded_initial_visibility_lag_only() {
+    let absent = || Reply::new(RUN, 404, "", REDACT);
+    let replies = [absent(), absent()]
+        .into_iter()
+        .chain(completed("cancelled"))
+        .collect();
+    loopback(true, replies, |_| {
+        let clock = FakeClock::new(None);
+        let (stdout, _) = wait(Format::Json, 30, &clock, 130);
+        assert_eq!(records(&stdout)[0]["outcome"], "cancelled");
+        assert_eq!(clock.elapsed.get(), Duration::from_secs(3));
+    });
+    loopback(true, (0..4).map(|_| absent()).collect(), |_| {
+        let clock = FakeClock::new(None);
+        let (stdout, _) = wait(Format::Json, 30, &clock, 3);
+        assert_eq!(
+            records(&stdout)[0]["error"]["reason"],
+            "missing_or_inaccessible"
+        );
+        assert_eq!(clock.elapsed.get(), Duration::from_secs(7));
+    });
+    loopback(
+        true,
+        queued().into_iter().chain([absent()]).collect(),
+        |_| {
+            let (stdout, _) = wait(Format::Json, 30, &FakeClock::new(None), 3);
+            assert_eq!(
+                records(&stdout)[0]["error"]["reason"],
+                "missing_or_inaccessible"
+            );
+        },
+    );
+    loopback(true, vec![absent()], |_| {
+        let clock = FakeClock::new(Some(Duration::from_millis(100)));
+        let (stdout, _) = wait(Format::Json, 30, &clock, 130);
+        assert_eq!(records(&stdout)[0]["error"]["reason"], "wait_interrupted");
+        assert_eq!(clock.elapsed.get(), Duration::from_millis(100));
+    });
+}

@@ -7,17 +7,119 @@ gh-offload doctor
 gh-offload doctor --repo TogetherWeOwn/gh-offload --json
 gh-offload run --dry-run --offline --jsonl --repo TogetherWeOwn/gh-offload \
   --sha a400234dcb6b577818ac2bb612d376fb6b25a0b5 -- cargo test --locked
-gh-offload agent --provider codex --offline --repo TogetherWeOwn/gh-offload
 ```
 
+- [`private`](protected.md) previews, submits, and recovers a synthetic private command on Linux and macOS. This path requires separate storage setup and has no public fallback.
 - `doctor` can check the metadata credential alone. Add `--repo OWNER/PROJECT` to check a repository and its expected workflow. Add `--sha FULL_COMMIT` to check a specific commit.
+- [`source inspect --sha FULL_SHA`](source.md) checks which changes a fresh checkout would miss in a trusted local Git worktree. Inspection is offline.
 - `init --repo OWNER/PROJECT` checks the workflow setup for a public GitHub.com project. See [Preview repository setup](#preview-repository-setup).
 - `run --dry-run` requires one GitHub.com `OWNER/PROJECT`, a full 40-character commit SHA, and a nonempty executable after `--`. Quote arguments as needed for your shell. The CLI treats the resulting argument vector literally. It reports the argument count and redacts all elements, including the executable.
 - `--offline` skips network and credential reads. The result marks GitHub metadata unknown. A syntactically valid offline preview can still return exit 0.
-- `snapshot create|list|show|remove` manages local snapshots on Linux, macOS, and Windows. Select a saved alias or exact digest with `run --dry-run --snapshot NAME|sha256:DIGEST` to preview it offline. [Read the snapshot commands and recipe reference](snapshots.md).
+- [`batch`](batch.md) previews or schedules a manifest of independent public checks on Unix. Retain the manifest and request IDs for reconnection.
+- `snapshot create|list|show|remove` manages local snapshots on Linux, macOS, and Windows. Select a saved alias or exact digest with `run --dry-run --snapshot NAME|sha256:DIGEST` to preview it offline. Live public checks accept a native or [container](container.md) Linux x64 snapshot with `--approve-snapshot sha256:DIGEST`. [Read the snapshot commands and recipe reference](snapshots.md).
 - `--public` acknowledges publication of the command, arguments, run metadata, and output. In a dry run it records the acknowledgement for the preview.
-- `agent --provider codex|claude-code|antigravity` uses known visibility to explain the applicable refusal. The optional `--prompt-stdin` flag is recognized so callers can inspect the refusal without the CLI consuming their input.
+- `agent --provider codex --stdio` serves the [agent's GitHub Actions tool](agent-actions.md) for a preapproved disposable public check. Codex control and sign-in stay local.
+- [Run Codex on a GitHub machine](#run-codex-on-a-github-machine) with `agent --provider codex`. The `claude-code` and `antigravity` providers still explain why they cannot run and leave stdin unread.
 - `--help` and `--version` describe the local binary.
+
+## Run Codex on a GitHub machine
+
+**Only submit public work.** The dispatch repository publishes the prompt, reply, and patch in its Actions run. The artifact also includes the transcript and stderr. Keep secrets and unpublished code out of the prompt. Use `--public` to acknowledge publication, including when you read the prompt from stdin.
+
+Use the Linux or macOS client. Set `GH_OFFLOAD_GITHUB_TOKEN` through your secret manager. The token needs metadata, contents and Actions variables read access and Actions write access on the target repository. Use Actions read access to follow the run and download results. Before reading stdin, the CLI checks public visibility, the enrolled repository ID and the installed workflow bytes. It refuses private, internal, and unverified targets. You cannot dispatch offline.
+
+```sh
+gh-offload agent --provider codex --repo OWNER/NAME --public -- Fix the failing test
+gh-offload agent --provider codex --repo OWNER/NAME --public --ref topic/fix \
+  --model gpt-6.2-sol --effort max --timeout 30 --detach --prompt-stdin < prompt.txt
+```
+
+Choose one prompt source. The CLI joins words after `--` with spaces. Use `--prompt-stdin` to preserve line breaks. The prompt must be nonempty UTF-8. GitHub [limits the combined workflow inputs](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onworkflow_dispatchinputs) to 65,535 characters. The CLI uses a conservative 65,535-byte limit on the UTF-8 JSON for all inputs, including the job ID, settings and escaped characters. If the inputs are too large, the CLI refuses them before saving a request or dispatching a job.
+
+GitHub checks out the target's default branch unless you select `--sha FULL_SHA` with 40 hexadecimal digits or `--ref REF` with a branch, tag, or commit. Local edits stay on your machine. Set `--model MODEL` and `--effort LEVEL` independently for each task. Supported effort names are `low`, `medium`, `high`, `xhigh`, `max`, `ultra` and `persistent`. The chosen model must support the requested level. Omit either flag to keep its default. Explicitly empty values for `--ref` or `--model` are rejected.
+
+The runner timeout defaults to 60 minutes and accepts 5 to 300 whole minutes. The attached client allows five extra minutes for queueing and collection. If the client times out, reconnect with the same request ID.
+
+[Prepare the target project](#prepare-a-repository-for-codex) before its first job. [GitHub's Actions terms](https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features#actions) tie hosted work to the software project associated with the workflow repository. The run URL, logs and artifacts belong to the target project. The job checks out one commit under `work/`.
+
+For a [pull request review](../.agents/skills/gh-offload/references/codex.md#review-a-pull-request), pin the head with `--sha`. Include the exact comparison SHAs in the prompt and state whether Codex may fetch them from the same public repository. Verify `repo` and `base_sha` in `result.json`. Here `base_sha` is the checked-out PR head. Check `stderr.txt` and `transcript.txt` for command output. Treat any unverified comparison as incomplete, even with exit 0.
+
+Omit `--via` and unset `GH_OFFLOAD_AGENT_REPO`. For compatibility, `--via` takes precedence over that variable. If set, the effective value must match `--repo`. A conflicting value stops dispatch. Existing request IDs still resolve on their original host. Never submit the prompt again to move an existing job.
+
+By default the CLI waits, prints Codex's reply, and saves the files under `./gh-offload-results/REQUEST_ID/`. Inspect `changes.patch` before applying it. The CLI leaves your checkout unchanged. With `--detach`, stdout gives the request ID or a structured acknowledgement. Use that ID on the same machine to reconnect.
+
+```sh
+gh-offload status REQUEST_ID
+gh-offload wait REQUEST_ID --timeout 600 --jsonl
+gh-offload fetch REQUEST_ID --output ./codex-result
+```
+
+The private journal stores the request ID, repositories, target ref, and a SHA-256 digest of the prompt. The request ID doubles as the workflow job ID. If the dispatch response is lost, use the same ID with `status`, `wait`, or `fetch`. These commands use only GET requests. They look for the exact run title `codex REQUEST_ID` until the CLI saves a binding. A search that reaches GitHub's 1,000-run limit, has inconsistent pagination or yields no match leaves the outcome unknown. Once GitHub acknowledges a run, the CLI keeps that run ID even when its details are temporarily unavailable. Attached runs and `wait` try up to 15 reads for a delayed run or title. They require a matching title, repository, run ID and first attempt before collecting results. Multiple matches report a conflict. Starting `agent` again creates a new request.
+
+Online `status` reports the workflow state. `wait` follows it and checks for the result artifact on completion. Its local timeout is in seconds and defaults to 300. Both leave `exit_code` null. Use `fetch` to download `codex-result-REQUEST_ID`. Omit `--output` to use the default directory, or choose a fresh directory under an existing parent. The workflow requests seven days of retention.
+
+The files are `reply.md`, `changes.patch`, `transcript.txt`, `result.json`, and `stderr.txt`. A failed Codex process can leave no reply. The files can total up to 64 MiB, with limits of 1 MiB for the reply and 16 KiB for the receipt. The CLI checks the archive digest, filenames, sizes, and receipt identity before publishing files. For a full commit SHA, the reported checkout must match that exact revision. A repeat fetch downloads the archive again and verifies the existing directory before accepting it.
+
+Attached runs and `fetch` return `codex_exit` from `result.json`. Structured results report `command_exited`, the numeric `exit_code`, and saved paths in `outputs`. A completed workflow without a valid result artifact leaves the outcome unknown and returns 3.
+
+GitHub can upload a partial archive after a cancellation or timeout. If the artifact is missing or fails validation, the CLI names the interruption in `error.message`. Check `provider.conclusion` for `cancelled` or `timed_out`. The Codex exit stays unknown. Treat the task as incomplete and inspect the original run before starting another job.
+
+### Codex Fast mode
+
+Use `--model gpt-6.3-astra --fast` for one new remote Codex job. This works with either client. Effort remains independent. Omit `--fast` to leave the service tier unset. [Fast can use more plan allowance](https://developers.openai.com/codex/speed/).
+
+```sh
+gh-offload agent --provider codex --public --repo OWNER/NAME \
+  --sha FULL_SHA --model gpt-6.3-astra --fast --effort high -- Run the unit tests
+```
+
+The workflow passes `-c 'service_tier="fast"'` to that Codex process. [Codex sends `priority`](https://developers.openai.com/codex/config-reference/#service_tier) in its request. The runner log confirms the request. Actual service depends on the provider. The flag does not change saved settings or existing jobs.
+
+Upgrade clients first. Each row of [the compatibility list](../scripts/codex-workflows.sha256) pairs the bundled workflow SHA-256 with its approved predecessor. The previous workflow accepts ordinary jobs only. Fast requires the exact current workflow. If preflight reports `fast_workflow_required`, update the target workflow before submitting. To roll back, omit the flag and restore the previous workflow through a pull request. Keep the updated clients for recovery by request ID.
+
+### Prepare a repository for Codex
+
+1. Open a reviewed pull request adding [codex-agent.yml](../.github/workflows/codex-agent.yml) unchanged under `.github/workflows/` on the target's default branch. Keep branch protections and existing review requests. If a workflow with that name already exists, stop and reconcile it with its owner.
+2. Protect the target's `codex-live` environment. Allow only the reviewed default branch and retain required reviewers. Review who can write workflows and dispatch jobs. The selected checkout and the prompt must be trusted. The agent has full access to the disposable runner.
+3. Set the environment secrets `NETBIRD_MANAGEMENT_URL`, `NETBIRD_SETUP_KEY` and `SWITCHER_CLIENT_JSON` through the operator's approved secret manager. Use a CI-only network key and a revocable pairing. Verify `SWITCHER_HOST` if the server address differs. Never put credentials in the workflow, prompt or dispatch inputs.
+4. After the merge and environment checks, set the repository Actions variable `GH_OFFLOAD_CODEX_REPO_ID` to the target's numeric GitHub repository ID. The workflow compares it with the running repository. Leave it unset until ready. Both clients check exact workflow bytes. See [Fast mode](#codex-fast-mode) for rolling upgrades. Review updates before upgrading.
+5. Submit one approved public development check against a known commit in that project. Verify the run URL, receipt, base SHA and result. Fetch twice with the same ID. If anything is missing, hold new jobs and reconnect. Removing the variable disables new submissions without affecting saved requests.
+
+### GitHub API capacity for Codex
+
+The Rust CLI reports GitHub's last known quota in `github_quota` when headers are available. `limit` and `remaining` count requests. `resource` names the budget. `reset_at` and `retry_at` are Unix seconds. Missing values are null. A positive count without a reset can be combined with a later reset from a sibling process. Until then, `partial_until` gives the local expiry of the partial reading in Unix seconds. On a throttle, check `error.retry_after_seconds` before reconnecting. These fields describe GitHub API calls, separate from the model provider's usage.
+
+For a secondary limit without server timing guidance, waiters back off for at least one minute. Repeated secondary limits increase the delay exponentially, with at most three retries per invocation.
+
+With 64 or fewer requests left and a known future reset, periodic run checks pause even outside the notification feed. Explicit verification can still use the remaining budget. If the count is too low to dispatch and GitHub gives no reset time, the reported delay includes the local expiry of that partial reading.
+
+An attached submission can wait up to five minutes to restart the read-only preflight. Detached submissions return a refusal immediately if the known budget is too low. The client never automatically retries a dispatch POST. Keep the original request ID if submission is uncertain. Attached jobs and `wait` resume throttled GitHub reads when the delay fits the remaining local wait time. A longer delay, Ctrl-C or a timeout leaves the remote job alone. Reconnect with the original ID.
+
+If artifact storage throttles a download, the CLI stops and reports the longer of the storage and GitHub API delays in `error.retry_after_seconds`. Wait that long, then run `gh-offload fetch <request-id>` with the original ID. Other jobs can still use the available GitHub API quota.
+
+For multiple T3 Code threads on one machine, configure the [optional Rust completion monitor](../services/monitor/README.md). Use one private data directory for processes sharing a GitHub installation budget. With the monitor, prefer `wait` over loops of `status` calls. An event triggers another GitHub check. It cannot certify a result. The shell helper does its own polling.
+
+### When Codex hits a limit
+
+The runner starts Codex once. If Codex exits, the workflow attempts to upload the result, diagnostics, and any partial patch. A cancelled job or hard timeout can leave no result. A local wait timeout only detaches the client.
+
+For attached runs or `fetch`, capture JSON even on a nonzero exit. A verified nonzero Codex exit includes an advisory `codex_failure` object and `next_action`. For example, a provider that reports a delay in seconds can produce this field.
+
+```json
+{"codex_failure":{"reason":"rate_limited","retry_after_seconds":25,"patch_available":true}}
+```
+
+The CLI checks the last Codex error line in `stderr.txt`. HTTP 429 can indicate either throttling or an account limit. An explicit quota error such as `insufficient_quota` in the provider's error code or type takes precedence over the status. A message can be missing, misleading, or quoted from a tool. The receipt controls the exit code. The hint never starts a job.
+
+| Reason | Next step |
+| --- | --- |
+| `rate_limited` | Pause submissions. Honor the provider's delay. A null delay means the CLI has no reliable number of seconds. |
+| `usage_limit` | Check the account's reset time or available capacity before starting more work. |
+| `provider_refusal` | Stop and report the refusal. Do not retry the task or bypass safeguards. |
+| `unknown` | Inspect the transcript and diagnostics before deciding whether to retry. |
+
+If `patch_available` is true, inspect the saved patch first. A new dispatch starts a fresh job. Reconnect with the same ID for GitHub read errors, missing acknowledgements, or an unfinished run. A GitHub API rate limit is separate from a Codex failure.
+
 
 ## Preview repository setup
 
@@ -59,7 +161,7 @@ In `--json` or `--jsonl`, read the file and approval from `setup.state.preview.c
 
 ## Metadata and prerequisites
 
-The CLI uses direct HTTPS to `api.github.com` with bundled trust roots and REST version `2026-03-10`. Proxies and redirects are disabled. Read-only commands use GET. Preview checks the repository, the requested SHA, and whether GitHub lists `.github/workflows/gh-offload.yml`. Live dispatch also checks the exact workflow bytes and current ref. Offline mode uses no cached approvals. [Repositories](https://docs.github.com/en/rest/repos/repos?apiVersion=2026-03-10#get-a-repository), [commits](https://docs.github.com/en/rest/commits/commits?apiVersion=2026-03-10#get-a-commit), and [workflows](https://docs.github.com/en/rest/actions/workflows?apiVersion=2026-03-10#get-a-workflow).
+The CLI uses direct HTTPS to `api.github.com` with bundled trust roots and REST version `2026-03-10`. Proxies and redirects are disabled. Read-only commands use GET. Preview checks the repository, the requested SHA, and whether GitHub lists `.github/workflows/gh-offload.yml`. Disposable check dispatch also checks the exact workflow bytes and current ref. Offline mode uses no cached approvals. [Repositories](https://docs.github.com/en/rest/repos/repos?apiVersion=2026-03-10#get-a-repository), [commits](https://docs.github.com/en/rest/commits/commits?apiVersion=2026-03-10#get-a-commit), and [workflows](https://docs.github.com/en/rest/actions/workflows?apiVersion=2026-03-10#get-a-workflow).
 
 Online mode reads only `GH_OFFLOAD_GITHUB_TOKEN` for authentication. Set it in the process environment through your approved secret manager. Use a short-lived GitHub user token or installation token limited to the intended repositories. Private previews need read access to repository metadata, contents for the SHA, and Actions for the workflow check. GitHub may hide an inaccessible resource behind a 404 and may omit a resolvable user ID for an installation credential. The CLI reports those observations as unknown. Unset the variable to use anonymous public reads. [Authenticated user](https://docs.github.com/en/rest/users/users?apiVersion=2026-03-10#get-the-authenticated-user).
 
@@ -102,6 +204,46 @@ The runner collects regular files at these paths after the command returns, incl
 
 The artifact `gh-offload-outputs-v1-RUN_ID-ATTEMPT.zip` contains `manifest.json` and members named `file-01` through `file-08` in sorted selection order. The [manifest schema](../schema/public-outputs-v1.json) records the request, attempt, workflow and source revisions, and each member's exact path, byte count, and SHA-256 digest. The archive stores bytes without the original file permissions. View the artifact on the GitHub Actions run page or retrieve the verified files with [fetch](#fetch-selected-public-files).
 
+### Submit with a GitHub App installation
+
+Add `--github-app-installation` to the detached public command when your trusted launcher supplies a dedicated installation token in `GH_OFFLOAD_GITHUB_TOKEN` and its verified grant in `GH_OFFLOAD_TRUSTED_APP_GRANT`. The reviewed workflow must already pin the numeric ID of the app's bot account and approve the source SHA. The regular user mode checks the user's repository push permission.
+
+The CLI checks the token's single-repository scope using GitHub's installation repository list. It checks the public, non-fork repository, discovered app and bot identity, enabled Actions, and exact workflow policy before dispatch. It binds a run only after GitHub identifies both the actor and triggering actor as the pinned bot.
+
+Use the same opt-in flag and request ID when repeating `run`. For online recovery with `status`, status refresh, and `wait`, supply a current token and grant for the same installation. A saved binding can be read locally. The CLI's cancellation command requires a user-submitted run.
+
+#### Trusted launcher handoff
+
+The trusted launcher must verify its approved app, app owner, installation, and repository owner against GitHub's installation and app APIs. It must derive the grant from GitHub's successful issuance of the exact token passed to the CLI. Scope that token to the one approved repository and to Actions write, Administration read, Contents read, and Metadata read. Administration read is required to verify that Actions is enabled. Use the grant for development of the approved repository. [Token issuance](https://docs.github.com/en/rest/apps/apps?apiVersion=2026-03-10#create-an-installation-access-token-for-an-app) · [Repository Actions settings](https://docs.github.com/en/rest/actions/permissions#get-github-actions-permissions-for-a-repository)
+
+The installation token can list its repository access. Installation identity is available to the issuer via app-authenticated endpoints, and effective permissions are part of the issuance response. The app registration's permissions describe the app. A token can carry a narrower grant. If your trusted launcher cannot verify and pass the issuance metadata, the CLI refuses installation-mode dispatch. [Installation repository list](https://docs.github.com/en/rest/apps/installations?apiVersion=2026-03-10#list-repositories-accessible-to-the-app-installation) · [App-authenticated repository installation](https://docs.github.com/en/rest/apps/apps?apiVersion=2026-03-10#get-a-repository-installation-for-the-authenticated-app)
+
+Pass one JSON object in `GH_OFFLOAD_TRUSTED_APP_GRANT`. The environment must be controlled by the verified launcher. Keep both variables out of prompts and repository configuration. The following shape uses synthetic values.
+
+```json
+{
+  "version": 1,
+  "identity": {
+    "installation_id": 935,
+    "app_id": 707,
+    "app_owner_id": 824,
+    "repository_owner_id": 146
+  },
+  "repository_id": 11,
+  "app_slug": "synthetic-runner",
+  "expires_at": "2026-12-31T12:00:00Z",
+  "token_sha256": "<64 lowercase hexadecimal digits>",
+  "permissions": {
+    "actions": "write",
+    "administration": "read",
+    "contents": "read",
+    "metadata": "read"
+  }
+}
+```
+
+Use GitHub's RFC 3339 expiration and hash the exact bearer token bytes with SHA-256, excluding the `Bearer ` prefix and any newline. The CLI uses the hash to match the grant to the token. It looks up the numeric bot ID on GitHub and checks that ID against the reviewed workflow. [GitHub's bot identity lookup example](https://github.com/actions/create-github-app-token#configure-git-cli-for-an-apps-bot-user)
+
 ## Find an interrupted submission
 
 ```sh
@@ -113,7 +255,7 @@ Use the original 32-digit hexadecimal request ID. The `req_` prefix is optional.
 
 On Unix, status looks for `journal-v1` under the same per-user data directory used for snapshots. Set `GH_OFFLOAD_DATA_DIR` to an absolute path to override it. The usual base directory is `$XDG_DATA_HOME/gh-offload` or `~/.local/share/gh-offload` on Linux and `~/Library/Application Support/gh-offload` on macOS. Use a private, local journal owned by your user. Looking up an absent request creates no directory or record. Windows returns `journal_unsupported`.
 
-Status uses the repository recorded in the claim. It returns a saved run and attempt without network access. Otherwise it searches the original submission window with bounded GitHub Actions HTTPS GET requests. It saves a binding only after checking the matching run and all pages. Public runs can be read anonymously. For private runs, provide an approved credential with Actions read access through `GH_OFFLOAD_GITHUB_TOKEN`. Offline status skips both network and credential reads. [List workflow runs for a workflow](https://docs.github.com/en/rest/actions/workflow-runs?apiVersion=2026-03-10#list-workflow-runs-for-a-workflow).
+Status uses the repository recorded in the claim. It returns a saved run and attempt without network access. Otherwise it searches the original submission window with bounded GitHub Actions HTTPS GET requests. It saves a binding only after checking the matching run and all pages. Recovery for GitHub App submissions needs the [trusted launcher handoff](#trusted-launcher-handoff). Other public runs can be read anonymously. For private runs, provide an approved credential with Actions read access through `GH_OFFLOAD_GITHUB_TOKEN`. Offline status skips both network and credential reads. [List workflow runs for a workflow](https://docs.github.com/en/rest/actions/workflow-runs?apiVersion=2026-03-10#list-workflow-runs-for-a-workflow).
 
 Status returns `bound` with `remote.run_id`, `remote.attempt`, and `remote.url` when it identifies the original attempt. The task exit remains unknown. Exit 3 means the submission is unresolved. Use `error.code` to distinguish a missing claim, conflicting evidence, and an uncertain submission. For uncertain submissions, `error.reason` describes limits such as delayed visibility, inaccessible runs, incomplete pages, or rate limiting. An empty listing leaves submission uncertain. Repeat status with the original ID to check for delayed visibility. A conflicting match stays on hold in the journal.
 
@@ -214,12 +356,12 @@ GitHub's upload action uses the exact filename for a single-file `archive: false
 
 ## Result contract
 
-`--json` writes one object with `schema_version: 1`. `--jsonl` adds `sequence` and `event` to the object. Only `wait` can emit more than one record. Both formats cover parse errors and refusals. Place format flags before the command delimiter `--`.
+`--json` writes one object with `schema_version: 1`. `--jsonl` adds `sequence` and `event` to the object. Both `wait` and attached Codex runs can emit progress before the final record. Both formats cover parse errors and refusals. Place format flags before the command delimiter `--`.
 
 | Process exit | Typed outcome |
 | --- | --- |
 | 0–255 | `command_exited` with the verified child exit |
-| 0 | `diagnosed`, `previewed`, `snapshot`, `bound`, `setup_pull_verified`, `cancellation_ready`, `finished`, `logs_read`, `fetched`, `help`, or `version` |
+| 0 | `diagnosed`, `previewed`, `snapshot`, `submitted`, `bound`, `setup_pull_verified`, `cancellation_ready`, `finished`, `logs_read`, `fetched`, `help`, or `version` |
 | 2 | `refused` |
 | 3 | `unknown` when the requested observation or command result is unresolved, or `command_signaled` |
 | 4 | `infrastructure_failure` for a verified child start failure or a local request ID, journal, or snapshot store failure. Output failure also exits 4. |
@@ -228,4 +370,4 @@ GitHub's upload action uses the exact filename for a single-file `archive: false
 
 The result includes `request_id`, `backend`, `repo_id`, `source`, `snapshot_digest`, `remote`, `phase`, `outcome`, `exit_code`, `outputs`, `error`, and `next_action`. Provider IDs are strings. An available dry run includes authentication, repository and workflow observations, and a plan. Its request ID is for correlation. A verified numeric child exit appears in `exit_code`. Other records leave it null. A saved binding supplies the `remote` run and attempt.
 
-Snapshot creation, inspection, and dry runs with a selected snapshot report its exact revision in `snapshot_digest`. Other results leave this field null. A snapshot dry run also reports the requested platform in `snapshot.platform`.
+Snapshot creation, inspection, previews, successful submissions and bound status records with a selected snapshot report its revision in `snapshot_digest`. The field can be null on other records. A snapshot dry run also reports the requested platform in `snapshot.platform`.

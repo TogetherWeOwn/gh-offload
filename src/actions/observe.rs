@@ -32,7 +32,9 @@ pub(crate) struct Timeline {
     pub(crate) run: Progress,
     pub(crate) jobs: Vec<Job>,
     #[serde(skip)]
-    workflow_sha: CommitSha,
+    pub(super) workflow_sha: CommitSha,
+    #[serde(skip)]
+    pub(crate) jobs_loaded: bool,
     #[serde(skip)]
     expects_public_outputs: bool,
 }
@@ -147,6 +149,30 @@ impl PublicOutputCollection {
 }
 
 impl Timeline {
+    pub(crate) fn into_status(self) -> Option<String> {
+        self.run.state.status
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn workflow(state: State, sha: &str) -> Result<Self, ReadIssue> {
+        let workflow_sha = CommitSha::parse(sha).ok_or(ReadIssue::InvalidResponse)?;
+        state.validate()?;
+        if state.status.is_none() {
+            return Err(ReadIssue::InvalidResponse);
+        }
+        Ok(Self {
+            run: Progress {
+                state,
+                started_at: None,
+                completed_at: None,
+            },
+            jobs: Vec::new(),
+            jobs_loaded: false,
+            workflow_sha,
+            expects_public_outputs: false,
+        })
+    }
+
     fn public_job(&self) -> Option<&Job> {
         match self.jobs.as_slice() {
             [job] if job.public_check => Some(job),
@@ -410,10 +436,23 @@ pub(crate) struct Observer<'a> {
 
 impl<'a> Observer<'a> {
     pub(crate) fn new(record: &'a Record, binding: RunBinding) -> Result<Self, ReadIssue> {
+        Self::with_budget(record, binding, || Ok(None))
+    }
+
+    pub(crate) fn with_budget(
+        record: &'a Record,
+        binding: RunBinding,
+        budget: impl Fn() -> Result<Option<Duration>, ReadIssue>,
+    ) -> Result<Self, ReadIssue> {
+        let repository = record.repository();
+        let reader = match record.installation_http(budget)? {
+            Some(http) => AttemptReader::with_http(repository, binding, http),
+            None => AttemptReader::new(repository, binding)?,
+        };
         Ok(Self {
             record,
             binding,
-            reader: AttemptReader::new(record.repository(), binding)?,
+            reader,
         })
     }
 
@@ -476,6 +515,7 @@ fn read_timeline(
             completed_at: None,
         },
         jobs,
+        jobs_loaded: true,
         workflow_sha,
         expects_public_outputs: record.expects_public_outputs(),
     })

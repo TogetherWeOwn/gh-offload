@@ -18,6 +18,8 @@ mod actions;
 pub(crate) mod artifacts;
 #[cfg(unix)]
 pub(crate) mod logs;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod monitor;
 #[cfg(unix)]
 pub(crate) mod observe;
 mod storage;
@@ -54,6 +56,9 @@ impl Credential {
 }
 
 pub(crate) struct Http {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) monitor: monitor::Monitor,
+    exhausted: std::cell::Cell<bool>,
     agent: Agent,
     credential: Option<Credential>,
 }
@@ -61,8 +66,45 @@ pub(crate) struct Http {
 impl Http {
     pub(super) fn new(credential: Option<Credential>) -> Self {
         Self {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            monitor: monitor::Monitor::default(),
+            exhausted: std::cell::Cell::new(false),
             agent: Self::config(TlsConfig::default()).into(),
             credential,
+        }
+    }
+
+    pub(crate) fn exhausted(&self) -> bool {
+        self.exhausted.get()
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn for_codex() -> Result<Self, ReadIssue> {
+        let mut http = Self::authenticated()?;
+        http.monitor = monitor::Monitor::open();
+        Ok(http)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn resume_after_limit(
+        &self,
+        timing: &crate::wait::Timing<'_, impl crate::wait::Clock>,
+        dispatch: bool,
+    ) -> Result<bool, ReadIssue> {
+        let resume = self.monitor.retry(timing, dispatch)?;
+        if resume {
+            self.exhausted.set(false);
+        }
+        Ok(resume)
+    }
+
+    fn note_quota(&self, status: StatusCode, headers: &HeaderMap, secondary: bool) {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        self.monitor.observe(status, headers, secondary);
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let _ = (status, secondary);
+        if exhausted(headers) {
+            self.exhausted.set(true);
         }
     }
 
@@ -81,6 +123,21 @@ impl Http {
 
     pub(super) fn has_credential(&self) -> bool {
         self.credential.is_some()
+    }
+
+    #[cfg(unix)]
+    pub(super) fn matches_installation_token(&self, expected_sha256: &str) -> bool {
+        use sha2::{Digest, Sha256};
+        use std::fmt::Write;
+
+        self.credential.as_ref().is_some_and(|credential| {
+            let token = &credential.0.as_bytes()[b"Bearer ".len()..];
+            let mut hex = String::with_capacity(64);
+            for byte in Sha256::digest(token) {
+                write!(hex, "{byte:02x}").expect("write to string");
+            }
+            token.starts_with(b"ghs_") && hex == expected_sha256
+        })
     }
 
     #[cfg(unix)]
@@ -141,11 +198,29 @@ impl Http {
             .header("Authorization", credential.0.clone())
             .send(body.as_slice())
             .map_err(|_| ReadIssue::TransportFailure)?;
+        let body = read_body(&mut response, MAX_JSON);
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let secondary = false;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let secondary = self.monitor.active
+            && response.status() == StatusCode::FORBIDDEN
+            && body.as_ref().is_ok_and(|bytes| secondary_limit(bytes));
+        self.note_quota(response.status(), response.headers(), secondary);
         Ok(super::PostResponse {
-            issue: check_status(response.status(), response.headers()).err(),
+            issue: if secondary {
+                Some(ReadIssue::RateLimited)
+            } else {
+                check_status(response.status(), response.headers()).err()
+            },
             status: response.status().as_u16(),
-            body: read_body(&mut response, MAX_JSON)?,
+            body: body?,
         })
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn run_metadata(&self, path: &str, budget: Duration) -> Result<Vec<u8>, ReadIssue> {
+        let mut response = self.get_response_with_budget(path, JSON, Some(budget))?;
+        read_body(&mut response, crate::actions::PAGE_BYTES)
     }
 
     pub(super) fn get(&self, endpoint: Endpoint<'_>) -> Result<Vec<u8>, ReadIssue> {
@@ -153,16 +228,20 @@ impl Http {
     }
 
     pub(super) fn get_path(&self, path: &str, media_type: &str) -> Result<Vec<u8>, ReadIssue> {
-        let mut response = self.get_response(path, media_type)?;
-        read_body(&mut response, 256 * 1024)
+        self.get_path_with_budget(path, media_type, None)
     }
 
-    fn get_response(
+    pub(crate) fn get_path_with_budget(
         &self,
         path: &str,
         media_type: &str,
-    ) -> Result<Response<ureq::Body>, ReadIssue> {
-        self.get_response_with_budget(path, media_type, None)
+        budget: Option<Duration>,
+    ) -> Result<Vec<u8>, ReadIssue> {
+        let mut response = self.get_response_with_budget(path, media_type, budget)?;
+        if self.exhausted() {
+            return Err(ReadIssue::RateLimited);
+        }
+        read_body(&mut response, 256 * 1024)
     }
 
     fn get_response_with_budget(
@@ -198,7 +277,22 @@ impl Http {
                 .timeout_global(Some(budget.min(HTTP_TIMEOUT)))
                 .build();
         }
-        request.call().map_err(|_| ReadIssue::TransportFailure)
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        self.monitor.admit_get()?;
+        let response = request.call().map_err(|_| ReadIssue::TransportFailure)?;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let mut response = response;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if self.monitor.active
+            && response.status() == StatusCode::FORBIDDEN
+            && !backoff_requested(response.status(), response.headers())
+            && read_body(&mut response, 8192).is_ok_and(|body| secondary_limit(&body))
+        {
+            self.note_quota(response.status(), response.headers(), true);
+            return Err(ReadIssue::RateLimited);
+        }
+        self.note_quota(response.status(), response.headers(), false);
+        Ok(response)
     }
 }
 
@@ -211,21 +305,41 @@ fn read_body(response: &mut Response<ureq::Body>, limit: usize) -> Result<Vec<u8
         .map_err(|_| ReadIssue::InvalidResponse)
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn secondary_limit(bytes: &[u8]) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Message {
+        message: String,
+    }
+    bytes.len() <= 8192
+        && serde_json::from_slice::<Message>(bytes).is_ok_and(|m| {
+            m.message
+                .to_ascii_lowercase()
+                .starts_with("you have exceeded a secondary rate limit")
+        })
+}
+
+fn exhausted(headers: &HeaderMap) -> bool {
+    headers
+        .get_all("x-ratelimit-remaining")
+        .iter()
+        .any(|value| value == "0")
+}
+
+fn backoff_requested(status: StatusCode, headers: &HeaderMap) -> bool {
+    status == StatusCode::TOO_MANY_REQUESTS
+        || exhausted(headers)
+        || headers.contains_key("retry-after")
+}
+
 fn check_status(status: StatusCode, headers: &HeaderMap) -> Result<(), ReadIssue> {
     match status.as_u16() {
         200 => Ok(()),
+        _ if backoff_requested(status, headers) => Err(ReadIssue::RateLimited),
         300..=399 => Err(ReadIssue::Redirected),
         401 => Err(ReadIssue::AuthenticationRequired),
-        403 if headers
-            .get("x-ratelimit-remaining")
-            .is_some_and(|value| value == "0")
-            || headers.contains_key("retry-after") =>
-        {
-            Err(ReadIssue::RateLimited)
-        }
         403 => Err(ReadIssue::Forbidden),
         404 => Err(ReadIssue::MissingOrInaccessible),
-        429 => Err(ReadIssue::RateLimited),
         _ => Err(ReadIssue::UnexpectedStatus),
     }
 }

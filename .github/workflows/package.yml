@@ -29,6 +29,23 @@ jobs:
           runner.os == 'Linux' && runner.arch == 'X64' && github.event_name == 'pull_request' &&
           github.repository == 'TogetherWeOwn/gh-offload' &&
           github.event.pull_request.head.repo.full_name == github.repository &&
-          github.head_ref == 'agents/antigravity-hosted' && github.base_ref == 'p5/combined-downloads'
+          github.head_ref == 'agents/antigravity-hosted' && github.base_ref == 'main'
         timeout-minutes: 5
         run: bash experiments/antigravity/run-pinned.sh
+
+  monitor:
+    name: Rust completion monitor
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/monitor
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy --target wasm32-unknown-unknown
+      - run: cargo +stable fmt --all -- --check
+      - run: cargo +stable test --locked
+      - run: cargo +stable clippy --locked --all-targets -- -D warnings
+      - run: cargo +stable clippy --locked --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo +stable build --release --locked --target wasm32-unknown-unknown
