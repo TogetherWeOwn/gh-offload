@@ -355,15 +355,15 @@ fn agent_decision(provider: Provider, visibility: Option<Visibility>) -> AgentDe
         ),
         (Codex, Some(Private | Internal)) => (
             Unproven,
-            "Codex subscription access and credential isolation on a fresh runner are unverified.",
+            "Codex subscription sign-in on a fresh runner remains unverified.",
         ),
         (ClaudeCode, Some(Public)) => (
             Unproven,
-            "Claude supports subscription runs in Actions. This public job needs verified credential isolation and private output.",
+            "Claude Code supports subscriptions on Actions. This job still needs verified sign-in, subscription billing and private output.",
         ),
         (ClaudeCode, Some(Private | Internal)) => (
             Unproven,
-            "Claude supports subscription runs in Actions. This job needs verified credential isolation.",
+            "Claude Code supports subscriptions on Actions. This job still needs verified sign-in and subscription billing.",
         ),
         (Antigravity, Some(Public)) => (
             Unproven,

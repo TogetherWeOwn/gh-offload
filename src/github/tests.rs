@@ -144,7 +144,7 @@ fn agent_refusals_cover_each_public_and_private_provider_pair() {
             ClaudeCode,
             "unproven",
             "private output",
-            "credential isolation",
+            "subscription billing",
         ),
         (
             Antigravity,
@@ -166,6 +166,15 @@ fn agent_refusals_cover_each_public_and_private_provider_pair() {
             let decision = &value["plan"]["task"]["decision"];
             assert_eq!(value["outcome"], "refused");
             assert_eq!(value["error"]["code"], "agent_unavailable");
+            let next_action = value["next_action"].as_str().unwrap();
+            assert!(next_action.contains("GitHub runner"));
+            assert!(!next_action.contains("locally"));
+            assert!(
+                !decision["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("credential isolation")
+            );
             assert_eq!(
                 decision["status"],
                 if private { "unproven" } else { public_status }

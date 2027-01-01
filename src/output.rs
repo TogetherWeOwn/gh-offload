@@ -293,7 +293,7 @@ impl Error {
             }
             Self::AgentOfflinePreview => Self::AgentOffline.message(),
             Self::AgentUnavailable => {
-                "Run the official client locally. For Codex public checks, see agent --stdio in --help."
+                "Check the provider's sign-in and output requirements for the GitHub runner before sending a prompt."
             }
             #[cfg(unix)]
             Self::AgentToolReadUnavailable => {
