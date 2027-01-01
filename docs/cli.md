@@ -138,6 +138,8 @@ The proposed setup requires a GitHub environment named `claude-smoke`, restricte
 
 Keep the job disabled. Live environment gating, subscription billing and the action's GitHub-visible output need separate owner-approved validation. The action has its own logging, including in normal mode. The local status tests cover only the reporting step. Private prompts and results require the planned private delivery path before use.
 
+The [signed-out Claude Code experiment](evidence/claude-cli-signed-out.md) checks the official CLI directly and through Harness Switch with a clean home and no network access.
+
 ## Preview repository setup
 
 1. Run `gh-offload init --repo OWNER/PROJECT`. GitHub Actions needs a workflow file to define the job the repository will allow. The command checks the repository and its default branch for `.github/workflows/gh-offload.yml`. Add `--dry-run` for the same read-only check.
