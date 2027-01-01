@@ -66,6 +66,7 @@ pub(crate) enum Error {
     RequestIdUnavailable,
     MetadataUnresolved,
     AgentUnavailable,
+    ClaudeSmokeBlocked,
     AgentToolProvider,
     AgentToolOptInRequired,
     #[cfg(unix)]
@@ -189,6 +190,9 @@ impl Error {
             Self::InvalidSetupApproval => "Copy the approval value from the reviewed init preview.",
             Self::RequestIdUnavailable => "Could not generate a request ID.",
             Self::MetadataUnresolved => "The requested GitHub metadata could not be verified.",
+            Self::ClaudeSmokeBlocked => {
+                "The Claude Code smoke workflow is inactive. Protected environment setup and live authorization and privacy checks are required."
+            }
             Self::AgentUnavailable => "Direct agent sign-in on an Actions runner is unavailable.",
             Self::AgentToolProvider => "The GitHub Actions stdio tool requires --provider codex.",
             Self::AgentToolOptInRequired => {
@@ -294,6 +298,9 @@ impl Error {
             #[cfg(unix)]
             Self::AgentToolReadUnavailable => {
                 "Check the saved repository's public visibility and your local GitHub access. Keep the original request ID."
+            }
+            Self::ClaudeSmokeBlocked => {
+                "Review the inactive template with gh-offload claude-smoke --render-workflow."
             }
             Self::MetadataUnresolved => {
                 "Check GitHub access and the exact repository and commit, then repeat the preview."
@@ -1128,6 +1135,10 @@ impl Record {
         let mut record = Self::new("local", Outcome::Help);
         record.message = Some(HELP);
         record
+    }
+
+    pub(crate) fn claude_smoke() -> Self {
+        Self::new("preview", Outcome::Refused).with_error(Some(Error::ClaudeSmokeBlocked), None)
     }
 
     pub(crate) fn version() -> Self {

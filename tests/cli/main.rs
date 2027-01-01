@@ -381,6 +381,116 @@ fn agent_stdio_requires_an_explicit_public_disposable_command_and_id() {
 }
 
 #[test]
+fn claude_smoke_prepares_only_the_inactive_workflow() {
+    let output = invoke(&["claude-smoke", "--dry-run", "--json"]);
+    let value = record(&output, 2);
+    assert_eq!(value["phase"], "preview");
+    assert_eq!(value["outcome"], "refused");
+    assert_eq!(value["error"]["code"], "claude_smoke_blocked");
+
+    let output = invoke(&["claude-smoke", "--render-workflow"]);
+    assert!(output.status.success());
+    let workflow = String::from_utf8(output.stdout).unwrap();
+    assert!(workflow.contains("${{ false &&"));
+    assert!(workflow.contains("  workflow_dispatch:\n\npermissions:"));
+    assert!(workflow.contains("    environment: claude-smoke"));
+    assert!(workflow.contains("    runs-on: ubuntu-latest"));
+    assert!(workflow.contains("          ref: bf3641a04f9edfdff59315c044093613ee960af8"));
+    assert!(
+        workflow.contains("anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23")
+    );
+    assert_eq!(workflow.matches("secrets.").count(), 1);
+    assert!(workflow.contains("claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}"));
+    assert!(workflow.contains("show_full_output: 'false'"));
+    assert!(workflow.contains("display_report: 'false'"));
+    assert!(!workflow.contains("upload-artifact"));
+    assert!(!workflow.contains("anthropic_api_key:"));
+    assert!(!workflow.contains('\r'));
+
+    for args in [
+        vec!["--dry-run", "--prompt-stdin"],
+        vec!["--dry-run", "--repo", MARKER],
+        vec!["--dry-run", "--token", MARKER],
+        vec!["--dry-run", "--", MARKER],
+        vec!["--render-workflow", "--json"],
+        vec!["--dispatch"],
+        vec![],
+    ] {
+        let args = [&["claude-smoke"][..], &args].concat();
+        let output = invoke(&args);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("workflow_dispatch"));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn claude_smoke_report_discards_canaries_and_fails_closed() {
+    use std::fs;
+
+    let rendered = invoke(&["claude-smoke", "--render-workflow"]);
+    let workflow = std::str::from_utf8(&rendered.stdout).unwrap();
+    let (debug, rest) = workflow
+        .split_once("      - name: Check out the selected smoke source\n")
+        .unwrap();
+    let debug_check = debug.split_once("        run: |\n").unwrap().1;
+    for vars in [
+        None,
+        Some(("RUNNER_DEBUG", "1")),
+        Some(("ACTIONS_STEP_DEBUG", "true")),
+        Some(("ACTIONS_RUNNER_DEBUG", "true")),
+    ] {
+        let check = Command::new("bash")
+            .args(["-ec", debug_check])
+            .env_clear()
+            .envs(vars)
+            .output()
+            .unwrap();
+        assert_eq!(check.status.success(), vars.is_none());
+        assert!(check.stdout.is_empty());
+        assert!(check.stderr.is_empty());
+    }
+
+    let reporter = rest.split_once("        run: |\n").unwrap().1;
+    let sandbox = tempfile::tempdir().unwrap();
+    let runner_temp = sandbox.path().join("runner-temp");
+    let prompt = runner_temp.join("claude-prompts/claude-prompt.txt");
+    let transcript = runner_temp.join("claude-execution-output.json");
+    fs::create_dir_all(prompt.parent().unwrap()).unwrap();
+
+    for (status, discard_fails, expected) in [
+        ("succeeded", false, "succeeded\n"),
+        ("failed", false, "failed\n"),
+        ("", false, "failed\n"),
+        (MARKER, false, "failed\n"),
+        ("succeeded", true, "failed\n"),
+    ] {
+        fs::write(&prompt, MARKER).unwrap();
+        if discard_fails {
+            fs::create_dir(&transcript).unwrap();
+        } else {
+            fs::write(&transcript, format!("stdout {MARKER}\nstderr {MARKER}")).unwrap();
+        }
+        let output = Command::new("bash")
+            .args(["-ec", reporter])
+            .env_clear()
+            .env("SMOKE_STATUS", status)
+            .env("RUNNER_TEMP", &runner_temp)
+            .env("CLAUDE_CODE_OAUTH_TOKEN", MARKER)
+            .env("GITHUB_OUTPUT", sandbox.path().join("output"))
+            .env("GITHUB_STEP_SUMMARY", sandbox.path().join("summary"))
+            .output()
+            .unwrap();
+        assert_eq!(output.stdout, expected.as_bytes());
+        assert!(output.stderr.is_empty());
+        assert_eq!(output.status.success(), expected == "succeeded\n");
+        assert!(!prompt.exists());
+        assert_eq!(transcript.exists(), discard_fails);
+        assert_eq!(sandbox.path().read_dir().unwrap().count(), 1);
+    }
+}
+
+#[test]
 fn doctor_and_unavailable_operations_have_distinct_outcomes() {
     let value = record(&invoke(&["doctor", "--offline", "--json"]), 0);
     assert_eq!(value["outcome"], "diagnosed");

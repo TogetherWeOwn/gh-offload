@@ -37,6 +37,9 @@ Usage
   gh-offload snapshot list [--repo OWNER/PROJECT]
   gh-offload snapshot show NAME|sha256:DIGEST [--repo OWNER/PROJECT]
   gh-offload snapshot remove NAME [--repo OWNER/PROJECT]
+  gh-offload agent --provider PROVIDER --repo OWNER/PROJECT [--sha FULL_COMMIT]
+  gh-offload claude-smoke --dry-run
+  gh-offload claude-smoke --render-workflow
   gh-offload agent --provider codex --stdio --repo OWNER/PROJECT --sha FULL_COMMIT
     --public --disposable [--github-app-installation] --request-id REQUEST_ID -- PROGRAM [ARG...]  (Unix)
   gh-offload agent --provider codex --repo OWNER/PROJECT --public [--sha FULL_COMMIT | --ref REF]
@@ -86,6 +89,8 @@ pub(crate) enum Invocation {
     Protected(crate::actions::protected::Command),
     SourceInspect(CommitSha),
     Inspect(Request),
+    PreviewClaudeSmoke,
+    RenderClaudeSmoke,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Codex(crate::actions::codex::Request),
     #[cfg(unix)]
@@ -141,7 +146,7 @@ pub(crate) fn parse(mut args: Vec<OsString>) -> (Format, Result<Invocation, Erro
         return (format, Err(Error::OutputFormatConflict));
     }
     args.retain(|arg| arg != "--json" && arg != "--jsonl");
-    let request = parse_request(args, tail);
+    let request = parse_request(args, tail, &format);
     #[cfg(unix)]
     if !matches!(format, Format::Terminal) && matches!(request, Ok(Invocation::AgentTool(_))) {
         return (format, Err(Error::OutputFormatConflict));
@@ -180,13 +185,28 @@ struct Options {
     output: Option<PathBuf>,
 }
 
-fn parse_request(args: Vec<OsString>, tail: Option<Vec<OsString>>) -> Result<Invocation, Error> {
+fn parse_request(
+    args: Vec<OsString>,
+    tail: Option<Vec<OsString>>,
+    format: &Format,
+) -> Result<Invocation, Error> {
     if args.iter().any(|arg| arg == "--help" || arg == "-h") || (args.is_empty() && tail.is_none())
     {
         return Ok(Invocation::Help);
     }
     if args.iter().any(|arg| arg == "--version" || arg == "-V") {
         return Ok(Invocation::Version);
+    }
+    if args.first().is_some_and(|arg| arg == "claude-smoke") {
+        return match (args.as_slice(), tail) {
+            ([_, option], None) if option == "--dry-run" => Ok(Invocation::PreviewClaudeSmoke),
+            ([_, option], None)
+                if option == "--render-workflow" && matches!(format, Format::Terminal) =>
+            {
+                Ok(Invocation::RenderClaudeSmoke)
+            }
+            _ => Err(Error::InvalidOption),
+        };
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if args.first().is_some_and(|arg| arg == "private") && tail.is_none() {

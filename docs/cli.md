@@ -20,6 +20,7 @@ gh-offload run --dry-run --offline --jsonl --repo TogetherWeOwn/gh-offload \
 - `--public` acknowledges publication of the command, arguments, run metadata, and output. In a dry run it records the acknowledgement for the preview.
 - `agent --provider codex --stdio` serves the [agent's GitHub Actions tool](agent-actions.md) for a preapproved disposable public check. Codex control and sign-in stay local.
 - [Run Codex on a GitHub machine](#run-codex-on-a-github-machine) with `agent --provider codex`. The `claude-code` and `antigravity` providers still explain why they cannot run and leave stdin unread.
+- `claude-smoke --dry-run` reports the status of the standalone Claude Code smoke preview. See [Preview the Claude Code smoke workflow](#preview-the-claude-code-smoke-workflow).
 - `--help` and `--version` describe the local binary.
 
 ## Run Codex on a GitHub machine
@@ -120,6 +121,22 @@ The CLI checks the last Codex error line in `stderr.txt`. HTTP 429 can indicate 
 
 If `patch_available` is true, inspect the saved patch first. A new dispatch starts a fresh job. Reconnect with the same ID for GitHub read errors, missing acknowledgements, or an unfinished run. A GitHub API rate limit is separate from a Codex failure.
 
+
+## Preview the Claude Code smoke workflow
+
+```sh
+gh-offload claude-smoke --dry-run
+gh-offload claude-smoke --render-workflow > /tmp/claude-smoke.yml
+actionlint /tmp/claude-smoke.yml
+```
+
+Both commands run offline. The dry run exits 2 with `claude_smoke_blocked`. The renderer writes the inactive [workflow template](../templates/agents/claude-smoke.yml) to standard output. Review it outside `.github/workflows/`.
+
+The template targets a first-attempt manual run on the protected default branch of `TogetherWeOwn/gh-offload`. It selects the source from PR #30 by full commit SHA. On GitHub-hosted Linux, the pinned official Anthropic action would install and run Claude Code for a single task that reads the public README. The template accepts zero dispatch inputs. The project-owned reporting step discards the temporary prompt and execution files and emits only `succeeded` or `failed`. The template has no artifact or private result delivery step.
+
+The proposed setup requires a GitHub environment named `claude-smoke`, restricted to `main`, with required independent reviewers and bypass disabled. The OAuth token belongs only in that environment under `CLAUDE_CODE_OAUTH_TOKEN`. Reviewers must verify that the same name is absent from repository and organization secrets. The official action receives the token through its dedicated OAuth input. The workflow supplies the read-only GitHub token separately and configures no alternative model provider. [Anthropic's Pro and Max setup guide](https://github.com/anthropics/claude-code-action/blob/bbf0250c9672175517039bce8e01e0ec1dfc7b23/docs/setup.md) and [GitHub environment protection](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments).
+
+Keep the job disabled. Live environment gating, subscription billing and the action's GitHub-visible output need separate owner-approved validation. The action has its own logging, including in normal mode. The local status tests cover only the reporting step. Private prompts and results require the planned private delivery path before use.
 
 ## Preview repository setup
 
