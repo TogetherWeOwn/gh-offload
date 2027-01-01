@@ -1,7 +1,7 @@
 pub mod actions;
-mod agents;
 #[cfg(unix)]
 mod agent;
+mod agents;
 mod cli;
 mod github;
 pub mod journal;
