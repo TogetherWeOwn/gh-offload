@@ -329,6 +329,57 @@ fn agent_refusal_never_waits_for_or_echoes_a_prompt() {
     assert_eq!(value["error"]["code"], "agent_unavailable");
 }
 
+#[cfg(unix)]
+#[test]
+fn agent_stdio_requires_an_explicit_public_disposable_command_and_id() {
+    let request_id = "0123456789abcdef0123456789abcdef";
+    let valid = [
+        "agent",
+        "--provider",
+        "codex",
+        "--stdio",
+        "--repo",
+        REPO,
+        "--sha",
+        SHA,
+        "--public",
+        "--disposable",
+        "--request-id",
+        request_id,
+        "--",
+        MARKER,
+    ];
+    let idle = invoke(&valid);
+    assert!(idle.status.success());
+    assert!(idle.stdout.is_empty());
+
+    for (removed, added, expected) in [
+        (vec!["--public"], vec![], "agent_tool_opt_in_required"),
+        (vec!["--disposable"], vec![], "agent_tool_opt_in_required"),
+        (
+            vec!["--request-id", request_id],
+            vec![],
+            "invalid_request_id",
+        ),
+        (vec!["--", MARKER], vec![], "command_required"),
+        (
+            vec!["--provider", "codex"],
+            vec!["--provider=claude-code"],
+            "agent_tool_provider",
+        ),
+        (vec![], vec!["--prompt-stdin"], "invalid_option"),
+        (vec![], vec!["--offline"], "invalid_option"),
+        (vec![], vec![], "output_format_conflict"),
+    ] {
+        let args: Vec<_> = ["--json"]
+            .into_iter()
+            .chain(added)
+            .chain(valid.into_iter().filter(|arg| !removed.contains(arg)))
+            .collect();
+        assert_eq!(record(&invoke(&args), 2)["error"]["code"], expected);
+    }
+}
+
 #[test]
 fn claude_smoke_prepares_only_the_inactive_workflow() {
     let output = invoke(&["claude-smoke", "--dry-run", "--json"]);
@@ -443,7 +494,16 @@ fn claude_smoke_report_discards_canaries_and_fails_closed() {
 fn doctor_and_unavailable_operations_have_distinct_outcomes() {
     let value = record(&invoke(&["doctor", "--offline", "--json"]), 0);
     assert_eq!(value["outcome"], "diagnosed");
-    for command in ["checkpoint", "recover", "batch", "run"] {
+    let batch = record(&invoke(&["batch", "--json"]), 2);
+    assert_eq!(
+        batch["error"]["code"],
+        if cfg!(unix) {
+            "batch_opt_in_required"
+        } else {
+            "unavailable"
+        }
+    );
+    for command in ["checkpoint", "recover", "run"] {
         let value = record(&invoke(&[command, "--json"]), 2);
         assert_eq!(value["error"]["code"], "unavailable");
     }
@@ -826,4 +886,254 @@ fn detached_binary_keeps_progress_on_stderr_and_offline_refusal_on_stdout() {
         format!("Submission request req_{id}\n").as_bytes()
     );
     assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+}
+
+#[test]
+fn codex_requires_public_approval_and_one_prompt_source() {
+    let base = ["agent", "--provider", "codex", "--repo", REPO, "--jsonl"];
+    for (flags, code) in [
+        (&["--prompt-stdin"][..], "agent_public_required"),
+        (&["--", MARKER], "agent_public_required"),
+        (&["--public"], "agent_prompt_required"),
+        (&["--public", "--", "  "], "agent_prompt_required"),
+        (
+            &["--public", "--prompt-stdin", "--", MARKER],
+            "agent_prompt_required",
+        ),
+        (
+            &["--public", "--ref", "main", "--sha", SHA, "--", MARKER],
+            "invalid_option",
+        ),
+        (
+            &["--public", "--timeout", "4", "--", MARKER],
+            "invalid_agent_timeout",
+        ),
+        (
+            &["--public", "--timeout=301", "--", MARKER],
+            "invalid_agent_timeout",
+        ),
+        (&["--public", "--ref=", "--", MARKER], "invalid_option"),
+        (&["--public", "--ref", "", "--", MARKER], "invalid_option"),
+        (&["--public", "--model=", "--", MARKER], "invalid_option"),
+        (&["--public", "--model", "", "--", MARKER], "invalid_option"),
+        (
+            &["--public", "--ref=bad ref", "--", MARKER],
+            "invalid_option",
+        ),
+        (
+            &["--public", "--effort=extreme", "--", MARKER],
+            "invalid_agent_effort",
+        ),
+        (
+            &["--public", "--github-app-installation", "--", MARKER],
+            "invalid_option",
+        ),
+        (
+            &["--public", "--model=bad/model", "--", MARKER],
+            "invalid_option",
+        ),
+        (
+            &["--public", "--via=bad", "--", MARKER],
+            "source_decision_required",
+        ),
+        (
+            &[
+                "--public",
+                "--offline",
+                "--detach",
+                "--sha",
+                SHA,
+                "--prompt-stdin",
+            ],
+            "agent_offline",
+        ),
+        (
+            &[
+                "--public",
+                "--offline",
+                "--timeout=300",
+                "--via",
+                REPO,
+                "--ref=fix/test@x",
+                "--model=x:1",
+                "--",
+                MARKER,
+                "--json",
+            ],
+            "agent_offline",
+        ),
+    ] {
+        let value = record(&invoke(&[&base[..], flags].concat()), 2);
+        assert_eq!(value["error"]["code"], code, "{flags:?}");
+        assert_eq!(value["sequence"], 1);
+    }
+}
+
+#[test]
+fn fast_requires_an_explicit_astra_model_on_a_new_codex_job() {
+    let base = [
+        "agent",
+        "--provider",
+        "codex",
+        "--public",
+        "--repo",
+        REPO,
+        "--offline",
+        "--json",
+    ];
+    for (flags, code) in [
+        (&["--fast"][..], "invalid_agent_fast_model"),
+        (&["--fast", "--model=custom:1"], "invalid_agent_fast_model"),
+        (&["--fast", "--fast"], "duplicate_option"),
+        (&["--fast=true"], "invalid_option"),
+        (&["--fast=false"], "invalid_option"),
+        (&["--fast", "--model", "gpt-6.3-astra"], "agent_offline"),
+    ] {
+        let args = [&base[..], flags, &["--", MARKER]].concat();
+        assert_eq!(
+            record(&invoke(&args), 2)["error"]["code"],
+            code,
+            "{flags:?}"
+        );
+    }
+    for args in [
+        &["doctor", "--offline"][..],
+        &["agent", "--provider", "codex", "--stdio"],
+        &["agent", "--provider", "claude-code"],
+        &["wait", "1234567890abcdef1234567890abcdef"],
+    ] {
+        let args = [args, &["--fast", "--json"]].concat();
+        assert_eq!(record(&invoke(&args), 2)["error"]["code"], "invalid_option");
+    }
+}
+
+#[test]
+fn effort_is_per_codex_dispatch_and_rejected_for_other_operations() {
+    for effort in [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra",
+        "persistent",
+    ] {
+        let value = record(
+            &invoke(&[
+                "agent",
+                "--provider",
+                "codex",
+                "--public",
+                "--repo",
+                REPO,
+                "--offline",
+                "--json",
+                "--effort",
+                effort,
+                "--",
+                MARKER,
+            ]),
+            2,
+        );
+        assert_eq!(value["error"]["code"], "agent_offline", "{effort}");
+    }
+    for args in [
+        &["doctor", "--offline", "--effort=high", "--json"][..],
+        &[
+            "agent",
+            "--provider",
+            "codex",
+            "--stdio",
+            "--effort=high",
+            "--json",
+        ],
+        &[
+            "agent",
+            "--provider",
+            "claude-code",
+            "--effort=low",
+            "--json",
+        ],
+    ] {
+        assert_eq!(record(&invoke(args), 2)["error"]["code"], "invalid_option");
+    }
+}
+
+#[test]
+fn other_agents_keep_their_visibility_refusals() {
+    for (provider, name) in [
+        ("claude-code", "claude_code"),
+        ("antigravity", "antigravity"),
+    ] {
+        let value = record(
+            &invoke(&[
+                "agent",
+                "--provider",
+                provider,
+                "--repo",
+                REPO,
+                "--public",
+                "--offline",
+                "--prompt-stdin",
+                "--json",
+            ]),
+            2,
+        );
+        assert_eq!(value["error"]["code"], "agent_unavailable");
+        assert_eq!(value["plan"]["task"]["provider"], name);
+        assert_eq!(
+            value["plan"]["task"]["decision"]["status"],
+            "visibility_unverified"
+        );
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn explicit_agent_repo_overrides_the_environment() {
+    for (flags, code) in [
+        (&[][..], "source_decision_required"),
+        (&["--via", REPO], "agent_preflight"),
+        (&["--via", "another/project"], "agent_repository_mismatch"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_gh-offload"))
+            .env_clear()
+            .env("GH_OFFLOAD_AGENT_REPO", "invalid")
+            .args([
+                "agent",
+                "--provider",
+                "codex",
+                "--public",
+                "--repo",
+                REPO,
+                "--json",
+            ])
+            .args(flags)
+            .args(["--", MARKER])
+            .output()
+            .unwrap();
+        assert_eq!(record(&output, 2)["error"]["code"], code);
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn cross_project_agent_environment_is_refused_before_github_access() {
+    let output = Command::new(env!("CARGO_BIN_EXE_gh-offload"))
+        .env_clear()
+        .env("GH_OFFLOAD_AGENT_REPO", "another/project")
+        .args([
+            "agent",
+            "--provider",
+            "codex",
+            "--repo",
+            REPO,
+            "--json",
+            "--public",
+            "--prompt-stdin",
+        ])
+        .output()
+        .unwrap();
+    let value = record(&output, 2);
+    assert_eq!(value["error"]["code"], "agent_repository_mismatch");
 }

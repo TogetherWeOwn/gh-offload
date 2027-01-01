@@ -79,7 +79,15 @@ impl<'a> Client<'a> {
     }
 
     pub(crate) fn read_with<T>(http: &Http, read: impl FnOnce(Client<'_>) -> T) -> T {
-        let mut get = |path: &str, media: &str| http.get_path(path, media);
+        Self::read_with_budget(http, || Ok(None), read)
+    }
+
+    pub(crate) fn read_with_budget<T>(
+        http: &Http,
+        budget: impl Fn() -> Result<Option<std::time::Duration>, ReadIssue>,
+        read: impl FnOnce(Client<'_>) -> T,
+    ) -> T {
+        let mut get = |path: &str, media: &str| http.get_path_with_budget(path, media, budget()?);
         read(Client::new(http.has_credential(), &mut get))
     }
 
@@ -132,6 +140,51 @@ impl<'a> Client<'a> {
         Ok(self
             .json::<Settings>(project, "/actions/permissions")?
             .enabled)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn verify_codex_workflow(
+        &mut self,
+        project: &Project,
+        fast: bool,
+    ) -> Result<(), ReadIssue> {
+        use crate::actions::artifacts::sha256_hex;
+        use sha2::{Digest, Sha256};
+
+        #[derive(Deserialize)]
+        struct Enrollment {
+            name: String,
+            value: String,
+        }
+
+        let repo = &project.metadata;
+        let enrollment: Enrollment =
+            self.json(project, "/actions/variables/GH_OFFLOAD_CODEX_REPO_ID")?;
+        if enrollment.name != "GH_OFFLOAD_CODEX_REPO_ID" || enrollment.value != repo.id.to_string()
+        {
+            return Err(ReadIssue::IdentityMismatch);
+        }
+        let path = format!(
+            "/repos/{}/contents/.github/workflows/codex-agent.yml",
+            repo.name
+        );
+        let installed = (self.get)(&path, RAW)?;
+        let expected = include_bytes!("../../.github/workflows/codex-agent.yml");
+        if installed == expected {
+            return Ok(());
+        }
+        let digest = |bytes: &[u8]| sha256_hex(&Sha256::digest(bytes));
+        let pair = format!("{} {}", digest(expected), digest(&installed));
+        if !include_str!("../../scripts/codex-workflows.sha256")
+            .lines()
+            .any(|line| line == pair)
+        {
+            return Err(ReadIssue::WorkflowDrift);
+        }
+        if fast {
+            return Err(ReadIssue::FastWorkflowRequired);
+        }
+        Ok(())
     }
 
     pub(crate) fn workflow(&mut self, project: &Project) -> Result<Workflow, ReadIssue> {

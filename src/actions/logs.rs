@@ -54,26 +54,30 @@ impl PublicLogs {
         bytes.truncate(LOG_LIMIT);
         let decoded = String::from_utf8_lossy(&bytes);
         let utf8_replaced = matches!(decoded, Cow::Owned(_));
-        let mut text = String::with_capacity(decoded.len());
-        for ch in decoded.replace("\r\n", "\n").chars() {
-            match ch {
-                '\n' => text.push(ch),
-                '\u{061c}'
-                | '\u{200e}'
-                | '\u{200f}'
-                | '\u{2028}'..='\u{202e}'
-                | '\u{2066}'..='\u{2069}' => {
-                    text.extend(ch.escape_default());
-                }
-                ch if ch.is_control() => text.extend(ch.escape_default()),
-                _ => text.push(ch),
-            }
-        }
         Self {
             job_id: job.to_string(),
-            text: text.replace("::", "\\x3a\\x3a").replace("##[", "\\x23#["),
+            text: display_text(&decoded),
             truncated,
             utf8_replaced,
         }
     }
+}
+
+pub(crate) fn display_text(decoded: &str) -> String {
+    let mut text = String::with_capacity(decoded.len());
+    for ch in decoded.replace("\r\n", "\n").chars() {
+        match ch {
+            '\n' => text.push(ch),
+            '\u{061c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}' => {
+                text.extend(ch.escape_default());
+            }
+            ch if ch.is_control() => text.extend(ch.escape_default()),
+            _ => text.push(ch),
+        }
+    }
+    text.replace("::", "\\x3a\\x3a").replace("##[", "\\x23#[")
 }

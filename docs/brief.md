@@ -38,7 +38,7 @@ Use the versioned API schemas, actual run and attempt records, raw process statu
 
 > Build a standalone Rust program called `gh-offload` with an optional `gh offload` invocation for people and agents using GitHub.com public and private software repositories. Dispatch every job to standard GitHub Actions runners in the target project. Design for up to 500 simultaneous jobs where the plan permits. Let callers run their own programs. Offer one guided setup pull request per project and use the exact code on GitHub unless the caller chooses otherwise. Explain any missing local work in plain language. Save minimal task templates. Preserve work automatically through failures and restore the last verified checkpoint on a new runner. Report any unsaved interval.
 >
-> Support Codex, Claude Code and Antigravity only where the official agent can use the owner’s subscription and protect it from other code. Evaluate Harness Switch as an optional launcher. Never substitute paid API usage or another execution host.
+> Run Harness Switch and the selected unmodified client on the GitHub machine. Trust the approved job. Only Codex, Claude Code or Antigravity may make requests using its own subscription. Keep credentials out of public output and saved work. Never substitute paid API usage or another execution host.
 >
 > Let authorized work use Git, GitHub CLI and the API directly, including creating branches, pushing commits and opening pull requests. Design an optional way for a remote agent to dispatch another job with its own setup and permissions. Distinguish the files sent at startup from what the running task may publish.
 >

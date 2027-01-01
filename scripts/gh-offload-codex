@@ -1,0 +1,224 @@
+#!/usr/bin/env bash
+# gh-offload-codex: run one unmodified Codex task on a GitHub-hosted machine.
+#
+# Codex runs on the GitHub machine. Its model requests go through the
+# Switcher on this server over NetBird, so no ChatGPT sign-in is copied to
+# GitHub. See .github/workflows/codex-agent.yml.
+#
+# Interim tool until the Rust gh-offload CLI takes this over.
+set -euo pipefail
+
+DISPATCH_REPO=${GH_OFFLOAD_REPO:-}
+WORKFLOW=codex-agent.yml
+POLL_SECONDS=${GH_OFFLOAD_POLL_SECONDS:-10}
+
+usage() {
+	cat <<'EOF'
+Usage:
+  gh-offload-codex [options] PROMPT...     start a Codex task and wait for it
+  gh-offload-codex [options] -             read the prompt from standard input
+  gh-offload-codex wait JOB_ID [options]   wait for a started task and fetch it
+
+Options:
+  -r, --repo OWNER/NAME   project for a new job, or original workflow host for wait
+      --ref REF           branch, tag or commit (default: the repository's default branch)
+  -m, --model MODEL       Codex model (default: Codex's default)
+      --fast              request Fast for this job with --model gpt-6.3-astra
+  -e, --effort LEVEL      reasoning effort: low, medium, high, xhigh, max, ultra or persistent
+                          (default: the model's default; not every model supports every level)
+  -t, --timeout MINUTES   job time limit, 5 to 300 (default: 60)
+  -o, --out DIR           where to save the result (default: ./gh-offload-results/JOB_ID)
+      --apply             apply a successful job’s changes to the current Git checkout
+      --detach            start the task, print its JOB_ID and return
+      --json              print a JSON summary on standard output instead of the reply
+  -h, --help              show this help
+
+The prompt, the repository and the results are public: they appear in the
+public Actions run of the target repository. Use wait JOB_ID --repo OWNER/NAME
+with the original workflow host. Older jobs default to TogetherWeOwn/gh-offload.
+
+Exit status: Codex's own exit code; 2 for usage errors; 3 when the run ended
+without a result (cancelled, timed out, or setup failed).
+EOF
+}
+
+die() { printf 'gh-offload-codex: %s\n' "$1" >&2; exit "${2:-1}"; }
+note() { printf '%s\n' "$*" >&2; }
+
+target_repo=""
+ref="" model="" effort="" timeout=60 out="" apply=0 detach=0 json=0 job_id="" prompt=""
+mode="start"
+fast=0
+if [[ "${1:-}" == wait ]]; then
+	mode="wait"
+	job_id=${2:-}
+	[[ -n "$job_id" ]] || die "wait needs a JOB_ID" 2
+	shift 2
+fi
+
+words=()
+while (($#)); do
+	case "$1" in
+	-r | --repo) target_repo=${2:?}; shift 2 ;;
+	--ref) ref=${2:?}; shift 2 ;;
+	-m | --model) model=${2:?}; shift 2 ;;
+	--fast)
+		(( fast == 0 )) || die "use --fast only once" 2
+		fast=1
+		shift ;;
+	-e | --effort) effort=${2:?}; shift 2 ;;
+	-t | --timeout) timeout=${2:?}; shift 2 ;;
+	-o | --out) out=${2:?}; shift 2 ;;
+	--apply) apply=1; shift ;;
+	--detach) detach=1; shift ;;
+	--json) json=1; shift ;;
+	-h | --help) usage; exit 0 ;;
+	--) shift; words+=("$@"); break ;;
+	-) words+=("-"); shift ;;
+	-*) die "unknown option $1 (see --help)" 2 ;;
+	*) words+=("$1"); shift ;;
+	esac
+done
+
+if (( fast )); then
+	[[ $mode == start && $model == gpt-6.3-astra ]] ||
+		die "--fast requires a new job with --model gpt-6.3-astra" 2
+fi
+
+if [[ $mode == start ]]; then
+	[[ -n "$target_repo" ]] || die "new jobs require --repo OWNER/NAME" 2
+	shopt -s nocasematch
+	if [[ -n "$DISPATCH_REPO" && "$DISPATCH_REPO" != "$target_repo" ]]; then
+		die "GH_OFFLOAD_REPO must match --repo for new Codex jobs" 2
+	fi
+	shopt -u nocasematch
+	DISPATCH_REPO=$target_repo
+else
+	DISPATCH_REPO=${target_repo:-${DISPATCH_REPO:-TogetherWeOwn/gh-offload}}
+fi
+[[ "$DISPATCH_REPO" =~ ^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$ && "${DISPATCH_REPO#*/}" != . && "${DISPATCH_REPO#*/}" != .. ]] ||
+	die "--repo must look like owner/name" 2
+
+command -v gh > /dev/null || die "the GitHub CLI (gh) is required"
+# A stale GH_TOKEN in the environment hides a working stored gh login. Fall
+# back to the stored login only when GitHub rejects the variable's token.
+if [[ -n "${GH_TOKEN:-}" ]] && ! gh api rate_limit > /dev/null 2>&1; then
+	if env -u GH_TOKEN gh api rate_limit > /dev/null 2>&1; then
+		note "GH_TOKEN was rejected by GitHub; using the stored gh login instead."
+		unset GH_TOKEN
+	fi
+fi
+command -v jq > /dev/null || die "jq is required"
+if ! [[ "$timeout" =~ ^[0-9]+$ ]] || ((timeout < 5 || timeout > 300)); then
+	die "--timeout must be 5 to 300 minutes" 2
+fi
+
+if [[ $mode == start ]]; then
+	project=$(gh api "repos/$target_repo") || die "Cannot verify the target repository"
+	branch=$(jq -er --arg repo "$target_repo" '
+		select(.private == false and .visibility == "public" and
+			(.full_name | ascii_downcase) == ($repo | ascii_downcase))
+		| .default_branch | strings | select(length > 0)' <<< "$project") ||
+		die "Codex requires a verified public project"
+	id=$(jq -er '.id | numbers | select(. > 0)' <<< "$project") || die "Missing repository ID"
+	configured=$(gh api "repos/$target_repo/actions/variables/GH_OFFLOAD_CODEX_REPO_ID" --jq .value) ||
+		die "Missing target Codex setup or access"
+	[[ "$id" == "$configured" ]] || die "Codex setup belongs to a different repository"
+	script=$(realpath "${BASH_SOURCE[0]}")
+	expected=$(dirname "$script")/../.github/workflows/$WORKFLOW
+	digest() {
+		if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi | cut -d' ' -f1
+	}
+	current=$(digest < "$expected") || die "Cannot verify bundled Codex workflow"
+	installed=$(gh api -H 'Accept: application/vnd.github.raw+json' "repos/$target_repo/contents/.github/workflows/$WORKFLOW" | digest) ||
+		die "Cannot verify target Codex workflow"
+	if [[ $installed != "$current" ]]; then
+		grep -Fxq "$current $installed" "$(dirname "$script")/codex-workflows.sha256" ||
+			die "Missing or incompatible Codex workflow on target"
+		(( fast == 0 )) || die "Update the target's codex-agent.yml before using --fast"
+	fi
+	if [[ ${#words[@]} -eq 1 && ${words[0]} == "-" ]]; then
+		prompt=$(cat)
+	else
+		prompt=${words[*]:-}
+	fi
+	[[ -n "${prompt//[[:space:]]/}" ]] || die "give a prompt (see --help)" 2
+	# Bash randomness only: some systems shadow od or xxd with other programs.
+	job_id=$(printf 'codex-%s-%04x%04x%04x' "$(date -u +%Y%m%dT%H%M%SZ)" "$RANDOM" "$RANDOM" "$$")
+	fields=(-f job_id="$job_id" -f prompt="$prompt" -f repo="$target_repo"
+		-f ref="$ref" -f model="$model" -f effort="$effort" -f timeout_minutes="$timeout")
+	if (( fast )); then fields+=(-f fast=true); fi
+	gh workflow run "$WORKFLOW" --repo "$DISPATCH_REPO" --ref "$branch" "${fields[@]}" > /dev/null ||
+		die "GitHub refused the dispatch"
+	note "Started $job_id: Codex in $target_repo${ref:+ at $ref}."
+elif [[ ${#words[@]} -gt 0 ]]; then
+	die "wait takes no prompt" 2
+fi
+
+# Find the run by its run name, which carries the job id.
+run_id=""
+for _ in $(seq 1 60); do
+	run_id=$(gh run list --repo "$DISPATCH_REPO" --workflow "$WORKFLOW" --event workflow_dispatch \
+		--limit 100 --json databaseId,displayTitle \
+		--jq ".[] | select(.displayTitle == \"codex $job_id\") | .databaseId" 2> /dev/null | head -n 1) || true
+	[[ -n "$run_id" ]] && break
+	sleep 3
+done
+[[ -n "$run_id" ]] || die "could not find the run for $job_id; check again with: gh-offload-codex wait $job_id --repo $DISPATCH_REPO" 3
+url="https://github.com/$DISPATCH_REPO/actions/runs/$run_id"
+note "Run: $url"
+
+if ((detach)); then
+	if ((json)); then
+		jq -n --arg job_id "$job_id" --arg run_id "$run_id" --arg url "$url" \
+			'{job_id: $job_id, run_id: $run_id, url: $url, status: "started"}'
+	else
+		printf '%s\n' "$job_id"
+	fi
+	exit 0
+fi
+
+last=""
+while :; do
+	state=$(gh run view "$run_id" --repo "$DISPATCH_REPO" --json status,conclusion \
+		--jq '.status + " " + .conclusion' 2> /dev/null) || state="unknown "
+	if [[ "$state" != "$last" ]]; then
+		note "Status: ${state% }"
+		last=$state
+	fi
+	[[ "$state" == completed* ]] && break
+	sleep "$POLL_SECONDS"
+done
+conclusion=${state#completed }
+
+out=${out:-./gh-offload-results/$job_id}
+mkdir -p "$out"
+if ! gh run download "$run_id" --repo "$DISPATCH_REPO" --name "codex-result-$job_id" --dir "$out" 2> /dev/null ||
+	[[ ! -s "$out/result.json" ]]; then
+	if ((json)); then
+		jq -n --arg job_id "$job_id" --arg run_id "$run_id" --arg url "$url" --arg conclusion "$conclusion" \
+			'{job_id: $job_id, run_id: $run_id, url: $url, conclusion: $conclusion, result: null}'
+	fi
+	die "the run ended ($conclusion) without a result; see $url" 3
+fi
+
+codex_exit=$(jq -r '.codex_exit' "$out/result.json")
+changed=$(jq -r '.changed_files' "$out/result.json")
+applied=false
+if ((apply)) && [[ "$codex_exit" == 0 && -s "$out/changes.patch" ]]; then
+	git apply --3way "$out/changes.patch" || die "the changes did not apply cleanly; the patch is in $out/changes.patch"
+	applied=true
+	note "Applied $changed changed files to $(git rev-parse --show-toplevel)."
+fi
+
+if ((json)); then
+	jq --arg url "$url" --arg conclusion "$conclusion" --arg out "$out" --argjson applied "$applied" \
+		'. + {url: $url, conclusion: $conclusion, result_dir: $out, applied: $applied,
+		      reply_file: ($out + "/reply.md"), patch_file: ($out + "/changes.patch")}' "$out/result.json"
+else
+	cat "$out/reply.md" 2> /dev/null || true
+	note ""
+	note "Codex exit $codex_exit, $changed changed files. Result: $out"
+	[[ -s "$out/changes.patch" ]] && ! $applied && note "Apply the changes with: git apply --3way $out/changes.patch"
+fi
+exit "$codex_exit"

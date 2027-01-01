@@ -1,6 +1,6 @@
 # Release plan for gh offload
 
-**P1 standalone preview and P3 public dispatch preview.** The Rust CLI can inspect GitHub metadata and preview setup. On Unix it can open an explicitly approved draft setup pull request and submit or recover an approved disposable public check against an installed workflow. P0 live proofs and owner review are pending.
+**Public preview.** The Rust CLI can inspect GitHub metadata and preview setup. On Unix it can open an explicitly approved draft setup pull request and submit or recover an approved disposable public check against an installed workflow. [Live public checks](evidence/public-checks.md) cover a native snapshot, cancellation, selected files and a small batch. Public Codex jobs have returned patches. Private execution, larger workloads and the remaining acceptance trials still need evidence. The checkboxes below track complete milestones.
 
 Start with [the preview commands](cli.md), [the planned command contract](design.md), [platform evidence](research.md), or [the revised engineering brief](brief.md).
 
@@ -10,7 +10,7 @@ Give the agent a goal such as “Fix the failing Rust test, run the suite and op
 
 If the test fails or the agent needs a decision, keep the work automatically and explain what happened. When you return, restore the latest verified save on a fresh machine. Report any time after the last save honestly. This avoids paying for a runner to wait for a reply. Live steering can be evaluated after this works reliably. Keep GitHub approval rules in place.
 
-Protect unpublished work with a private destination in the owner's account. Try Cloudflare R2 first because downloads can be frequent and the caller may be offline. GitHub still runs every task. For subscriptions, use the normal official client only where supported and isolated. If a provider cannot meet those conditions, say so before sending the prompt. Never charge for an API as a substitute.
+Protect unpublished work with a private destination in the owner's account. Try Cloudflare R2 first because downloads can be frequent and the caller may be offline. GitHub still runs every task. Run the unmodified official client on the GitHub runner. Check that the provider supports subscription sign-in for the project and that the job protects private output before sending a prompt. Never charge for an API as a substitute.
 
 ## Delivery order
 
@@ -33,7 +33,13 @@ Each row below owns its listed files, corresponding tests and manual page. Branc
 | P9a | P4, P9 | Dispatch a child task from an equipped agent |
 | P10 | P9a | Verify and package the first release |
 
-P2 and P3 can proceed independently, then P4 and P5. P7 can proceed alongside P5a. P6 and P8a can proceed independently. P0 reports evidence before the design is fixed. Each user-facing change after P0 requires owner review before merge. Publishing a release requires a separate go-ahead.
+P2 and P3 can proceed independently, then P4 and P5. P7 can proceed alongside P5a. P6 and P8a can proceed independently. P0 reports evidence before the design is fixed. The owner has authorized autonomous implementation and merging of current and future gh-offload pull requests. Continue through the plan without requesting individual merge approvals.
+
+## Merge and release policy
+
+- Have a non-author review the exact head against the current base, exercise the change, and record the evidence. Keep private evidence private.
+- Resolve blocking findings, preserve existing review requests and holds, and verify all required checks before merging. Recheck any changed head. Respect branch and deployment protections.
+- This standing authorization covers merging. It does not change task permissions, cost limits, deployment approvals, or the separate approval required to publish a release.
 
 ## Decisions for review
 
@@ -44,7 +50,7 @@ P2 and P3 can proceed independently, then P4 and P5. P7 can proceed alongside P5
 * **Recoverable work.** Preserve as much approved project state as practical after the runner is gone. Keep setup reuse and recovery separate. A later job can restore a checkpoint. A finished runner cannot resume a running process.
 * **Flexible setup.** Each repository can use multiple minimal templates. Give builds, service-backed tests and repeated agent tasks equal weight. Avoid installing tools or starting services a task does not need.
 * **Task authority.** Support arbitrary development commands. An authorized agent can take the necessary steps to finish its assignment, including using Git, GitHub CLI and the API to push branches, open PRs and follow CI. Avoid a fixed outcome menu. Honor repository rules and existing human approvals.
-* **Subscription use.** Target the owner's Codex, Claude Code and Antigravity subscriptions. Only the official agent may use its credential and make model requests. No automatic fallback to paid APIs. Provider support and isolation are open feasibility gates.
+* **Subscription use.** Trust the approved job and its selected code. Only the unmodified official client makes provider requests with its subscription. Protect credentials from publication. Verify subscription billing and never fall back to paid APIs.
 * **Observability.** Give the authorized caller the most detail available. Keep confidential inputs, output and unpublished work out of public logs and artifacts. Make any gaps in live or saved data visible.
 
 ### Recommended defaults
@@ -83,7 +89,7 @@ The thresholds below are **proposed review budgets**. No release benchmarks have
 ### P0. Prove the platform assumptions
 
 - [ ] Start from approved main. Limit changes to `experiments/` and `docs/evidence/`. Put temporary workflows only in authorized fixture repositories.
-- [ ] Compare dispatch with recovery after a deliberately dropped acknowledgement. Verify the runner label, billing class, artifact expiry and visibility. Assess each provider's subscription rules and isolated execution options before testing any real account.
+- [ ] Compare dispatch with recovery after a deliberately dropped acknowledgement. Verify the runner label, billing class, artifact expiry and visibility. Assess each provider's subscription rules and public output handling before testing any real account.
 - [ ] **Local.** Replay sanitized response fixtures for HTTP 200, 202, 403, 429 and no response. Distinguish accepted, refused and unknown outcomes. Model a private-store outage and a public log leak with synthetic data.
 - [ ] **Live.** In approved public and private fixtures, run a marker command returning 17. Recover its exact run and attempt. Save a synthetic checkpoint, restore on a fresh runner and compare file hashes. Record costs. Keep real credentials out of these probes.
 - [ ] **Performance.** Time direct REST requests, empty job setup and checkpoint transfer. Reject more than one mutating submission for a single normal request or a blind resubmission after a lost reply.
@@ -174,9 +180,9 @@ Local synthetic HTTPS tests exercise draft setup creation, dispatch to configure
 ### P9. Complete an agent assignment using an eligible subscription
 
 - [ ] After P7, P8 and P8a, own `src/agents/`, `templates/agents/`, `tests/agents/` and agent recipes. Keep provider-specific code out of generic dispatch.
-- [ ] Support open-ended assignments with independent execution, tool use, direct authorized GitHub operations and follow-up from a checkpoint. Keep the official CLI responsible for model traffic. Evaluate Harness Switch only where the provider and isolation design allow it. Never fall back to API charges.
-- [ ] **Local.** Test unsupported public logins, absent credentials, blocked tools, model errors, quota exhaustion, approval needs and cancellation. Verify that fake provider credentials are absent from helpers, subprocesses, repository hooks, child jobs, logs and checkpoints. Reject unsupported modes before transferring a prompt.
-- [ ] **Live.** Prove the authorization boundary with synthetic data before using any real subscription. For each eligible provider and repository context, verify billing and run a complete fixture task through test, change, branch and PR. Surface CI approvals. Recheck private logs and recovery after interruption. Mark unsupported combinations explicitly for owner review.
+- [ ] Support open-ended assignments with independent execution, tool use, direct authorized GitHub operations and follow-up from a checkpoint. Run Harness Switch and the selected official client on the GitHub machine. The client handles model traffic. Never fall back to API charges.
+- [ ] **Local.** Test unsupported public logins, absent credentials, blocked tools, model errors, quota exhaustion, approval needs and cancellation. Confirm that the official client makes the provider requests. Check for synthetic credential markers in public workflow inputs, logs, annotations, summaries, artifacts, checkpoints and child job payloads. Repeat on failure, cancellation and retry. Reject unsupported modes before transferring a prompt.
+- [ ] **Live.** Verify the approved job, request origin and public output with synthetic data before using any real subscription. For each eligible provider and repository context, verify billing and run a complete fixture task through test, change, branch and PR. Surface CI approvals. Recheck private logs and recovery after interruption. Mark unsupported combinations explicitly for owner review.
 - [ ] **Performance.** Compare with direct invocation of the same official version and prompt. Separate inference, setup and recovery time. Investigate over two seconds of added median orchestration after setup. Fail on any duplicate model submission or unintended API charge. Report all three workload classes independently.
 
 ### P9a. Delegate a task from a remote agent
