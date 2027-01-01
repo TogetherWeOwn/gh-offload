@@ -14,6 +14,10 @@ for path in /etc/claude-code/{managed-settings.json,managed-settings.d,managed-m
     exit 1
   fi
 done
+# Give the CLI a readable system configuration directory on bare runner images.
+if [[ ! -d /etc/claude-code ]]; then
+  sudo -n mkdir -m 0755 /etc/claude-code
+fi
 proof_dir=$(mktemp -d /var/tmp/claude-cli-proof.XXXXXXXX)
 trap 'rm -rf -- "$proof_dir"' EXIT
 
