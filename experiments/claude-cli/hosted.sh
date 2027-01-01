@@ -48,6 +48,13 @@ rustup toolchain install 1.98.1 --profile minimal
 install -m 0700 "$switch_src/target/debug/harness-switch" "$proof_dir/harness-switch"
 printf 'claude-cli harness-switch-build passed\n' >&3
 
+stage=sandbox-dependencies
+if ! command -v bwrap || ! command -v socat; then
+  sudo -n apt-get update
+  sudo -n apt-get install -y --no-install-recommends bubblewrap socat
+fi
+printf 'claude-cli sandbox-dependencies ready\n' >&3
+
 stage=offline-probe
 cp -- "$source_dir/proof.py" "$proof_dir"
 sudo -n unshare --net --mount --pid --fork --mount-proc --propagation private -- /bin/bash -euc '
