@@ -13,11 +13,29 @@ def auth_error(diagnostic):
     if not diagnostic:
         return "missing-auth-output"
     diagnostic = diagnostic.lower()
+    if b"managed settings" in diagnostic:
+        # Only publish fixed categories, never CLI text or paths.
+        categories = (
+            (b"timeout", "timeout"), (b"timed out", "timeout"),
+            (b"invalid", "invalid"), (b"parse", "parse"),
+            (b"read", "read"), (b"load", "load"),
+            (b"required", "required"), (b"missing", "missing"),
+            (b"denied", "denied"), (b"disabled", "disabled"),
+            (b"policy", "policy"), (b"login", "login"),
+            (b"allowed", "allowed"), (b"organization", "organization"),
+            (b"proxy", "proxy"), (b"network", "network"),
+            (b"platform", "platform"), (b"sandbox", "sandbox"),
+            (b"permission", "permission"), (b"root", "root"),
+            (b"configuration", "configuration"), (b"directory", "directory"),
+            (b"environment", "environment"), (b"oauth", "oauth"),
+        )
+        return "managed-settings-error" + "".join(
+            "-" + label for word, label in categories if word in diagnostic
+        )
     for parts, status in (
         ((b"permission denied", b"eacces", b"operation not permitted", b"eperm"), "permissions-error"),
         ((b"no such file", b"enoent", b"not a directory"), "filesystem-error"),
         ((b"network", b"enotfound", b"eai_again", b"connection refused"), "network-error"),
-        ((b"managed settings",), "managed-settings-error"),
         ((b"force login",), "forced-login-error"),
         ((b"gateway",), "gateway-error"),
         ((b"not logged in", b"not signed in"), "signed-out-diagnostic-without-json"),

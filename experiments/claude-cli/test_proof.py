@@ -44,6 +44,9 @@ if MODE == "empty-output":
 if MODE == "permissions-error":
     print("error: EACCES: " + MARKER, file=sys.stderr)
     sys.exit(1)
+if MODE == "managed":
+    print("Could not read managed settings: " + MARKER, file=sys.stderr)
+    sys.exit(1)
 if MODE == "oversized":
     print(MARKER * 1024)
     sys.exit(1)
@@ -96,6 +99,7 @@ class ProofTest(unittest.TestCase):
             ("bad-json", "invalid-auth-json"),
             ("empty-output", "auth-error-without-json"),
             ("permissions-error", "permissions-error"),
+            ("managed", "managed-settings-error-read"),
             ("oversized", "oversized-output"),
             ("wrong-exit", "unexpected-exit"),
             ("unexpected-login", "unexpected-login-state"),
