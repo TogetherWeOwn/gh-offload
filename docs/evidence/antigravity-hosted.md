@@ -62,6 +62,8 @@ requests from `agents/antigravity-hosted` to `main`.
 [Google's Linux x86-64 release manifest](https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json),
 [Cloud Storage object generations](https://cloud.google.com/storage/docs/object-versioning).
 
-The pinned step passed locally. The public Package run is the hosted check.
+The pinned step passed locally. On a pull request targeting `main`, check the
+“Check Antigravity from a clean home” step in the Ubuntu Package job. A
+skipped step provides no hosted evidence.
 Signed-in behavior, credential isolation during real jobs, and private output
 delivery require separate evidence.
