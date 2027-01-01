@@ -8,6 +8,8 @@ use gh_offload::actions::admission::{
 use gh_offload::journal::Id;
 
 #[cfg(unix)]
+mod batch;
+#[cfg(unix)]
 mod interrupted;
 
 const NOW: u64 = 1_735_689_610;

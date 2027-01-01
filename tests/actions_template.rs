@@ -113,6 +113,15 @@ fn rejects_unsafe_policy_and_requests() {
 fn rendered_workflow_contains_the_reviewed_policy_with_canonical_line_endings() {
     let workflow = policy(Some(WORKFLOW_SHA)).render();
     assert!(!workflow.contains('\r'));
+    let uploads: Vec<_> = workflow
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("path: "))
+        .collect();
+    assert_eq!(uploads.len(), 2);
+    assert!(uploads.iter().all(
+        |line| line.starts_with("path: ${{ runner.temp }}/gh-offload-") && !line.contains("steps.")
+    ));
     let policy = workflow
         .lines()
         .find_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
@@ -343,6 +352,78 @@ sys.exit(int(sys.argv[1]))
                 })
             );
         }
+    }
+
+    #[test]
+    fn cancellation_during_launch_still_stops_the_new_group() {
+        let runner = Runner::new();
+        let marker = runner.root.path().join("late-output");
+        let event = runner.dispatch(&[
+            "sh".into(),
+            "-c".into(),
+            r#"sleep 0.3 && echo late > "$1""#.into(),
+            "worker".into(),
+            marker.to_str().unwrap().into(),
+        ]);
+        // Deliver the signal after fork but before the parent receives the handle.
+        let workflow = runner.workflow.replace(
+            "child = subprocess.Popen(argv,",
+            r#"def launch(*args, **kwargs):
+                          proc = subprocess.Popen(*args, **kwargs)
+                          signal.raise_signal(signal.SIGTERM)
+                          return proc
+                      child = launch(argv,"#,
+        );
+        let run = runner.run(&event, &[], &workflow, &runner.source);
+        assert_eq!(run.output.status.code(), Some(143), "{:?}", run.output);
+        assert!(run.receipt.is_none());
+        std::thread::sleep(std::time::Duration::from_millis(450));
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn cancellation_allows_the_launcher_to_finish_bounded_cleanup() {
+        let runner = Runner::new();
+        let marker = runner.root.path().join("removed");
+        let event = runner.dispatch(&[
+            "python3".into(),
+            "-c".into(),
+            r#"import os, pathlib, signal, sys, time
+def cleanup(sig, frame):
+    time.sleep(2.4)
+    pathlib.Path(sys.argv[1]).touch()
+    sys.exit(143)
+signal.signal(signal.SIGTERM, cleanup)
+os.kill(os.getppid(), signal.SIGTERM)
+time.sleep(10)
+"#
+            .into(),
+            marker.to_str().unwrap().into(),
+        ]);
+        let run = runner.run(&event, &[], &runner.workflow, &runner.source);
+        assert_eq!(run.output.status.code(), Some(143), "{:?}", run.output);
+        assert!(marker.exists());
+        assert!(run.receipt.is_none());
+        assert!(run.archive.is_none());
+    }
+
+    #[test]
+    fn public_job_stops_background_work_before_collection() {
+        let runner = Runner::new();
+        let marker = runner.root.path().join("late-output");
+        let event = runner.dispatch(&[
+            "sh".into(),
+            "-c".into(),
+            r#"(sleep 0.3 && echo late > "$1") & exit 17"#.into(),
+            "worker".into(),
+            marker.to_str().unwrap().into(),
+        ]);
+        let run = runner.run(&event, &[], &runner.workflow, &runner.source);
+        assert_eq!(run.output.status.code(), Some(17), "{:?}", run.output);
+        assert!(run.receipt.is_some());
+        // Keep the observation window open long enough for an orphan to write its marker.
+        std::thread::sleep(std::time::Duration::from_millis(450));
+        assert!(!marker.exists());
     }
 
     #[test]

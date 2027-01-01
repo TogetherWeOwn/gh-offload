@@ -10,7 +10,7 @@ use crate::github::ReadIssue;
 
 pub(crate) const PAGE_SIZE: usize = 100;
 pub(crate) const PAGE_BYTES: usize = 8 * 1024 * 1024;
-const SEARCH_CAP: usize = 1000;
+pub(super) const SEARCH_CAP: usize = 1000;
 
 pub(crate) enum Resolution {
     Bound(RunBinding),
@@ -21,14 +21,14 @@ pub(crate) enum Resolution {
 pub(crate) struct RunQuery {
     pub(crate) route: String,
     pub(crate) repository_id_route: String,
-    pub(crate) created: String,
+    pub(crate) filter: (&'static str, String),
 }
 
 impl RunQuery {
     pub(crate) fn path(&self, page: u32) -> String {
         format!(
-            "{}?created={}&per_page={PAGE_SIZE}&page={page}",
-            self.route, self.created
+            "{}?{}={}&per_page={PAGE_SIZE}&page={page}",
+            self.route, self.filter.0, self.filter.1
         )
     }
 }
@@ -53,7 +53,7 @@ pub(super) fn scan(
             "/repositories/{}/actions/workflows/{}/runs",
             record.intent.repository_id, record.intent.workflow_id
         ),
-        created: format!("{}..{}", rfc3339(start)?, rfc3339(end)?),
+        filter: ("created", format!("{}..{}", rfc3339(start)?, rfc3339(end)?)),
     };
     let title = format!("gh-offload {}", record.request_id);
     let mut total = None;
@@ -133,11 +133,15 @@ pub(super) struct Run {
 struct Repository {
     id: NonZeroU64,
     full_name: String,
+    private: Option<bool>,
+    visibility: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct Actor {
     id: NonZeroU64,
+    #[serde(rename = "type")]
+    kind: Option<String>,
 }
 
 impl Run {
@@ -160,9 +164,19 @@ impl Run {
         end: OffsetDateTime,
     ) -> bool {
         let expected = &record.intent;
+        let installation = record.installation().is_some();
         let repository_matches = |repo: &Repository| {
             repo.id == expected.repository_id
                 && repo.full_name.eq_ignore_ascii_case(&expected.repository)
+                && (!installation
+                    || (repo.private == Some(false)
+                        && repo
+                            .visibility
+                            .as_deref()
+                            .is_none_or(|value| value == "public")))
+        };
+        let actor_matches = |actor: &Actor| {
+            actor.id == expected.actor_id && (!installation || actor.kind.as_deref() == Some("Bot"))
         };
         let workflow_path_matches = match self.path.split_once('@') {
             None => self.path == WORKFLOW_PATH,
@@ -183,8 +197,8 @@ impl Run {
                 .head_repository
                 .as_ref()
                 .is_some_and(repository_matches)
-            && self.actor.as_ref().map(|actor| actor.id) == Some(expected.actor_id)
-            && self.triggering_actor.as_ref().map(|actor| actor.id) == Some(expected.actor_id)
+            && self.actor.as_ref().is_some_and(actor_matches)
+            && self.triggering_actor.as_ref().is_some_and(actor_matches)
             && OffsetDateTime::parse(&self.created_at, &Rfc3339)
                 .is_ok_and(|created| start <= created && created < end)
     }

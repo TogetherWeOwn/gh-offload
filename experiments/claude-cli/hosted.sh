@@ -53,7 +53,7 @@ cp -- "$source_dir/proof.py" "$proof_dir"
 sudo -n unshare --net --mount --pid --fork --mount-proc --propagation private -- /bin/bash -euc '
   cd /
   for directory in "$1" "$2" "$3" /run; do
-    mount -t tmpfs -o mode=000 tmpfs "$directory"
+    mount -t tmpfs -o ro,mode=0555 tmpfs "$directory"
   done
   exec setpriv --reuid "$4" --regid "$5" --clear-groups --no-new-privs -- \
     env -i PATH=/usr/bin:/bin /usr/bin/python3 -I -B "$6/proof.py" "$6"

@@ -1,3 +1,5 @@
+#[cfg(unix)]
+pub(crate) mod installation;
 pub(crate) mod setup;
 pub(crate) mod transport;
 
@@ -63,10 +65,20 @@ pub(crate) enum ReadIssue {
     SearchLimit,
     #[cfg(unix)]
     NoMatchingRun,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    MultipleMatchingRuns,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    AgentTargetNotPublic,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    FastWorkflowRequired,
     #[cfg(unix)]
     RepositoryIneligible,
     #[cfg(unix)]
     PushPermissionUnverified,
+    #[cfg(unix)]
+    InstallationGrantUnverified,
+    #[cfg(unix)]
+    InstallationRepositoryUnverified,
     #[cfg(unix)]
     ActionsDisabled,
     #[cfg(unix)]
@@ -144,6 +156,10 @@ impl ReadIssue {
             Self::WaitInterrupted => "Ctrl-C detached the local wait.",
             #[cfg(unix)]
             Self::SearchLimit => "The workflow run search reached GitHub's 1,000-result limit.",
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::MultipleMatchingRuns => "Multiple workflow runs match this Codex job ID.",
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::AgentTargetNotPublic => "Codex can only run against a public GitHub repository.",
             #[cfg(unix)]
             Self::NoMatchingRun => "No matching run was visible in the submission window.",
             #[cfg(unix)]
@@ -155,7 +171,19 @@ impl ReadIssue {
                 "GitHub did not confirm repository push permission for this caller."
             }
             #[cfg(unix)]
+            Self::InstallationGrantUnverified => {
+                "The trusted launcher must supply a current GitHub App grant for this exact token."
+            }
+            #[cfg(unix)]
+            Self::InstallationRepositoryUnverified => {
+                "GitHub did not confirm that the token has installation access to exactly the approved repository."
+            }
+            #[cfg(unix)]
             Self::ActionsDisabled => "GitHub Actions is disabled for this repository.",
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::FastWorkflowRequired => {
+                "Update the target's codex-agent.yml before using --fast."
+            }
             #[cfg(unix)]
             Self::WorkflowInactive => "The gh-offload workflow is inactive.",
             #[cfg(unix)]

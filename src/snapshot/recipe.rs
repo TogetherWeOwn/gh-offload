@@ -40,7 +40,7 @@ struct Component {
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Runtime {
+pub(super) enum Runtime {
     Native,
     Container,
 }
@@ -172,6 +172,41 @@ pub(crate) struct Resolved {
 }
 
 impl Resolved {
+    #[cfg(unix)]
+    pub(super) fn validate_live(&self) -> Result<Runtime, Error> {
+        if self.version != 1
+            || self.platform != Platform::LinuxAmd64
+            || self.agent.is_some()
+            || !self.services.is_empty()
+        {
+            return Err(Error::UnsupportedLiveSnapshot);
+        }
+        // Deserializing a saved revision does not run the TOML validators.
+        match (self.runtime, self.image.as_deref()) {
+            (Runtime::Native, None) => {}
+            (Runtime::Container, Some(image)) => validate_image(image)?,
+            _ => return Err(Error::UnsupportedLiveSnapshot),
+        }
+        for tool in &self.tools {
+            if !slug(&tool.name) || !exact_version(&tool.version) {
+                return Err(Error::InvalidRecipePin);
+            }
+        }
+        for check in &self.checks {
+            validate_check(check)?;
+        }
+        for step in &self.setup {
+            validate_step(step)?;
+        }
+        for input in self.files.iter().chain(&self.cache_inputs) {
+            validate_path(&input.path)?;
+            if input.bytes > INPUT_LIMIT {
+                return Err(Error::SnapshotStoreCorrupt);
+            }
+        }
+        Ok(self.runtime)
+    }
+
     pub(super) fn terminal(&self, out: &mut impl Write) -> io::Result<()> {
         let runtime = match self.runtime {
             Runtime::Native => "native",
@@ -247,17 +282,11 @@ impl Definitions {
             insert(&mut self.services, service.name.clone(), service)?;
         }
         for check in recipe.checks {
-            validate_argv(&check.argv)?;
-            if check.expect_prefix.is_empty() || !literal(&check.expect_prefix) {
-                return Err(Error::InvalidRecipe);
-            }
+            validate_check(&check)?;
             insert(&mut self.checks, check.argv.clone(), check)?;
         }
         for step in &recipe.setup {
-            validate_command(&step.argv, step.timeout_seconds)?;
-            if step.cwd != "." {
-                validate_path(&step.cwd)?;
-            }
+            validate_step(step)?;
         }
         self.setup.extend(recipe.setup);
         self.files.extend(recipe.files);
@@ -385,6 +414,22 @@ fn validate_image(image: &str) -> Result<(), Error> {
     }
 }
 
+fn validate_check(check: &Check) -> Result<(), Error> {
+    validate_argv(&check.argv)?;
+    if check.expect_prefix.is_empty() || !literal(&check.expect_prefix) {
+        return Err(Error::InvalidRecipe);
+    }
+    Ok(())
+}
+
+fn validate_step(step: &Setup) -> Result<(), Error> {
+    validate_command(&step.argv, step.timeout_seconds)?;
+    if step.cwd != "." {
+        validate_path(&step.cwd)?;
+    }
+    Ok(())
+}
+
 fn validate_command(argv: &[String], timeout_seconds: u16) -> Result<(), Error> {
     if !(1..=900).contains(&timeout_seconds) {
         return Err(Error::InvalidRecipe);
@@ -416,7 +461,7 @@ fn literal(text: &str) -> bool {
             })
 }
 
-fn validate_path(path: &str) -> Result<(), Error> {
+pub(crate) fn validate_path(path: &str) -> Result<(), Error> {
     let valid = !path.is_empty()
         && path.len() <= 240
         && path.split('/').all(|part| {
@@ -544,7 +589,7 @@ fn match_pin(pin: Option<&Digest>, actual: &Digest) -> Result<(), Error> {
     }
 }
 
-fn read(root: &Dir, path: &str, remaining: &mut usize) -> Result<Vec<u8>, Error> {
+pub(crate) fn read(root: &Dir, path: &str, remaining: &mut usize) -> Result<Vec<u8>, Error> {
     validate_path(path)?;
     let mut dir = root.try_clone().map_err(|_| Error::RecipeInputUnreadable)?;
     let mut parts = path.split('/').peekable();

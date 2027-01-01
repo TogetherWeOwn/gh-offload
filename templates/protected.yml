@@ -1,0 +1,33 @@
+name: gh-offload private task
+run-name: private ${{ inputs.request_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      request_id:
+        description: Opaque private request ID
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  private-task:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out the reviewed launcher and work base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Run private task
+        shell: bash
+        env:
+          GH_OFFLOAD_REQUEST_ID: ${{ inputs.request_id }}
+          GH_OFFLOAD_STORAGE_URL: ${{ vars.GH_OFFLOAD_STORAGE_URL }}
+        run: |
+          set +x
+          exec python3 -I -B services/launcher/launch.py >/dev/null 2>&1

@@ -17,7 +17,9 @@ def auth_error(diagnostic):
         ((b"permission denied", b"eacces", b"operation not permitted", b"eperm"), "permissions-error"),
         ((b"no such file", b"enoent", b"not a directory"), "filesystem-error"),
         ((b"network", b"enotfound", b"eai_again", b"connection refused"), "network-error"),
-        ((b"managed settings", b"force login", b"gateway"), "managed-auth-error"),
+        ((b"managed settings",), "managed-settings-error"),
+        ((b"force login",), "forced-login-error"),
+        ((b"gateway",), "gateway-error"),
         ((b"not logged in", b"not signed in"), "signed-out-diagnostic-without-json"),
     ):
         if any(part in diagnostic for part in parts):
